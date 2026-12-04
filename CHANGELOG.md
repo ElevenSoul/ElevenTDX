@@ -1,13 +1,15 @@
 # Changelog
 
-Versions are `major.minor.patch`. The number shown in Settings → About and at the top of a Copy Report is the `VERSION` line near the top of `Eleven.lua`.
+Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't stable yet. The number shown in Settings → About and at the top of a Copy Report is the `VERSION` line near the top of `Eleven.lua`.
 
-## 1.0.1
-- Placements, sells and upgrade paths are now learned from the moment Eleven loads, not only after Auto-replace is switched on. Switching it on later works straight away.
-- Real version numbers: shown in Settings → About, in the Console on load and in Copy Report.
+- **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
+- **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
+- **1.0**: stable.
 
-## 1.0.0
-- First release as Eleven (formerly PRISM).
+## 0.1.0-alpha
+Eleven's first numbered release (formerly PRISM). Earlier builds briefly called themselves 1.0.0 and 1.0.1; they are this same code.
+- Placements, sells and upgrade paths are learned from the moment Eleven loads, not only after Auto-replace is switched on.
+- Version number shown in Settings → About, in the Console on load and in Copy Report.
 - Wave is read from the counter on your screen, with Settings → Wave to pin a source.
 - Settings → Loadout: your towers, each with its own auto-replace switch.
 - Old `PrismHolo.json` settings are renamed to `Eleven.json` on first load.

@@ -6,6 +6,19 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
 
+## 0.2.0-alpha
+A simpler window. Tested live in TDX.
+- The tower list only shows your own towers. The All / Mine switch and the Owner column are gone, and tags and glow only go on your towers.
+- New pages in the sidebar, so things aren't all crammed into Settings:
+  - **Loadout**: your towers and their auto-replace switches.
+  - **Auto-replace**: the replace, sold-tower and re-upgrade switches, plus this session's counts.
+  - **Match**: wave, cash and base health right now, and the wave source picker.
+  - **Settings**: tags, glow, keys, and troubleshooting buttons.
+  - **About**: version, executor and **Copy Report**.
+- Removed the Blacklist page and every Hide button. The blacklist is now only an internal list in the code. Towers you hid in older versions show again.
+- Removed the Console page. Eleven still prints to Roblox's own console (F9), and Copy Report still includes the log.
+- The button that appears when you hover a tower row is now **View**: it opens the tower and moves the camera to it.
+
 ## 0.1.2-alpha
 - Loadout is read straight from the game's own loadout slots (`LoadoutSlot1`–`LoadoutSlot6` on your player) the moment Eleven loads, before you place anything, and updates instantly if the game changes them. Tested live in TDX.
 - The "N placed" count next to each loadout tower now stays current.

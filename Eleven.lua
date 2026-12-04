@@ -7,7 +7,7 @@
 	  2. Every refresh it reads that list again from scratch: each tower object gives its
 	     hash, its current model, its level and whether it's yours.
 	  3. Tower folders found by name / by the list are read the same way as a fallback.
-	  4. The result is filtered automatically: Mine / All, search, and the blacklist.
+	  4. The result is filtered automatically: only your own towers are shown, plus search.
 	An upgrade that swaps a model simply appears as the new model on the next refresh.
 	If the game rebuilds its list (new match), Eleven finds it again by itself.
 
@@ -16,13 +16,12 @@
 	spot; one you SELL is never replaced. It copies your own last placement call, so place one
 	tower by hand after loading Eleven. With "Re-upgrade" on, the new tower is upgraded back to the
 	old level along the same paths you used (your upgrade clicks are remembered per tower).
-	Blacklist: hide whole tower types (saved) or single towers (this match).
 
 	Controls:  RightShift = hide/show    End = unload    red light (click twice) = unload
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "0.1.2-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in CHANGELOG.md
+local VERSION = "0.2.0-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in CHANGELOG.md
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -39,7 +38,7 @@ local function On(sig, fn) local c = sig:Connect(fn) table.insert(Live.Conns, c)
 local Cfg = {
 	ToggleKey = "RightShift", UnloadKey = "End", Tags = true, Glow = true, SpyLog = false, AutoReplace = false, ReUpgrade = true, ReplaceSold = false, WaveSource = false,
 	ARSkip = {}, LoadoutExtra = {},
-	Pinned = false, Filter = "All", BlockNames = {}, WinPos = false, Page = "Towers",
+	Pinned = false, WinPos = false, Page = "Towers",
 }
 local Store = { File = "Eleven.json", OldFile = "PrismHolo.json" }
 Store.Can = typeof(writefile) == "function" and typeof(readfile) == "function" and typeof(isfile) == "function"
@@ -840,41 +839,12 @@ function Reg.Level(m, obj)
 	return nil
 end
 
--- blacklist: tower TYPES are saved in the config; single towers (by hash) last for this match only
-Reg.BlockHash = {}
-Reg.BlockModel = setmetatable({}, { __mode = "k" })
-function Reg.TypeBlocked(name)
-	local l = string.lower(name)
-	for _, n in ipairs(Cfg.BlockNames) do if string.lower(n) == l then return true end end
-	return false
-end
+-- blacklist (backend only - not shown to users): things in the game's tower folders that are not
+-- real towers can be listed here by name and Eleven leaves them out of the list, tags and glow.
+Reg.HIDDEN_TYPES = {}   -- e.g. ["Ring"] = true
 function Reg.Blocked(e)
-	if Reg.TypeBlocked(e.Name) then return "type" end
-	if e.Hash ~= nil and Reg.BlockHash[tostring(e.Hash)] then return "tower" end
-	if Reg.BlockModel[e.M] then return "tower" end
+	if e.Name and Reg.HIDDEN_TYPES[e.Name] then return "type" end
 	return nil
-end
-function Reg.BlockTower(e)
-	if e.Hash ~= nil then Reg.BlockHash[tostring(e.Hash)] = true else Reg.BlockModel[e.M] = true end
-	Reg.Dirty = true
-end
-function Reg.UnblockTower(e)
-	if e.Hash ~= nil then Reg.BlockHash[tostring(e.Hash)] = nil end
-	Reg.BlockModel[e.M] = nil
-	Reg.Dirty = true
-end
-function Reg.BlockType(name)
-	if name == "" or Reg.TypeBlocked(name) then return end
-	table.insert(Cfg.BlockNames, name)
-	Store.Save()
-	Reg.Dirty = true
-end
-function Reg.UnblockType(name)
-	for i = #Cfg.BlockNames, 1, -1 do
-		if string.lower(Cfg.BlockNames[i]) == string.lower(name) then table.remove(Cfg.BlockNames, i) end
-	end
-	Store.Save()
-	Reg.Dirty = true
 end
 
 function Reg.Entry(m, why, s)
@@ -1970,9 +1940,11 @@ App.NavList = U.New("Frame", { Parent = App.Side, BackgroundTransparency = 1, Po
 U.List(Enum.FillDirection.Vertical, 2).Parent = App.NavList
 App.NAV = {
 	{ "Towers", "#", T.Accent },
-	{ "Blacklist", "Ø", T.Red },
-	{ "Console", ">_", Color3.fromRGB(96, 96, 104) },
+	{ "Loadout", "≡", Color3.fromRGB(255, 159, 10) },
+	{ "Auto-replace", "↻", Color3.fromRGB(48, 209, 88) },
+	{ "Match", "W", Color3.fromRGB(191, 90, 242) },
 	{ "Settings", "•••", Color3.fromRGB(142, 142, 147) },
+	{ "About", "i", Color3.fromRGB(100, 160, 230) },
 }
 for i, spec in ipairs(App.NAV) do
 	local name = spec[1]
@@ -2047,10 +2019,6 @@ function App.Go(name)
 		nav.Label.TextColor3 = sel and T.White or T.Label
 		nav.Badge.TextColor3 = sel and T.White or T.Sec
 	end
-	if name == "Blacklist" then App.BlackSig = nil App.RenderBlacklist() end
-	if name == "Console" then
-		task.defer(function() App.ConList.CanvasPosition = Vector2.new(0, App.ConList.AbsoluteCanvasSize.Y) end)
-	end
 end
 
 --// ==========================================================
@@ -2063,11 +2031,6 @@ App.Search:GetPropertyChangedSignal("Text"):Connect(function()
 	App.Query = string.lower(App.Search.Text)
 	Reg.Dirty = true
 end)
-U.Segmented(App.PT.Tools, { "All", "Mine" }, Cfg.Filter == "Mine" and "Mine" or "All", function(v)
-	Cfg.Filter = v
-	Store.Save()
-	Reg.Dirty = true
-end, 120).LayoutOrder = 1
 
 App.ListArea = U.New("Frame", { Parent = App.PT.Body, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) })
 App.Header = U.New("Frame", { Parent = App.ListArea, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 26) })
@@ -2101,7 +2064,7 @@ function App.PlaceCols(c, compact)
 	c.Hash.Position = UDim2.fromOffset(16, 0)
 	c.Hash.Size = UDim2.new(0, 66, 1, 0)
 	c.Name.Position = UDim2.fromOffset(88, 0)
-	c.Owner.Visible = not compact
+	c.Owner.Visible = false
 	c.Src.Visible = not compact
 	if compact then
 		c.Level.Position = UDim2.new(1, -70, 0, 0)
@@ -2113,11 +2076,9 @@ function App.PlaceCols(c, compact)
 		c.Act.Size = UDim2.new(0, 54, 1, 0)
 		c.Src.Position = UDim2.new(1, -176, 0, 0)
 		c.Src.Size = UDim2.new(0, 106, 1, 0)
-		c.Owner.Position = UDim2.new(1, -284, 0, 0)
-		c.Owner.Size = UDim2.new(0, 102, 1, 0)
-		c.Level.Position = UDim2.new(1, -350, 0, 0)
+		c.Level.Position = UDim2.new(1, -246, 0, 0)
 		c.Level.Size = UDim2.new(0, 60, 1, 0)
-		c.Name.Size = UDim2.new(1, -88 - 356, 1, 0)
+		c.Name.Size = UDim2.new(1, -88 - 252, 1, 0)
 		c.Act.Visible = true
 	end
 end
@@ -2134,7 +2095,7 @@ function App.NewRow()
 	r.Owner = App.Cell(r.Btn, "", {})
 	r.Src = App.Cell(r.Btn, "", { Font = T.Mono, TextSize = 11, TextColor3 = T.Ter })
 	r.Act = U.Text({
-		Class = "TextButton", Parent = r.Btn, Text = "Hide", Font = T.Font, TextSize = 12, TextColor3 = T.Sec,
+		Class = "TextButton", Parent = r.Btn, Text = "View", Font = T.Font, TextSize = 12, TextColor3 = T.Sec,
 		TextXAlignment = Enum.TextXAlignment.Center, BackgroundColor3 = T.Control, BackgroundTransparency = 1,
 	})
 	U.Corner(5).Parent = r.Act
@@ -2152,12 +2113,12 @@ function App.NewRow()
 		Reg.Dirty = true
 	end)
 	r.Btn.MouseButton1Click:Connect(function() if r.Model then App.Inspect(r.Model) end end)
-	r.Act.MouseEnter:Connect(function() r.Act.TextColor3 = T.Red end)
+	r.Act.MouseEnter:Connect(function() r.Act.TextColor3 = T.Accent end)
 	r.Act.MouseLeave:Connect(function() r.Act.TextColor3 = T.Sec end)
 	r.Act.MouseButton1Click:Connect(function()
-		if r.Entry then
-			Reg.BlockTower(r.Entry)
-			App.Flash("Hid " .. (r.Entry.Hash ~= nil and ("#" .. tostring(r.Entry.Hash) .. " ") or "") .. r.Entry.Name .. ".  Undo in Blacklist.", T.Sec)
+		if r.Model then
+			App.Inspect(r.Model)
+			App.Focus(r.Model)
 		end
 	end)
 	return r
@@ -2261,7 +2222,6 @@ function App.RenderInspector(e)
 	U.KV(info, "Level", e.Level or "–")
 	U.KV(info, "Owner", e.Mine and "You" or (e.Owner and e.Owner.Name or "–"), e.Mine and T.Accent or nil)
 	U.KV(info, "Folder", m.Parent and m.Parent.Name or "–")
-	if e.Blocked then U.KV(info, "Blacklisted", e.Blocked == "type" and "by type" or "this tower", T.Red) end
 	-- actions
 	local acts = U.New("Frame", { Parent = App.InspScroll, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3 })
 	U.New("UIGridLayout", { CellSize = UDim2.new(0.5, -4, 0, 26), CellPadding = UDim2.fromOffset(8, 8), SortOrder = Enum.SortOrder.LayoutOrder, Parent = acts })
@@ -2273,16 +2233,6 @@ function App.RenderInspector(e)
 	end)
 	U.Push(acts, "Copy Path", nil, function() if App.Sel then U.Copy(App.Sel:GetFullName()) end end)
 	U.Push(acts, "Track Folder", nil, function() App.TrackFolder(App.Sel) end)
-	if e.Blocked == "tower" then
-		U.Push(acts, "Unhide", nil, function() Reg.UnblockTower(App.SelEntry) App.SelSig = nil end)
-	else
-		U.Push(acts, "Hide Tower", "danger", function() Reg.BlockTower(App.SelEntry) App.SelSig = nil App.Flash("Tower hidden. Undo in Blacklist.", T.Sec) end)
-	end
-	if e.Blocked == "type" then
-		U.Push(acts, "Unhide Type", nil, function() Reg.UnblockType(App.SelEntry.Name) App.SelSig = nil end)
-	else
-		U.Push(acts, "Hide Type", "danger", function() Reg.BlockType(App.SelEntry.Name) App.SelSig = nil App.Flash("All \"" .. App.SelEntry.Name .. "\" towers hidden (saved).", T.Sec) end)
-	end
 	-- attributes / values / client object
 	local attrs = U.Group(App.InspScroll, "Attributes", 4)
 	local any = false
@@ -2339,138 +2289,21 @@ function App.TrackFolder(m)
 end
 
 --// ==========================================================
---// PAGE: BLACKLIST
---// ==========================================================
-App.PB = App.NewPage("Blacklist", "Blacklist")
-App.PB.Sub.Text = "Hidden towers leave the list, their tags and their glow."
-App.BlackScroll = U.Scroll(App.PB.Body)
-U.Pad(16, 18, 18, 18).Parent = App.BlackScroll
-U.List(Enum.FillDirection.Vertical, 18).Parent = App.BlackScroll
-App.BlackField = nil
-function App.RenderBlacklist()
-	-- signature: only rebuild when something visible changed
-	local seen, names = {}, {}
-	for _, e in ipairs(Reg.List) do
-		if not seen[e.Name] and not Reg.TypeBlocked(e.Name) then seen[e.Name] = true table.insert(names, e.Name) end
-	end
-	table.sort(names)
-	local hidden = {}
-	for _, e in ipairs(Reg.List) do if e.Blocked == "tower" then table.insert(hidden, e) end end
-	local sig = table.concat(Cfg.BlockNames, ",") .. "|" .. table.concat(names, ",") .. "|"
-	for _, e in ipairs(hidden) do sig = sig .. tostring(e.Hash) .. e.Name .. "," end
-	if sig == App.BlackSig then return end
-	App.BlackSig = sig
-	local keepText = App.BlackField and App.BlackField.Text or ""
-	for _, c in ipairs(App.BlackScroll:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
-
-	-- tower types (saved)
-	local types = U.Group(App.BlackScroll, "Tower types  ·  saved between sessions", 1)
-	local addRow = U.Row(types, 44)
-	App.BlackField = U.Field(addRow, "Tower name, e.g. Farm", 200)
-	App.BlackField.Text = keepText
-	App.BlackField.AnchorPoint = Vector2.new(0, 0.5)
-	App.BlackField.Position = UDim2.new(0, 12, 0.5, 0)
-	App.BlackField.Size = UDim2.new(1, -96, 0, 26)
-	local function doAdd()
-		local name = string.gsub(App.BlackField.Text, "^%s*(.-)%s*$", "%1")
-		if name ~= "" then
-			App.BlackField.Text = ""
-			Reg.BlockType(name)
-			App.Flash("\"" .. name .. "\" towers are now hidden", T.Sec)
-		end
-	end
-	local add = U.Push(addRow, "Add", "accent", doAdd, 64)
-	add.AnchorPoint = Vector2.new(1, 0.5)
-	add.Position = UDim2.new(1, -12, 0.5, 0)
-	App.BlackField.FocusLost:Connect(function(enter) if enter then U.Safe("add", doAdd) end end)
-	if #Cfg.BlockNames == 0 then
-		local r = U.Row(types, 34)
-		U.Text({ Parent = r, Text = "No tower types hidden", Font = T.Regular, TextSize = 12, TextColor3 = T.Ter, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -24, 1, 0) })
-	end
-	for _, name in ipairs(Cfg.BlockNames) do
-		local r = U.Row(types, 36)
-		U.Text({ Parent = r, Text = name, Font = T.Font, TextSize = 13, TextColor3 = T.Label, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -120, 1, 0) })
-		local rm = U.Push(r, "Remove", nil, function() Reg.UnblockType(name) end, 76)
-		rm.AnchorPoint = Vector2.new(1, 0.5)
-		rm.Position = UDim2.new(1, -12, 0.5, 0)
-	end
-
-	-- quick add chips from towers currently in the match
-	if #names > 0 then
-		local wrap = U.New("Frame", { Parent = App.BlackScroll, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
-		U.List(Enum.FillDirection.Vertical, 6).Parent = wrap
-		U.Text({ Parent = wrap, Text = "Quick hide  ·  types in this match", Font = T.Bold, TextSize = 12, TextColor3 = T.Sec, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 1 })
-		local chips = U.New("Frame", { Parent = wrap, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
-		local l = U.List(Enum.FillDirection.Horizontal, 6)
-		pcall(function() l.Wraps = true end)
-		l.Parent = chips
-		for _, name in ipairs(names) do
-			U.Push(chips, "+  " .. name, nil, function() Reg.BlockType(name) end)
-		end
-	end
-
-	-- specific towers (this match)
-	local spec = U.Group(App.BlackScroll, "Specific towers  ·  this match only", 3)
-	if #hidden == 0 then
-		local r = U.Row(spec, 34)
-		U.Text({ Parent = r, Text = "None. Use Hide on a row or in the inspector.", Font = T.Regular, TextSize = 12, TextColor3 = T.Ter, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -24, 1, 0) })
-	end
-	for _, e in ipairs(hidden) do
-		local r = U.Row(spec, 36)
-		U.New("Frame", { Parent = r, BackgroundColor3 = e.Color, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 12, 0.5, 0), Size = UDim2.fromOffset(9, 9) }, { U.Corner(UDim.new(1, 0)) })
-		U.Text({
-			Parent = r, RichText = true, Font = T.Font, TextSize = 13, TextColor3 = T.Label, Position = UDim2.fromOffset(28, 0), Size = UDim2.new(1, -120, 1, 0),
-			Text = '<font color="' .. T.Hex(e.Color) .. '">' .. (e.Hash ~= nil and ("#" .. U.Esc(tostring(e.Hash))) or "—") .. "</font>   " .. U.Esc(e.Name),
-		})
-		local un = U.Push(r, "Unhide", nil, function() Reg.UnblockTower(e) end, 76)
-		un.AnchorPoint = Vector2.new(1, 0.5)
-		un.Position = UDim2.new(1, -12, 0.5, 0)
-	end
-end
-
---// ==========================================================
---// PAGE: CONSOLE
---// ==========================================================
-App.PC = App.NewPage("Console", "Console")
-App.PC.Sub.Text = "Every tower call the remote spy sees, live."
-App.ConList = U.Scroll(App.PC.Body)
-U.Pad(8, 14, 10, 14).Parent = App.ConList
-U.List(Enum.FillDirection.Vertical, 2).Parent = App.ConList
-App.ConN, App.ConLabels = 0, {}
-Con.COLORS = { SPY = T.Accent, PLACE = Color3.fromRGB(191, 90, 242), HASH = T.Green, SCAN = T.Yellow, WARN = T.Red, INFO = T.Sec }
-function Con.Push(kind, text)
-	if not App.ConList or not App.ConList.Parent then return end
-	App.ConN += 1
-	local col = Con.COLORS[kind] or T.Sec
-	local l = U.Text({
-		Parent = App.ConList, RichText = true, Font = T.Mono, TextSize = 12, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y,
-		Size = UDim2.new(1, -8, 0, 15), LayoutOrder = App.ConN, TextColor3 = T.Label,
-		Text = '<font color="' .. T.Hex(T.Ter) .. '">' .. os.date("%H:%M:%S") .. '</font>  <font color="' .. T.Hex(col) .. '"><b>'
-			.. string.format("%-5s", kind) .. "</b></font>  " .. U.Esc(text),
-	})
-	table.insert(App.ConLabels, l)
-	if #App.ConLabels > 150 then table.remove(App.ConLabels, 1):Destroy() end
-	if Cfg.Page == "Console" then
-		task.defer(function()
-			if App.ConList.Parent then App.ConList.CanvasPosition = Vector2.new(0, App.ConList.AbsoluteCanvasSize.Y) end
-		end)
-	end
-end
-for _, l in ipairs(Con.Lines) do Con.Push(l[1], l[2]) end
-U.Push(App.PC.Tools, "Copy Report", nil, function() App.Report() end).LayoutOrder = 2
-U.Push(App.PC.Tools, "Clear", nil, function()
-	for _, l in ipairs(App.ConLabels) do l:Destroy() end
-	App.ConLabels = {}
-end).LayoutOrder = 1
-
---// ==========================================================
 --// PAGE: SETTINGS
 --// ==========================================================
-App.PS = App.NewPage("Settings", "Settings")
-App.PS.Sub.Text = "Saved automatically."
-App.SetScroll = U.Scroll(App.PS.Body)
-U.Pad(16, 18, 18, 18).Parent = App.SetScroll
-U.List(Enum.FillDirection.Vertical, 18).Parent = App.SetScroll
+function App.ScrollPage(name, sub)
+	local p = App.NewPage(name, name)
+	p.Sub.Text = sub
+	p.Scroll = U.Scroll(p.Body)
+	U.Pad(16, 18, 18, 18).Parent = p.Scroll
+	U.List(Enum.FillDirection.Vertical, 18).Parent = p.Scroll
+	return p
+end
+App.PL = App.ScrollPage("Loadout", "Your towers. Switch off the ones auto-replace should leave alone.")
+App.PA = App.ScrollPage("Auto-replace", "Puts your towers back when they're gone. Saved automatically.")
+App.PM = App.ScrollPage("Match", "What Eleven reads from the game right now.")
+App.PS = App.ScrollPage("Settings", "Saved automatically.")
+App.PAb = App.ScrollPage("About", "")
 function App.SwitchRow(box, title, desc, key, after)
 	local r = U.Row(box, 50)
 	U.Text({ Parent = r, Text = title, Font = T.Font, TextSize = 13, TextColor3 = T.Label, Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -80, 0, 17) })
@@ -2484,10 +2317,7 @@ function App.SwitchRow(box, title, desc, key, after)
 	end)
 end
 do
-	local det = U.Group(App.SetScroll, "Detection", 1)
-	App.SwitchRow(det, "Log tower remotes", "Optional: show upgrade / sell / place calls in the Console", "SpyLog", function(v)
-		if v and not Hash.InstallSpy() then App.Flash("This executor can't hook remotes (" .. Hash.Stats.Spy .. ")", T.Yellow) end
-	end)
+	local det = U.Group(App.PS.Scroll, "Troubleshooting  ·  if towers are missing", 3)
 	local actRow = U.Row(det, 46)
 	local acts = U.New("Frame", { Parent = actRow, BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 10), Size = UDim2.new(1, -24, 0, 26) })
 	U.List(Enum.FillDirection.Horizontal, 8).Parent = acts
@@ -2495,7 +2325,7 @@ do
 	U.Push(acts, "Find Tower List", nil, function() task.spawn(Hash.DeepScan) end)
 	U.Push(acts, "Rescan Folders", nil, function() D.Scan() Reg.Dirty = true App.Flash("Folders rescanned", T.Sec) end)
 
-	local arg = U.Group(App.SetScroll, "Auto-replace", 2)
+	local arg = U.Group(App.PA.Scroll, "Replacing", 1)
 	App.SwitchRow(arg, "Replace towers that die", "Places the same tower on the same spot again.", "AutoReplace", function(v)
 		if v then
 			if not Hash.InstallSpy() then App.Flash("No remote hook on this executor - only towers seen at low health get replaced", T.Yellow) end
@@ -2511,7 +2341,7 @@ do
 	App.ARCount = U.KV(arg, "This session", "")
 
 	-- loadout: which towers auto-replace may re-place
-	local lg, lwrap = U.Group(App.SetScroll, "Loadout  ·  auto-replace these towers", 3)
+	local lg = U.Group(App.PL.Scroll, "Auto-replace these towers", 1)
 	App.LoadoutFrom = U.KV(lg, "Found from", "")
 	local lr = U.Row(lg, 46)
 	local lacts = U.New("Frame", { Parent = lr, BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 10), Size = UDim2.new(1, -24, 0, 26) })
@@ -2592,8 +2422,11 @@ do
 		end
 	end
 	App.RenderLoadout()
-	local wg = U.Group(App.SetScroll, "Wave", 4)
-	App.WaveNow = U.KV(wg, "Detected", "")
+	local nowG = U.Group(App.PM.Scroll, "Right now", 1)
+	App.WaveNow = U.KV(nowG, "Wave", "")
+	App.CashNow = U.KV(nowG, "Cash", "")
+	App.BaseNow = U.KV(nowG, "Base health", "")
+	local wg = U.Group(App.PM.Scroll, "Wave source  ·  if the wave number is wrong", 2)
 	App.WaveFrom = U.KV(wg, "Read from", "")
 	local wr = U.Row(wg, 46)
 	local wacts = U.New("Frame", { Parent = wr, BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 10), Size = UDim2.new(1, -24, 0, 26) })
@@ -2638,19 +2471,24 @@ do
 		App.WaveRows = {}
 		App.Flash("Wave detection back to automatic", T.Sec)
 	end)
-	local world = U.Group(App.SetScroll, "In the world", 5)
-	App.SwitchRow(world, "Floating tags", "Hash and name above every tower", "Tags", function() App.Layout() end)
-	App.SwitchRow(world, "Glow", "Colour each tower by its hash", "Glow")
+	local world = U.Group(App.PS.Scroll, "In the world", 1)
+	App.SwitchRow(world, "Floating tags", "Hash and name above each of your towers", "Tags", function() App.Layout() end)
+	App.SwitchRow(world, "Glow", "Colour each of your towers by its hash", "Glow")
 
-	local keys = U.Group(App.SetScroll, "Keyboard", 6)
+	local keys = U.Group(App.PS.Scroll, "Keyboard", 2)
 	U.KV(keys, "Show / hide", Cfg.ToggleKey)
 	U.KV(keys, "Quit Eleven", Cfg.UnloadKey)
 	U.KV(keys, "Cancel pick · unfocus · close inspector", "Esc")
 
-	local about = U.Group(App.SetScroll, "About", 7)
+	local about = U.Group(App.PAb.Scroll, "Eleven", 1)
 	U.KV(about, "Version", VERSION)
-	U.KV(about, "Eleven", "Hash-aware tower HUD for TDX")
+	U.KV(about, "What it is", "Tower HUD and auto-replace for TDX")
 	App.AboutExec = U.KV(about, "Executor", "")
+	local help = U.Group(App.PAb.Scroll, "Something not working?", 2)
+	local hr = U.Row(help, 66)
+	U.Text({ Parent = hr, Text = "Copy a report of everything Eleven sees and send it in.", Font = T.Regular, TextSize = 12, TextColor3 = T.Sec, Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -24, 0, 16) })
+	local rb = U.Push(hr, "Copy Report", "accent", function() App.Report() end)
+	rb.Position = UDim2.fromOffset(12, 32)
 end
 
 --// ==========================================================
@@ -2796,8 +2634,8 @@ function App.Sync()
 		else
 			total += 1
 			if e.Mine then mine += 1 end
-			if e.Hash ~= nil then hashed += 1 end
-			if Cfg.Filter ~= "Mine" or e.Mine then
+			if e.Mine and e.Hash ~= nil then hashed += 1 end
+			if e.Mine then   -- only your own towers are listed, tagged and glowed
 				table.insert(shown, e)
 				local q = App.Query
 				if q == "" or string.find(string.lower(e.Name), q, 1, true) or string.find("#" .. string.lower(tostring(e.Hash)), q, 1, true) then
@@ -2837,14 +2675,13 @@ function App.Sync()
 	end
 	App.Empty.Visible = #rows == 0
 	if #rows == 0 and total > 0 then
-		App.Empty.Text = (App.Query ~= "" and "No towers match \"" .. App.Search.Text .. "\"") or "None of these towers are yours"
+		App.Empty.Text = (App.Query ~= "" and "No towers match \"" .. App.Search.Text .. "\"") or "None of the towers on the map are yours yet"
 	elseif #rows == 0 then
 		App.Empty.Text = "No towers yet\n\nPlace a tower - Eleven reads the game's own tower list.\nNothing after placing? Settings > Find Tower List."
 	end
-	App.PT.Sub.Text = string.format("%d towers  ·  %d yours  ·  %d hashed%s", total, mine, hashed, hidden > 0 and ("  ·  " .. hidden .. " hidden") or "")
-	App.Nav.Towers.Badge.Text = tostring(total)
-	App.Nav.Blacklist.Badge.Text = hidden > 0 and tostring(hidden) or ""
-	App.MiniText.Text = "Eleven  ·  " .. total .. " towers"
+	App.PT.Sub.Text = string.format("%d placed  ·  %d with a hash", mine, hashed)
+	App.Nav.Towers.Badge.Text = tostring(mine)
+	App.MiniText.Text = "Eleven  ·  " .. mine .. " towers"
 	-- inspector follows the selected tower (level changes, upgrades)
 	if App.Sel then
 		local e = App.FindEntry(App.Sel)
@@ -2875,7 +2712,6 @@ function App.Sync()
 			App.RenderInspector(e)
 		end
 	end
-	if Cfg.Page == "Blacklist" then App.RenderBlacklist() end
 end
 
 --// ==========================================================
@@ -3089,6 +2925,8 @@ On(S.RunService.Heartbeat, function()
 		end
 		if App.WaveNow then
 			App.WaveNow.Text = wave ~= nil and tostring(wave) or "–"
+			App.CashNow.Text = cash ~= nil and ("$" .. U.Short(cash)) or "–"
+			App.BaseNow.Text = hp and ((max and max > 0) and (math.floor(hp / max * 100) .. "%") or U.Short(hp)) or "–"
 			local u = Tele.WaveUsed
 			App.WaveFrom.Text = u and ((Cfg.WaveSource and "pinned  ·  " or "") .. (u.Kind == "screen" and "screen text " or (u.Kind .. " ")) .. u.Inst.Name) or "nothing found"
 		end

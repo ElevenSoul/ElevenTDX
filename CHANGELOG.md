@@ -6,6 +6,14 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
 
+## 0.4.0-alpha
+Not tested in a live match yet.
+- **Status HUD**: a small card at the top-left that appears while the Eleven window is hidden (RightShift) or minimised. It shows:
+  - **Match**: wave, cash and how many towers you have.
+  - **Auto-replace**: what it's doing right now ("placing Oil Derrick (needs cash)", "upgrading Commander"), or totals when idle.
+  - **Abilities**: how many it has used and when the next one is ready.
+  Each row has a coloured dot: green when on and idle, yellow while working, grey when off. Turn it off in Settings → In the world → Status HUD.
+
 ## 0.3.1-alpha
 Fixes auto-replace sometimes replacing one tower and forgetting the rest. Not tested in a live match yet.
 - A neighbouring tower near a dead tower's spot no longer makes Eleven think the dead tower was upgraded, that its spot is taken, or that the replacement worked. Only a *new* tower of yours on that spot counts.

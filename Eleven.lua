@@ -21,7 +21,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "0.3.1-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in CHANGELOG.md
+local VERSION = "0.4.0-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in CHANGELOG.md
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -36,7 +36,7 @@ local function On(sig, fn) local c = sig:Connect(fn) table.insert(Live.Conns, c)
 --// CONFIG
 --// ==========================================================
 local Cfg = {
-	ToggleKey = "RightShift", UnloadKey = "End", Tags = true, Glow = true, SpyLog = false, AutoReplace = false, ReUpgrade = true, ReplaceSold = false, WaveSource = false, PlaceFormat = false, AutoAbility = false, AbilityOff = {},
+	ToggleKey = "RightShift", UnloadKey = "End", Tags = true, Glow = true, SpyLog = false, AutoReplace = false, ReUpgrade = true, ReplaceSold = false, WaveSource = false, PlaceFormat = false, AutoAbility = false, AbilityOff = {}, StatusHud = true,
 	ARSkip = {}, LoadoutExtra = {},
 	Pinned = false, WinPos = false, Page = "Towers",
 }
@@ -2037,7 +2037,7 @@ function App.Parent()
 end
 App.Host = App.Parent()
 for _, old in ipairs(App.Host:GetChildren()) do
-	if old.Name == "Eleven" or old.Name == "ElevenWorld" or old.Name == "ElevenTag" or old.Name == "PrismHolo" or old.Name == "PrismHoloWorld" or old.Name == "PrismTag" or old.Name == "PrismHUD" then old:Destroy() end
+	if old.Name == "Eleven" or old.Name == "ElevenHud" or old.Name == "ElevenWorld" or old.Name == "ElevenTag" or old.Name == "PrismHolo" or old.Name == "PrismHoloWorld" or old.Name == "PrismTag" or old.Name == "PrismHUD" then old:Destroy() end
 end
 App.Root = U.New("ScreenGui", {
 	Name = "Eleven", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 60,
@@ -2776,6 +2776,7 @@ do
 	local world = U.Group(App.PS.Scroll, "In the world", 1)
 	App.SwitchRow(world, "Floating tags", "Hash and name above each of your towers", "Tags", function() App.Layout() end)
 	App.SwitchRow(world, "Glow", "Colour each of your towers by its hash", "Glow")
+	App.SwitchRow(world, "Status HUD", "Small status card while the window is hidden or minimised", "StatusHud", function() pcall(App.UpdateHud) end)
 
 	local keys = U.Group(App.PS.Scroll, "Keyboard", 2)
 	U.KV(keys, "Show / hide", Cfg.ToggleKey)
@@ -2844,6 +2845,7 @@ function App.Minimize()
 		if App.Minimized then
 			App.Holder.Visible = false
 			App.Mini.Visible = true
+			pcall(App.UpdateHud)
 			App.Mini.Size = UDim2.fromOffset(34, 34)
 			U.Tween(App.Mini, 0.35, { Size = UDim2.fromOffset(190, 34) }, Enum.EasingStyle.Back)
 		end
@@ -2851,12 +2853,97 @@ function App.Minimize()
 end
 function App.Restore()
 	App.Minimized = false
+	pcall(App.UpdateHud)
 	App.Mini.Visible = false
 	App.Holder.Visible = true
 	App.Scale.Scale = (App.BaseScale or 1) * 0.9
 	U.Tween(App.Scale, 0.3, { Scale = App.BaseScale or 1 }, Enum.EasingStyle.Back)
 end
 App.Mini.MouseButton1Click:Connect(function() App.Restore() end)
+
+--// ==========================================================
+--// STATUS HUD  (small card, top-left, only while the window is hidden or minimised)
+--// ==========================================================
+App.Hud = U.New("ScreenGui", {
+	Name = "ElevenHud", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 59, Enabled = false,
+})
+App.HudCard = U.New("Frame", {
+	Parent = App.Hud, BackgroundColor3 = T.Side, BackgroundTransparency = 0.1, Position = UDim2.fromOffset(14, 72),
+	Size = UDim2.fromOffset(240, 0), AutomaticSize = Enum.AutomaticSize.Y,
+}, { U.Corner(12), U.Pad(10, 12, 11, 12) })
+U.Stroke(0.86, T.White, 1).Parent = App.HudCard
+U.List(Enum.FillDirection.Vertical, 7).Parent = App.HudCard
+do
+	local head = U.New("Frame", { Parent = App.HudCard, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 20), LayoutOrder = 0 })
+	local icon = U.New("Frame", { Parent = head, BackgroundColor3 = T.White, Size = UDim2.fromOffset(20, 20) }, { U.Corner(UDim.new(1, 0)) })
+	U.New("UIGradient", { Rotation = 135, Color = T.Rainbow(0.65, 1), Parent = icon })
+	U.Text({ Parent = icon, Text = "11", Font = T.Black, TextSize = 9, TextColor3 = T.White, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.fromScale(1, 1) })
+	U.Text({ Parent = head, Text = "Eleven", Font = T.Bold, TextSize = 13, TextColor3 = T.Label, Position = UDim2.fromOffset(28, 0), Size = UDim2.new(1, -28, 1, 0) })
+	App.HudKey = U.Text({
+		Parent = head, Text = "", Font = T.Regular, TextSize = 10, TextColor3 = T.Ter, TextXAlignment = Enum.TextXAlignment.Right,
+		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(0, 110, 1, 0),
+	})
+end
+function App.HudRow(order, title)
+	local row = U.New("Frame", { Parent = App.HudCard, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order })
+	local dot = U.New("Frame", { Parent = row, BackgroundColor3 = T.Ter, Position = UDim2.fromOffset(0, 4), Size = UDim2.fromOffset(7, 7) }, { U.Corner(UDim.new(1, 0)) })
+	U.Text({ Parent = row, Text = title, Font = T.Bold, TextSize = 11, TextColor3 = T.Sec, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -14, 0, 14) })
+	local value = U.Text({
+		Parent = row, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Label, TextWrapped = true,
+		Position = UDim2.fromOffset(14, 15), Size = UDim2.new(1, -14, 0, 15), AutomaticSize = Enum.AutomaticSize.Y,
+	})
+	return { Dot = dot, Value = value }
+end
+App.HudMatch = App.HudRow(1, "Match")
+App.HudAR = App.HudRow(2, "Auto-replace")
+App.HudAB = App.HudRow(3, "Abilities")
+function App.UpdateHud(wave, cash)
+	if wave ~= nil then App.HudWave = wave end
+	if cash ~= nil then App.HudCash = cash end
+	local show = Cfg.StatusHud and Live.Alive and (not App.Visible or App.Minimized) and true or false
+	App.Hud.Enabled = show
+	if not show then return end
+	App.HudKey.Text = App.Minimized and "click the pill to open" or (Cfg.ToggleKey .. " to open")
+	local mine = 0
+	for _, e in ipairs(Reg.List) do if e.Mine and not e.Blocked then mine += 1 end end
+	App.HudMatch.Value.Text = (App.HudWave ~= nil and ("Wave " .. tostring(App.HudWave)) or "Wave –")
+		.. "  ·  " .. (App.HudCash ~= nil and ("$" .. U.Short(App.HudCash)) or "$–") .. "  ·  " .. mine .. (mine == 1 and " tower" or " towers")
+	App.HudMatch.Dot.BackgroundColor3 = T.Accent
+	-- auto-replace: what it's working on right now
+	if not Cfg.AutoReplace then
+		App.HudAR.Value.Text = "Off"
+		App.HudAR.Dot.BackgroundColor3 = T.Ter
+	else
+		local work = {}
+		for _, q in ipairs(AR.Queue) do table.insert(work, "placing " .. q.Name .. (q.Why and string.find(q.Why, "cash", 1, true) and " (needs cash)" or "")) end
+		for job in pairs(AR.UpJobs) do table.insert(work, "upgrading " .. job.Name .. (string.find(job.Why, "cash", 1, true) and " (needs cash)" or "")) end
+		if #work > 0 then
+			App.HudAR.Value.Text = table.concat(work, "\n")
+			App.HudAR.Dot.BackgroundColor3 = T.Yellow
+		else
+			App.HudAR.Value.Text = string.format("On  ·  %d replaced  ·  %d upgrades", AR.Stats.Replaced, AR.Stats.Upgrades)
+			App.HudAR.Dot.BackgroundColor3 = T.Green
+		end
+	end
+	-- abilities: how many fired, and when the next one is ready
+	if not Cfg.AutoAbility then
+		App.HudAB.Value.Text = "Off"
+		App.HudAB.Dot.BackgroundColor3 = T.Ter
+	else
+		local soon, any = math.huge, false
+		for _, g in ipairs(AB.Collect()) do
+			if g.Auto and AB.Allowed(g.Key) then
+				any = true
+				for _, ab in ipairs(g.Items) do
+					if not AB.Ready(ab) then soon = math.min(soon, AB.Cooldown(ab)) end
+				end
+			end
+		end
+		local nextTxt = (any and soon < math.huge and soon > 0) and ("  ·  next in " .. math.ceil(soon) .. "s") or ""
+		App.HudAB.Value.Text = any and ("On  ·  " .. AB.Used .. " used" .. nextTxt) or "On  ·  no abilities on your towers"
+		App.HudAB.Dot.BackgroundColor3 = any and T.Green or T.Ter
+	end
+end
 
 --// ==========================================================
 --// WORLD LAYER: tags + glow
@@ -3135,6 +3222,7 @@ end
 function App.SetVisible(v)
 	App.Visible = v
 	App.Root.Enabled = v
+	pcall(App.UpdateHud)
 	for _, t in pairs(App.Tags) do t.Gui.Enabled = Cfg.Tags and v end
 	for _, h in pairs(App.Lights) do h.Enabled = Cfg.Glow and v end
 end
@@ -3197,6 +3285,8 @@ On(S.RunService.Heartbeat, function()
 	if now - App.T.Stats > 0.5 then
 		App.T.Stats = now
 		local okT, wave, cash, hp, max = pcall(Tele.Read)
+		local okH, errH = pcall(App.UpdateHud, okT and wave or nil, okT and cash or nil)
+		if not okH then Con.Log("WARN", "status hud: " .. tostring(errH)) end
 		local bits = {}
 		if okT then
 			if wave ~= nil then table.insert(bits, "Wave <b>" .. tostring(wave) .. "</b>") end
@@ -3284,12 +3374,14 @@ G.Eleven = {
 		for _, t in pairs(App.Tags) do pcall(function() t.Gui:Destroy() end) end
 		pcall(function() App.Root:Destroy() end)
 		pcall(function() App.World:Destroy() end)
+		pcall(function() App.Hud:Destroy() end)
 		print("[Eleven] unloaded")
 	end,
 	Hash = Hash, Registry = Reg, Containers = D.Containers, Version = VERSION, AR = AR, App = App,
 }
 
 App.Root.Parent = App.Host
+App.Hud.Parent = App.Host
 App.World.Parent = App.Host
 App.Go(Cfg.Page)
 

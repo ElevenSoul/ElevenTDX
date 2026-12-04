@@ -1,1 +1,81 @@
-# ElevenTDX
+# Eleven
+
+A HUD for Tower Defense X: your towers with live stats, auto-replace for towers that die, automatic abilities, and a small status card while the window is hidden.
+
+## Load it
+
+Run this in your executor while in TDX:
+
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/ElevenSoul/ElevenTDX/main/Eleven.lua"))()
+```
+
+It always loads the newest version. Right after an update, GitHub can serve the old copy for a few minutes. Press **RightShift** to show or hide the window and **End** to unload Eleven. Your settings are saved in `Eleven.json` in your executor's workspace folder, so updates don't reset them.
+
+## Changelog
+
+Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't stable yet. The number shown in Settings → About and at the top of a Copy Report is the `VERSION` line near the top of `Eleven.lua`.
+
+- **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
+- **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
+- **1.0**: stable.
+
+### 0.4.1-alpha
+Fixes auto-replace sometimes not noticing a tower had died at all. Not tested in a live match yet.
+- When a tower dies, TDX takes it off its tower list straight away but leaves the model on the map while it plays its death animation or fades out. Eleven used to forget the tower at that moment and never count it as dead. Towers that fade out slowly were the ones being missed. Eleven now keeps watching the tower until the model is gone or the game marks the tower as destroyed, then replaces it as usual.
+- Eleven also reads the game's own "alive" flag on each of your towers. A tower the game shows as dead is replaced even on executors that can't see sells. It isn't mistaken for a sold tower just because you sold something else at the same moment.
+- Towers that are dead but rebuilding on their own (the game's rebuild) are left alone until the game gives up on them.
+- Fixed a rare case where Eleven could lose track of a tower it was watching before deciding why it disappeared.
+
+### 0.4.0-alpha
+Not tested in a live match yet.
+- **Status HUD**: a small card at the top-left that appears while the Eleven window is hidden (RightShift) or minimised. It shows:
+  - **Match**: wave, cash and how many towers you have.
+  - **Auto-replace**: what it's doing right now ("placing Oil Derrick (needs cash)", "upgrading Commander"), or totals when idle.
+  - **Abilities**: how many it has used and when the next one is ready.
+  Each row has a coloured dot: green when on and idle, yellow while working, grey when off. Turn it off in Settings → In the world → Status HUD.
+
+### 0.3.1-alpha
+Fixes auto-replace sometimes replacing one tower and forgetting the rest. Not tested in a live match yet.
+- A neighbouring tower near a dead tower's spot no longer makes Eleven think the dead tower was upgraded, that its spot is taken, or that the replacement worked. Only a *new* tower of yours on that spot counts.
+- A replacement only counts once the game accepts the placement and the new tower actually appears, and re-upgrade now always targets that new tower (never a neighbour).
+- Selling one tower no longer marks other towers that died around the same time as "sold".
+- Several towers dying at once are all replaced. It only treats it as the match ending if *all* your towers are gone.
+- No more time limits: a replacement keeps retrying, and a re-upgrade keeps waiting for cash, as long as it takes. They stop only if you place your own tower on that spot, the tower is gone, or you switch the option off.
+- Auto-replace page: new **Waiting** row listing towers still to be replaced or upgraded and why (for example "waiting for cash").
+
+### 0.3.0-alpha
+Not tested in a live match yet.
+- **Tower stats**: the Towers list has a Stats column (damage dealt, cash earned for farms, healing for healers), and the tower inspector has a live Stats section with damage, cash, healing and each ability's cooldown. Read straight from TDX's own tower data.
+- **Abilities page** (new in the sidebar): one switch, **Use abilities automatically** (off by default), then every ability on your towers with its own switch and a live "ready / ready in 12s" status. Only abilities that need no aiming are fired; ones you aim yourself are listed as "needs aiming". It only fires abilities you can afford, using the game's own ability code.
+
+### 0.2.1-alpha
+- Auto-replace remembers the placement format between loads (saved in `Eleven.json`). Place one tower by hand once, ever, and from then on the Auto-replace page says "Remembered from last time" as soon as Eleven loads. Tested live: saved, reloaded, restored.
+
+### 0.2.0-alpha
+A simpler window. Tested live in TDX.
+- The tower list only shows your own towers. The All / Mine switch and the Owner column are gone, and tags and glow only go on your towers.
+- New pages in the sidebar, so things aren't all crammed into Settings:
+  - **Loadout**: your towers and their auto-replace switches.
+  - **Auto-replace**: the replace, sold-tower and re-upgrade switches, plus this session's counts.
+  - **Match**: wave, cash and base health right now, and the wave source picker.
+  - **Settings**: tags, glow, keys, and troubleshooting buttons.
+  - **About**: version, executor and **Copy Report**.
+- Removed the Blacklist page and every Hide button. The blacklist is now only an internal list in the code. Towers you hid in older versions show again.
+- Removed the Console page. Eleven still prints to Roblox's own console (F9), and Copy Report still includes the log.
+- The button that appears when you hover a tower row is now **View**: it opens the tower and moves the camera to it.
+
+### 0.1.2-alpha
+- Loadout is read straight from the game's own loadout slots (`LoadoutSlot1`–`LoadoutSlot6` on your player) the moment Eleven loads, before you place anything, and updates instantly if the game changes them. Tested live in TDX.
+- The "N placed" count next to each loadout tower now stays current.
+
+### 0.1.1-alpha
+- New switch in Settings → Auto-replace: **Replace towers I sell** (off by default). When on, a tower you sell is placed again too. It still isn't replaced if you put another tower on that spot, or if it's turned off in your Loadout list.
+
+### 0.1.0-alpha
+Eleven's first numbered release (formerly PRISM). Earlier builds briefly called themselves 1.0.0 and 1.0.1; they are this same code.
+- Placements, sells and upgrade paths are learned from the moment Eleven loads, not only after Auto-replace is switched on.
+- Version number shown in Settings → About, in the Console on load and in Copy Report.
+- Wave is read from the counter on your screen, with Settings → Wave to pin a source.
+- Settings → Loadout: your towers, each with its own auto-replace switch.
+- Old `PrismHolo.json` settings are renamed to `Eleven.json` on first load.

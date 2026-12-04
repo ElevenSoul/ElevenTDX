@@ -21,7 +21,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "0.4.0-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in CHANGELOG.md
+local VERSION = "0.4.1-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in CHANGELOG.md
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -1071,7 +1071,8 @@ end
 --// The placement call is copied from your own last placement, so place one tower by hand
 --// after loading Eleven and it learns the game's exact format.
 --// ==========================================================
-AR.Known = setmetatable({}, { __mode = "k" })   -- [Model] = info about one of your towers
+AR.Known = {}                                    -- [Model] = info about one of your towers (strong: a weak table could lose a dead tower before it was judged)
+AR.Limbo = {}                                    -- [Model] = towers that left the game's list while their model was still dying / fading out
 AR.Pending = {}                                  -- placements seen, waiting for their model
 AR.Queue = {}                                    -- towers waiting to be re-placed
 AR.Sold = {}                                     -- [tostring(hash)] = time of a sell call
@@ -1367,6 +1368,13 @@ function AR.Track()
 			current[e.M] = true
 			local pos = D.Pivot(e.M)
 			local k = AR.Known[e.M]
+			if not k and AR.Limbo[e.M] then
+				-- it dropped out of the list for a moment but it's back: not dead
+				k = AR.Limbo[e.M]
+				AR.Limbo[e.M] = nil
+				k.Left, k.Before = nil, nil
+				AR.Known[e.M] = k
+			end
 			if not k then
 				k = {}
 				AR.Known[e.M] = k
@@ -1390,31 +1398,73 @@ function AR.Track()
 			if e.Level then k.Level = e.Level end
 			local okH, hp, max = pcall(Hash.Health, e.Obj, e.M)
 			if okH and hp then k.Hp, k.Max = hp, max end
+			if type(e.Obj) == "table" then
+				k.Obj = e.Obj
+				-- TDX keeps a dead tower around (IsAlive = false) while it plays its death, or while it waits to rebuild
+				local okA, alive = pcall(rawget, e.Obj, "IsAlive")
+				if okA and alive == false then
+					k.DeadAt = k.DeadAt or now
+					local okR, rb = pcall(rawget, e.Obj, "CanRebuild")
+					k.Rebuilds = okR and rb == true
+				elseif okA and alive == true then
+					k.DeadAt, k.Rebuilds = nil, nil
+				end
+			end
 		end
 	end
 	local gone = {}
 	for m, k in pairs(AR.Known) do
 		if not current[m] then
 			AR.Known[m] = nil
-			-- only a destroyed model counts; a tower that merely dropped out of the list is ignored
-			if not (m.Parent and m:IsDescendantOf(workspace)) then table.insert(gone, k) end
+			k.Left = now
+			k.Before = current   -- your towers that already existed when this one left
+			-- TDX takes a tower off its list first and lets the model play its death / fade out for a while,
+			-- so a model that's still there doesn't mean the tower is alive: wait for it in limbo
+			if AR.IsGone(m, k) then table.insert(gone, k) else AR.Limbo[m] = k end
 		end
 	end
-	if #gone >= 3 and next(current) == nil then
+	for m, k in pairs(AR.Limbo) do
+		if AR.IsGone(m, k) then
+			AR.Limbo[m] = nil
+			table.insert(gone, k)
+		elseif now - (k.Left or now) > 30 then
+			-- still standing 30s after leaving the list and the game never said it died: not a death
+			AR.Limbo[m] = nil
+		end
+	end
+	if next(current) == nil and #gone + AR.Count(AR.Limbo) >= 3 then
+		table.clear(AR.Limbo)
 		Con.Log("INFO", "all " .. #gone .. " of your towers vanished at once (match end?) - not replacing")
 		return
 	end
 	for _, k in ipairs(gone) do
-		k.Gone = now
-		k.Before = current   -- your towers that already existed when this one vanished
+		k.Gone = k.Left or now   -- when it left the list, so a sell just before still matches
+		k.Before = k.Before or current
 		task.delay(2.5, AR.Judge, k)
 	end
+end
+function AR.Count(t)
+	local n = 0
+	for _ in pairs(t) do n += 1 end
+	return n
+end
+-- a tower that left the game's list is really gone once its model is destroyed, or once TDX
+-- has destroyed the tower itself (Destroyed = true), or it was last seen dead with no rebuild coming
+function AR.IsGone(m, k)
+	if not (m.Parent and m:IsDescendantOf(workspace)) then return true end
+	local obj = k.Obj
+	if type(obj) == "table" then
+		local ok, d = pcall(rawget, obj, "Destroyed")
+		if ok and d == true then return true end
+	end
+	return k.DeadAt ~= nil and not k.Rebuilds
 end
 function AR.Judge(k)
 	if not Live.Alive or not k.Pos then return end
 	-- 1) sold by you? (replaced anyway only when "Replace towers I sell" is on)
 	local sold = k.Hash ~= nil and AR.Sold[tostring(k.Hash)]
-	local wasSold = (sold and math.abs(sold - k.Gone) < 5) or math.abs(AR.LastSell - k.Gone) < 3
+	-- a tower the game showed as dead wasn't sold, even if you sold something else around then
+	local wasSold = (sold and math.abs(sold - k.Gone) < 5) or (k.DeadAt == nil and math.abs(AR.LastSell - k.Gone) < 3)
 	if wasSold then
 		AR.Stats.Sold += 1
 		if not (Cfg.AutoReplace and Cfg.ReplaceSold) then
@@ -1437,7 +1487,7 @@ function AR.Judge(k)
 	end
 	-- 3) died. Without the hook we can't see sells, so require evidence of death (low health)
 	if not Cfg.AutoReplace then return end
-	local lowHp = k.Hp ~= nil and k.Max ~= nil and k.Max > 0 and k.Hp <= k.Max * 0.05
+	local lowHp = k.DeadAt ~= nil or (k.Hp ~= nil and k.Max ~= nil and k.Max > 0 and k.Hp <= k.Max * 0.05)
 	if not wasSold and not AR.Hooked() and not lowHp and not Cfg.ReplaceSold then
 		Con.Log("WARN", k.Name .. " disappeared, but this executor can't show sells - not replacing to be safe")
 		return

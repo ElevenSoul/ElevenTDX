@@ -6,6 +6,13 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
 
+## 0.4.1-alpha
+Fixes auto-replace sometimes not noticing a tower had died at all. Not tested in a live match yet.
+- When a tower dies, TDX takes it off its tower list straight away but leaves the model on the map while it plays its death animation or fades out. Eleven used to forget the tower at that moment and never count it as dead. Towers that fade out slowly were the ones being missed. Eleven now keeps watching the tower until the model is gone or the game marks the tower as destroyed, then replaces it as usual.
+- Eleven also reads the game's own "alive" flag on each of your towers. A tower the game shows as dead is replaced even on executors that can't see sells. It isn't mistaken for a sold tower just because you sold something else at the same moment.
+- Towers that are dead but rebuilding on their own (the game's rebuild) are left alone until the game gives up on them.
+- Fixed a rare case where Eleven could lose track of a tower it was watching before deciding why it disappeared.
+
 ## 0.4.0-alpha
 Not tested in a live match yet.
 - **Status HUD**: a small card at the top-left that appears while the Eleven window is hidden (RightShift) or minimised. It shows:

@@ -1,5 +1,5 @@
 --[[
-	Eleven   v7   -   hash-aware tower HUD for Tower Defense X  (macOS-style window)
+	Eleven   -   hash-aware tower HUD for Tower Defense X  (macOS-style window)
 
 	How the list works (stateless - nothing is "bound" to a model, so nothing can be lost):
 	  1. Once, Eleven finds the GAME'S OWN tower list: a GetTowers()-style module function,
@@ -22,6 +22,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
+local VERSION = "1.0.1"   -- bump on every release (major.minor.patch) and note it in CHANGELOG.md
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -713,7 +714,8 @@ function Hash.DeepScan(quiet)
 end
 
 --// ----------------------------------------------------------
---// OPTIONAL REMOTE LOG  (off by default; only adds "yours" hints)
+--// REMOTE WATCH  (always on when the executor allows it: feeds auto-replace;
+--// the Console log of those calls is optional and off by default)
 --// ----------------------------------------------------------
 function Hash.Watched(remote)
 	local l = string.lower(remote.Name)
@@ -2624,7 +2626,8 @@ do
 	U.KV(keys, "Cancel pick · unfocus · close inspector", "Esc")
 
 	local about = U.Group(App.SetScroll, "About", 7)
-	U.KV(about, "Eleven", "v7  ·  hash-aware tower HUD")
+	U.KV(about, "Version", VERSION)
+	U.KV(about, "Eleven", "Hash-aware tower HUD for TDX")
 	App.AboutExec = U.KV(about, "Executor", "")
 end
 
@@ -2911,9 +2914,9 @@ end
 --// REPORT / LAYOUT / VISIBILITY
 --// ==========================================================
 function App.Report()
-	local out = { "Eleven report  " .. os.date("%Y-%m-%d %H:%M:%S") .. "  place " .. game.PlaceId }
+	local out = { "Eleven " .. VERSION .. " report  " .. os.date("%Y-%m-%d %H:%M:%S") .. "  place " .. game.PlaceId }
 	table.insert(out, string.format("list: modules=%d tables=%d metas=%s swept=%d live=%d gc-objects=%d  |  remote log=%s calls=%d",
-		#Hash.Sources, #Hash.Registries, tostring(next(Hash.Metas) ~= nil), #Hash.Swept, Hash.Stats.Live, Hash.Stats.Gc, Cfg.SpyLog and Hash.Stats.Spy or "off", Hash.Stats.Calls))
+		#Hash.Sources, #Hash.Registries, tostring(next(Hash.Metas) ~= nil), #Hash.Swept, Hash.Stats.Live, Hash.Stats.Gc, Hash.Stats.Spy, Hash.Stats.Calls))
 	table.insert(out, "")
 	table.insert(out, "CONTAINERS")
 	for c, why in pairs(D.Containers) do
@@ -3060,7 +3063,7 @@ On(S.RunService.Heartbeat, function()
 		if App.ARFormat then
 			App.ARFormat.Text = AR.Tpl and "Learned" or "Place one tower by hand"
 			App.ARFormat.TextColor3 = AR.Tpl and T.Green or T.Yellow
-			App.ARSell.Text = AR.Hooked() and "Watching sell calls" or (Hash.Stats.Spy == "off" and "Starts when enabled" or "Unavailable - low-health only")
+			App.ARSell.Text = AR.Hooked() and "Watching sell calls" or "Unavailable - low-health only"
 			App.ARSell.TextColor3 = AR.Hooked() and T.Green or T.Yellow
 			App.ARCount.Text = string.format("%d replaced  ·  %d upgrades  ·  %d died  ·  %d sold", AR.Stats.Replaced, AR.Stats.Upgrades, AR.Stats.Died, AR.Stats.Sold)
 		end
@@ -3103,21 +3106,24 @@ G.Eleven = {
 		pcall(function() App.World:Destroy() end)
 		print("[Eleven] unloaded")
 	end,
-	Hash = Hash, Registry = Reg, Containers = D.Containers,
+	Hash = Hash, Registry = Reg, Containers = D.Containers, Version = VERSION,
 }
 
 App.Root.Parent = App.Host
 App.World.Parent = App.Host
 App.Go(Cfg.Page)
 
-Con.Log("INFO", "Eleven v7 loaded  ·  " .. Cfg.ToggleKey .. " hides  ·  " .. Cfg.UnloadKey .. " quits")
+Con.Log("INFO", "Eleven " .. VERSION .. " loaded  ·  " .. Cfg.ToggleKey .. " hides  ·  " .. Cfg.UnloadKey .. " quits")
 local execInfo = string.format("hook %s  ·  gc %s  ·  clipboard %s",
 	typeof(hookmetamethod) == "function" and "yes" or "no", typeof(getgc) == "function" and "yes" or "no",
 	(typeof(setclipboard) == "function" or typeof(toclipboard) == "function") and "yes" or "no")
 Con.Log("INFO", "executor: " .. execInfo)
 if Store.Renamed then Con.Log("INFO", "renamed your old settings file " .. Store.OldFile .. " to " .. Store.File) end
 App.AboutExec.Text = execInfo
-if Cfg.SpyLog or Cfg.AutoReplace then Hash.InstallSpy() end
+-- always watch the tower remotes (cheap: only place / upgrade / sell calls are looked at), so the
+-- placement format, sells and upgrade paths are learned before auto-replace is ever switched on.
+-- The Console only shows those calls when "Log tower remotes" is on.
+if not Hash.InstallSpy() then Con.Log("INFO", "no remote hook on this executor (" .. Hash.Stats.Spy .. ") - auto-replace can only replace towers seen at low health") end
 Con.Log("INFO", "the tower list is rebuilt from the game's own data every refresh - no remote capture needed")
 do
 	local rem = S.ReplicatedStorage:FindFirstChild("Remotes")

@@ -6,6 +6,15 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
 
+## 0.3.1-alpha
+Fixes auto-replace sometimes replacing one tower and forgetting the rest. Not tested in a live match yet.
+- A neighbouring tower near a dead tower's spot no longer makes Eleven think the dead tower was upgraded, that its spot is taken, or that the replacement worked. Only a *new* tower of yours on that spot counts.
+- A replacement only counts once the game accepts the placement and the new tower actually appears, and re-upgrade now always targets that new tower (never a neighbour).
+- Selling one tower no longer marks other towers that died around the same time as "sold".
+- Several towers dying at once are all replaced. It only treats it as the match ending if *all* your towers are gone.
+- No more time limits: a replacement keeps retrying, and a re-upgrade keeps waiting for cash, as long as it takes. They stop only if you place your own tower on that spot, the tower is gone, or you switch the option off.
+- Auto-replace page: new **Waiting** row listing towers still to be replaced or upgraded and why (for example "waiting for cash").
+
 ## 0.3.0-alpha
 Not tested in a live match yet.
 - **Tower stats**: the Towers list has a Stats column (damage dealt, cash earned for farms, healing for healers), and the tower inspector has a live Stats section with damage, cash, healing and each ability's cooldown. Read straight from TDX's own tower data.

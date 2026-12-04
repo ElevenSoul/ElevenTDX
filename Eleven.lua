@@ -21,7 +21,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "0.3.0-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in CHANGELOG.md
+local VERSION = "0.3.1-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in CHANGELOG.md
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -1077,6 +1077,7 @@ AR.Queue = {}                                    -- towers waiting to be re-plac
 AR.Sold = {}                                     -- [tostring(hash)] = time of a sell call
 AR.LastSell = -math.huge
 AR.Tpl = nil                                     -- learned placement call
+AR.UpJobs = {}                                   -- re-upgrades in progress (shown on the Auto-replace page)
 AR.Stats = { Replaced = 0, Died = 0, Sold = 0, Upgrades = 0 }
 AR.Hist = {}                                     -- [tostring(hash)] = { path, path, ... } from your upgrade clicks
 AR.UpTpl = nil                                   -- learned upgrade call
@@ -1131,13 +1132,18 @@ function AR.Reupgrade(q, e)
 		return
 	end
 	task.spawn(function()
-		local deadline = os.clock() + 180
 		local idx, done = 1, 0
+		local job = { Name = q.Name, Why = "upgrading" }
+		AR.UpJobs[job] = true
 		App.Flash("Re-upgrading " .. q.Name, T.Accent)
-		while Live.Alive and Cfg.AutoReplace and Cfg.ReUpgrade and os.clock() < deadline do
+		-- no time limit: keeps going (and waits for cash) as long as the tower is alive
+		while Live.Alive and Cfg.AutoReplace and Cfg.ReUpgrade do
 			pcall(Reg.Rebuild)
 			local cur = AR.FindByHash(h)
-			if not cur then Con.Log("WARN", q.Name .. " disappeared while re-upgrading") return end
+			if not cur then
+				Con.Log("WARN", q.Name .. " disappeared while re-upgrading")
+				break
+			end
 			local lv = AR.ParseLevel(cur.Level)
 			local path
 			if target and lv and #lv == #target then
@@ -1164,6 +1170,7 @@ function AR.Reupgrade(q, e)
 			local paid = beforeCash and afterCash and afterCash < beforeCash
 			local unknown = (beforeLv == nil) and (beforeCash == nil)
 			if leveled or paid or unknown then
+				job.Why = "upgrading"
 				idx += 1
 				done += 1
 				AR.Stats.Upgrades += 1
@@ -1171,9 +1178,11 @@ function AR.Reupgrade(q, e)
 				AR.Hist[key] = AR.Hist[key] or {}
 				table.insert(AR.Hist[key], path)
 			else
-				task.wait(3)                -- probably not enough cash yet
+				job.Why = "upgrading, waiting for cash"
+				task.wait(3)                -- not enough cash yet: try again in a moment
 			end
 		end
+		AR.UpJobs[job] = nil
 		if done > 0 then
 			Con.Log("HASH", string.format("re-upgraded %s (%d upgrade%s)", q.Name, done, done == 1 and "" or "s"))
 			App.Flash("Re-upgraded " .. q.Name, T.Green)
@@ -1252,8 +1261,11 @@ function AR.OnRemote(remote, method, args)
 		return
 	end
 	if string.find(l, "sell", 1, true) then
-		AR.LastSell = now
-		if Hash.Looks(args[1]) then AR.Sold[tostring(args[1])] = now end
+		if Hash.Looks(args[1]) then
+			AR.Sold[tostring(args[1])] = now
+		else
+			AR.LastSell = now   -- sell call without a recognisable hash: fall back to timing
+		end
 	elseif string.find(l, "place", 1, true) then
 		local n = args.n or #args
 		local nameIdx, posIdx, timeIdx, rotIdx
@@ -1388,12 +1400,13 @@ function AR.Track()
 			if not (m.Parent and m:IsDescendantOf(workspace)) then table.insert(gone, k) end
 		end
 	end
-	if #gone >= 3 then
-		Con.Log("INFO", #gone .. " of your towers vanished at once (match end?) - not replacing")
+	if #gone >= 3 and next(current) == nil then
+		Con.Log("INFO", "all " .. #gone .. " of your towers vanished at once (match end?) - not replacing")
 		return
 	end
 	for _, k in ipairs(gone) do
 		k.Gone = now
+		k.Before = current   -- your towers that already existed when this one vanished
 		task.delay(2.5, AR.Judge, k)
 	end
 end
@@ -1411,13 +1424,16 @@ function AR.Judge(k)
 		end
 	end
 	-- 2) upgraded / swapped model? your tower is back on the same spot or under the same hash
+	-- (neighbouring towers that were already there don't count)
+	local swapped
 	for _, e in ipairs(Reg.List) do
-		local p = D.Pivot(e.M)
-		if (k.Hash ~= nil and Hash.Same(e.Hash, k.Hash)) or (p and AR.Flat(p, k.Pos) < 3) then
-			local nk = AR.Known[e.M]
-			if nk then nk.PlaceName, nk.Raw, nk.PlacePos, nk.Rot = k.PlaceName, k.Raw, k.PlacePos, k.Rot end
-			return
-		end
+		if e.Mine and k.Hash ~= nil and Hash.Same(e.Hash, k.Hash) then swapped = e break end
+	end
+	swapped = swapped or AR.NewNear(k.Pos, k.Before, 2)
+	if swapped then
+		local nk = AR.Known[swapped.M]
+		if nk then nk.PlaceName, nk.Raw, nk.PlacePos, nk.Rot = k.PlaceName, k.Raw, k.PlacePos, k.Rot end
+		return
 	end
 	-- 3) died. Without the hook we can't see sells, so require evidence of death (low health)
 	if not Cfg.AutoReplace then return end
@@ -1439,11 +1455,25 @@ function AR.Judge(k)
 	end
 	table.insert(AR.Queue, {
 		Name = k.Name, PlaceName = k.PlaceName, Pos = k.PlacePos or k.Pos, Raw = k.Raw, Rot = k.Rot,
-		Since = os.clock(), Next = 0, Tries = 0,
+		Since = os.clock(), Next = 0, Tries = 0, Before = k.Before or AR.Snapshot(),
 		Levels = AR.ParseLevel(k.Level), Hist = k.Hash ~= nil and AR.Hist[tostring(k.Hash)] and table.clone(AR.Hist[tostring(k.Hash)]) or nil,
 	})
 	Con.Log("PLACE", k.Name .. " " .. how .. " - queued for replacement")
 	App.Flash(k.Name .. " " .. how .. " - replacing it", T.Yellow)
+end
+function AR.NewNear(pos, before, radius)
+	for _, e in ipairs(Reg.List) do
+		if e.Mine and not (before and before[e.M]) then
+			local p = D.Pivot(e.M)
+			if p and AR.Flat(p, pos) < radius then return e end
+		end
+	end
+	return nil
+end
+function AR.Snapshot()
+	local set = {}
+	for _, e in ipairs(Reg.List) do if e.Mine then set[e.M] = true end end
+	return set
 end
 function AR.Occupied(pos)
 	for _, e in ipairs(Reg.List) do
@@ -1480,35 +1510,41 @@ function AR.Step()
 		if not AR.Allowed(q.PlaceName) or not AR.Allowed(q.Name) then
 			table.remove(AR.Queue, i)
 			Con.Log("INFO", "dropped " .. q.Name .. " from the replace queue (turned off in your loadout list)")
-		elseif now - q.Since > 120 then
-			table.remove(AR.Queue, i)
-			Con.Log("WARN", "gave up replacing " .. q.Name .. " after 2 minutes")
 		elseif not q.Busy and now >= q.Next then
-			local other = AR.Occupied(q.Pos)
+			local other = AR.NewNear(q.Pos, q.Before, 1.5)
 			if other then
+				-- you put a new tower on that spot yourself
 				table.remove(AR.Queue, i)
-				Con.Log("INFO", "spot of " .. q.Name .. " is taken by " .. other.Name .. " - skipping")
+				Con.Log("INFO", "you placed " .. other.Name .. " where " .. q.Name .. " was - not replacing it")
 			else
 				q.Busy = true
 				q.Tries += 1
 				task.spawn(function()
+					local before = AR.Snapshot()
 					local ok, res = AR.Place(q)
 					table.insert(AR.Pending, { Name = q.PlaceName, Raw = q.Raw, Pos = q.Pos, Rot = q.Rot, T = os.clock() })
-					task.wait(1.5)
+					-- wait for the new tower to show up (only a tower that wasn't there before counts)
+					local placed
+					for _ = 1, 8 do
+						task.wait(0.5)
+						Reg.Dirty = true
+						pcall(Reg.Rebuild)
+						placed = AR.NewNear(q.Pos, before, 2.5)
+						if placed or not (ok and res) then break end
+					end
 					q.Busy = false
-					Reg.Dirty = true
-					pcall(Reg.Rebuild)
-					if AR.Occupied(q.Pos) then
+					if placed then
 						local idx = table.find(AR.Queue, q)
 						if idx then table.remove(AR.Queue, idx) end
 						AR.Stats.Replaced += 1
 						Con.Log("HASH", "replaced " .. q.Name)
 						App.Flash("Replaced " .. q.Name, T.Green)
-						AR.Reupgrade(q, AR.Occupied(q.Pos))
+						AR.Reupgrade(q, placed)
 					else
 						q.Next = os.clock() + 3
+						q.Why = ok and (res and "placed, waiting for it to show up" or "not enough cash?") or ("error: " .. tostring(res))
 						if q.Tries == 1 then
-							Con.Log("INFO", "couldn't replace " .. q.Name .. " yet (" .. (ok and U.Fmt(res) or tostring(res)) .. ") - retrying, maybe not enough cash")
+							Con.Log("INFO", "couldn't replace " .. q.Name .. " yet (" .. q.Why .. ") - retrying every 3s")
 						end
 					end
 				end)
@@ -2553,8 +2589,9 @@ do
 	App.ARFormat = U.KV(arg, "Placement format", "")
 	App.ARSell = U.KV(arg, "Sell detection", "")
 	App.SwitchRow(arg, "Replace towers I sell", "Off: a tower you sell stays gone. On: it is placed again too, unless you put another tower on that spot.", "ReplaceSold")
-	App.SwitchRow(arg, "Re-upgrade to its old level", "Follows the upgrade path you took on the old tower. Waits for cash if needed.", "ReUpgrade")
+	App.SwitchRow(arg, "Re-upgrade to its old level", "Follows the upgrade path you took on the old tower. Waits for cash as long as it takes.", "ReUpgrade")
 	App.ARCount = U.KV(arg, "This session", "")
+	App.ARWait = U.KV(arg, "Waiting", "")
 
 	-- loadout: which towers auto-replace may re-place
 	local lg = U.Group(App.PL.Scroll, "Auto-replace these towers", 1)
@@ -3204,6 +3241,10 @@ On(S.RunService.Heartbeat, function()
 			App.ARFormat.TextColor3 = AR.Tpl and T.Green or T.Yellow
 			App.ARSell.Text = AR.Hooked() and "Watching sell calls" or "Unavailable - low-health only"
 			App.ARSell.TextColor3 = AR.Hooked() and T.Green or T.Yellow
+			local parts = {}
+			for _, q in ipairs(AR.Queue) do table.insert(parts, q.Name .. (q.Why and (" (" .. q.Why .. ")") or "")) end
+			for job in pairs(AR.UpJobs) do table.insert(parts, job.Name .. " (" .. job.Why .. ")") end
+			App.ARWait.Text = #parts > 0 and table.concat(parts, ",  ") or "nothing"
 			App.ARCount.Text = string.format("%d replaced  ·  %d upgrades  ·  %d died  ·  %d sold", AR.Stats.Replaced, AR.Stats.Upgrades, AR.Stats.Died, AR.Stats.Sold)
 		end
 		local hasList = Hash.HasList()

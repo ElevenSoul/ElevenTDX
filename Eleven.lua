@@ -21,7 +21,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "0.2.0-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in CHANGELOG.md
+local VERSION = "0.2.1-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in CHANGELOG.md
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -36,7 +36,7 @@ local function On(sig, fn) local c = sig:Connect(fn) table.insert(Live.Conns, c)
 --// CONFIG
 --// ==========================================================
 local Cfg = {
-	ToggleKey = "RightShift", UnloadKey = "End", Tags = true, Glow = true, SpyLog = false, AutoReplace = false, ReUpgrade = true, ReplaceSold = false, WaveSource = false,
+	ToggleKey = "RightShift", UnloadKey = "End", Tags = true, Glow = true, SpyLog = false, AutoReplace = false, ReUpgrade = true, ReplaceSold = false, WaveSource = false, PlaceFormat = false,
 	ARSkip = {}, LoadoutExtra = {},
 	Pinned = false, WinPos = false, Page = "Towers",
 }
@@ -1273,13 +1273,77 @@ function AR.OnRemote(remote, method, args)
 		local first = AR.Tpl == nil
 		AR.Tpl = { Args = copy, Name = nameIdx, Pos = posIdx, Time = timeIdx, Rot = rotIdx, Remote = remote, Method = method }
 		if timeIdx then AR.TimeOffset = copy[timeIdx] - os.clock() end
+		AR.TplSaved = false
 		if first then Con.Log("INFO", "auto-replace learned the placement format from " .. remote.Name) end
+		pcall(AR.SaveTpl)
 		local raw = copy[posIdx]
 		table.insert(AR.Pending, {
 			Name = copy[nameIdx], Raw = raw, Pos = typeof(raw) == "CFrame" and raw.Position or raw,
 			Rot = rotIdx and copy[rotIdx] or nil, T = now,
 		})
 	end
+end
+
+-- remember the placement format between loads (saved in Eleven.json).
+-- TDX sends PlaceTower:InvokeServer(os.clock(), towerName, position, rotation): the first
+-- argument is just the client clock, so a saved format stays valid in later sessions.
+function AR.Enc(v)
+	local t = typeof(v)
+	if v == nil then return { t = "nil" } end
+	if t == "number" or t == "string" or t == "boolean" then return { t = "v", v = v } end
+	if t == "Vector3" then return { t = "v3", x = v.X, y = v.Y, z = v.Z } end
+	if t == "CFrame" then return { t = "cf", c = { v:GetComponents() } } end
+	return nil
+end
+function AR.Dec(e)
+	if e.t == "v" then return e.v end
+	if e.t == "v3" then return Vector3.new(e.x, e.y, e.z) end
+	if e.t == "cf" then return CFrame.new(table.unpack(e.c)) end
+	return nil
+end
+function AR.SaveTpl()
+	local tpl = AR.Tpl
+	if not tpl or not tpl.Remote then return end
+	-- only a clock-based time argument can be reused later (offset ~0 means it is os.clock())
+	if tpl.Time and math.abs(AR.TimeOffset or 0) > 1 then return end
+	local args = {}
+	for i = 1, tpl.Args.n do
+		local e = AR.Enc(tpl.Args[i])
+		if not e then return end
+		args[i] = e
+	end
+	local fmt = {
+		Remote = tpl.Remote:GetFullName(), Method = tpl.Method, N = tpl.Args.n,
+		Name = tpl.Name, Pos = tpl.Pos, Time = tpl.Time or 0, Rot = tpl.Rot or 0, Args = args,
+	}
+	local sig = table.concat({ fmt.Remote, fmt.Method, fmt.N, fmt.Name, fmt.Pos, fmt.Time, fmt.Rot }, "|")
+	if sig == AR.TplSig then return end
+	AR.TplSig = sig
+	Cfg.PlaceFormat = fmt
+	Store.Save()
+end
+function AR.LoadTpl()
+	local fmt = Cfg.PlaceFormat
+	if type(fmt) ~= "table" or type(fmt.Remote) ~= "string" or type(fmt.Args) ~= "table" then return false end
+	local inst = game
+	for part in string.gmatch(fmt.Remote, "[^%.]+") do
+		inst = inst and inst:FindFirstChild(part)
+	end
+	if not (inst and (inst:IsA("RemoteFunction") or inst:IsA("RemoteEvent"))) then return false end
+	local args = { n = fmt.N }
+	for i = 1, fmt.N do
+		local e = fmt.Args[i] or fmt.Args[tostring(i)]
+		if type(e) ~= "table" then return false end
+		args[i] = AR.Dec(e)
+	end
+	AR.Tpl = {
+		Args = args, Name = fmt.Name, Pos = fmt.Pos, Time = (fmt.Time or 0) > 0 and fmt.Time or nil,
+		Rot = (fmt.Rot or 0) > 0 and fmt.Rot or nil, Remote = inst, Method = fmt.Method,
+	}
+	AR.TimeOffset = 0
+	AR.TplSaved = true
+	AR.TplSig = table.concat({ fmt.Remote, fmt.Method, fmt.N, fmt.Name, fmt.Pos, fmt.Time or 0, fmt.Rot or 0 }, "|")
+	return true
 end
 
 -- runs after every list rebuild
@@ -2931,7 +2995,7 @@ On(S.RunService.Heartbeat, function()
 			App.WaveFrom.Text = u and ((Cfg.WaveSource and "pinned  ·  " or "") .. (u.Kind == "screen" and "screen text " or (u.Kind .. " ")) .. u.Inst.Name) or "nothing found"
 		end
 		if App.ARFormat then
-			App.ARFormat.Text = AR.Tpl and "Learned" or "Place one tower by hand"
+			App.ARFormat.Text = AR.Tpl and (AR.TplSaved and "Remembered from last time" or "Learned") or "Place one tower by hand"
 			App.ARFormat.TextColor3 = AR.Tpl and T.Green or T.Yellow
 			App.ARSell.Text = AR.Hooked() and "Watching sell calls" or "Unavailable - low-health only"
 			App.ARSell.TextColor3 = AR.Hooked() and T.Green or T.Yellow
@@ -2993,6 +3057,10 @@ App.AboutExec.Text = execInfo
 -- always watch the tower remotes (cheap: only place / upgrade / sell calls are looked at), so the
 -- placement format, sells and upgrade paths are learned before auto-replace is ever switched on.
 -- The Console only shows those calls when "Log tower remotes" is on.
+if Cfg.PlaceFormat then
+	local okT, loaded = pcall(AR.LoadTpl)
+	Con.Log("INFO", (okT and loaded) and "auto-replace remembered the placement format from last time" or "the saved placement format no longer fits - place one tower by hand")
+end
 if not Hash.InstallSpy() then Con.Log("INFO", "no remote hook on this executor (" .. Hash.Stats.Spy .. ") - auto-replace can only replace towers seen at low health") end
 Con.Log("INFO", "the tower list is rebuilt from the game's own data every refresh - no remote capture needed")
 do

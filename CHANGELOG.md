@@ -6,6 +6,9 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
 
+## 0.2.1-alpha
+- Auto-replace remembers the placement format between loads (saved in `Eleven.json`). Place one tower by hand once, ever, and from then on the Auto-replace page says "Remembered from last time" as soon as Eleven loads. Tested live: saved, reloaded, restored.
+
 ## 0.2.0-alpha
 A simpler window. Tested live in TDX.
 - The tower list only shows your own towers. The All / Mine switch and the Owner column are gone, and tags and glow only go on your towers.

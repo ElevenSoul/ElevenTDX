@@ -6,6 +6,11 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
 
+## 0.3.0-alpha
+Not tested in a live match yet.
+- **Tower stats**: the Towers list has a Stats column (damage dealt, cash earned for farms, healing for healers), and the tower inspector has a live Stats section with damage, cash, healing and each ability's cooldown. Read straight from TDX's own tower data.
+- **Abilities page** (new in the sidebar): one switch, **Use abilities automatically** (off by default), then every ability on your towers with its own switch and a live "ready / ready in 12s" status. Only abilities that need no aiming are fired; ones you aim yourself are listed as "needs aiming". It only fires abilities you can afford, using the game's own ability code.
+
 ## 0.2.1-alpha
 - Auto-replace remembers the placement format between loads (saved in `Eleven.json`). Place one tower by hand once, ever, and from then on the Auto-replace page says "Remembered from last time" as soon as Eleven loads. Tested live: saved, reloaded, restored.
 

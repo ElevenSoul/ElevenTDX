@@ -21,7 +21,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "0.2.1-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in CHANGELOG.md
+local VERSION = "0.3.0-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in CHANGELOG.md
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -29,14 +29,14 @@ if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old
 local S = setmetatable({}, { __index = function(t, k) local s = game:GetService(k) rawset(t, k, s) return s end })
 local LP = S.Players.LocalPlayer
 local Live = { Conns = {}, Alive = true }
-local Con, Hash, D, Reg, Tele, App, AR = {}, {}, {}, {}, {}, {}, {}
+local Con, Hash, D, Reg, Tele, App, AR, AB = {}, {}, {}, {}, {}, {}, {}, {}
 local function On(sig, fn) local c = sig:Connect(fn) table.insert(Live.Conns, c) return c end
 
 --// ==========================================================
 --// CONFIG
 --// ==========================================================
 local Cfg = {
-	ToggleKey = "RightShift", UnloadKey = "End", Tags = true, Glow = true, SpyLog = false, AutoReplace = false, ReUpgrade = true, ReplaceSold = false, WaveSource = false, PlaceFormat = false,
+	ToggleKey = "RightShift", UnloadKey = "End", Tags = true, Glow = true, SpyLog = false, AutoReplace = false, ReUpgrade = true, ReplaceSold = false, WaveSource = false, PlaceFormat = false, AutoAbility = false, AbilityOff = {},
 	ARSkip = {}, LoadoutExtra = {},
 	Pinned = false, WinPos = false, Page = "Towers",
 }
@@ -1713,6 +1713,129 @@ function AR.ScanLoadout()
 	end
 end
 
+--// ----------------------------------------------------------
+--// TOWER STATS + ABILITIES  (read straight from the game's own tower objects)
+--// TDX tower objects keep DamageDealt / CashEarned / HealingDealt, and
+--// AbilityHandler.Abilities[name] = ability with CanUse(), CanAfford() and Use().
+--// ----------------------------------------------------------
+AB.Used = 0
+AB.Busy = setmetatable({}, { __mode = "k" })
+AB.AIM_KEYS = {
+	"IsManualAimRetargeting", "IsManualAimAtPath", "IsManualAimAtGround", "IsManualAimAtGroundDirectional",
+	"IsManualRelocation", "IsManualAimAtTower", "IsManualAimAtEnemy", "IsManualRotation", "IsDirectControl",
+}
+function AB.Num(obj, k)
+	local v = type(obj) == "table" and rawget(obj, k)
+	return type(v) == "number" and v or nil
+end
+function AB.StatText(obj)
+	local c, h, d = AB.Num(obj, "CashEarned"), AB.Num(obj, "HealingDealt"), AB.Num(obj, "DamageDealt")
+	if c and c > 0 then return "$" .. U.Short(c) .. " earned" end
+	if h and h > 0 then return U.Short(h) .. " healed" end
+	if d then return U.Short(d) .. " dmg" end
+	return "–"
+end
+-- the abilities of one tower object. Passive and game-triggered ones are left out; ones that need
+-- aiming are listed but never fired automatically.
+function AB.List(obj)
+	local out = {}
+	local h = type(obj) == "table" and rawget(obj, "AbilityHandler")
+	local abs = type(h) == "table" and rawget(h, "Abilities")
+	if type(abs) ~= "table" then return out end
+	for key, ab in pairs(abs) do
+		if type(ab) == "table" and not rawget(ab, "Passive") and not rawget(ab, "CustomTriggered") then
+			local aim = false
+			for _, k in ipairs(AB.AIM_KEYS) do if rawget(ab, k) then aim = true break end end
+			local name = rawget(ab, "DisplayName") or rawget(ab, "Name") or key
+			table.insert(out, { Name = tostring(name), Ab = ab, Auto = not aim })
+		end
+	end
+	table.sort(out, function(a, b) return a.Name < b.Name end)
+	return out
+end
+function AB.Cooldown(ab)
+	local v = rawget(ab, "CooldownRemaining")
+	return type(v) == "number" and v or 0
+end
+function AB.Ready(ab)
+	local okU, can = pcall(function() return ab:CanUse() end)
+	return okU and can == true
+end
+function AB.Key(tower, ability) return tostring(tower) .. " · " .. tostring(ability) end
+function AB.Allowed(key)
+	for _, n in ipairs(Cfg.AbilityOff) do if n == key then return false end end
+	return true
+end
+function AB.SetAllowed(key, on)
+	for i = #Cfg.AbilityOff, 1, -1 do if Cfg.AbilityOff[i] == key then table.remove(Cfg.AbilityOff, i) end end
+	if not on then table.insert(Cfg.AbilityOff, key) end
+	Store.Save()
+end
+-- every ability on your towers, grouped by tower type + ability name
+function AB.Collect()
+	local groups, order = {}, {}
+	for _, e in ipairs(Reg.List) do
+		if e.Mine and e.Obj and not e.Blocked then
+			for _, a in ipairs(AB.List(e.Obj)) do
+				local key = AB.Key(e.Name, a.Name)
+				local g = groups[key]
+				if not g then
+					g = { Key = key, Tower = e.Name, Name = a.Name, Auto = a.Auto, Items = {} }
+					groups[key] = g
+					table.insert(order, g)
+				end
+				table.insert(g.Items, a.Ab)
+			end
+		end
+	end
+	table.sort(order, function(a, b) return a.Key < b.Key end)
+	return order
+end
+-- runs twice a second: fire every ready, affordable, allowed ability that needs no aiming
+function AB.Step()
+	if not Cfg.AutoAbility then return end
+	for _, g in ipairs(AB.Collect()) do
+		if g.Auto and AB.Allowed(g.Key) then
+			for _, ab in ipairs(g.Items) do
+				if not AB.Busy[ab] and AB.Ready(ab) then
+					local okA, afford = pcall(function() return ab:CanAfford() end)
+					if not okA and not AB.AffordErr then
+						AB.AffordErr = true
+						Con.Log("WARN", "auto-ability can't check ability cost: " .. tostring(afford))
+					end
+					if okA and afford then
+						AB.Busy[ab] = true
+						task.spawn(function()
+							local ok, res = pcall(function() return ab:Use() end)
+							if ok and res then
+								AB.Used += 1
+								Con.Log("INFO", "used " .. g.Name .. " (" .. g.Tower .. ")")
+							elseif not ok then
+								Con.Log("WARN", "couldn't use " .. g.Name .. ": " .. tostring(res))
+							end
+							task.wait(1)
+							AB.Busy[ab] = nil
+						end)
+					end
+				end
+			end
+		end
+	end
+end
+-- "ready" / "12s" / "needs aiming" for a group of the same ability
+function AB.Status(g)
+	if not g.Auto then return "needs aiming - use it yourself" end
+	local ready, soonest = 0, math.huge
+	for _, ab in ipairs(g.Items) do
+		if AB.Ready(ab) then ready += 1 else soonest = math.min(soonest, AB.Cooldown(ab)) end
+	end
+	local n = #g.Items
+	local towers = n .. (n == 1 and " tower" or " towers")
+	if ready > 0 then return towers .. "  ·  ready" end
+	if soonest < math.huge and soonest > 0 then return towers .. "  ·  ready in " .. math.ceil(soonest) .. "s" end
+	return towers .. "  ·  not usable right now"
+end
+
 --// ==========================================================
 --// macOS LOOK
 --// ==========================================================
@@ -2006,6 +2129,7 @@ App.NAV = {
 	{ "Towers", "#", T.Accent },
 	{ "Loadout", "≡", Color3.fromRGB(255, 159, 10) },
 	{ "Auto-replace", "↻", Color3.fromRGB(48, 209, 88) },
+	{ "Abilities", "A", Color3.fromRGB(255, 69, 58) },
 	{ "Match", "W", Color3.fromRGB(191, 90, 242) },
 	{ "Settings", "•••", Color3.fromRGB(142, 142, 147) },
 	{ "About", "i", Color3.fromRGB(100, 160, 230) },
@@ -2111,7 +2235,7 @@ function App.Cell(parent, text, props)
 end
 App.HeadCells = {}
 for _, k in ipairs({ "Hash", "Name", "Level", "Owner", "Src" }) do
-	App.HeadCells[k] = App.Cell(App.Header, k == "Src" and "Source" or k, { Font = T.Bold, TextSize = 11, TextColor3 = T.Sec })
+	App.HeadCells[k] = App.Cell(App.Header, k == "Src" and "Stats" or k, { Font = T.Bold, TextSize = 11, TextColor3 = T.Sec })
 end
 App.HeadCells.Act = App.Cell(App.Header, "", {})
 App.Rows.List = U.Scroll(App.ListArea, { Position = UDim2.fromOffset(0, 27), Size = UDim2.new(1, 0, 1, -27) })
@@ -2157,7 +2281,7 @@ function App.NewRow()
 	r.Name = App.Cell(r.Btn, "", { Font = T.Font })
 	r.Level = App.Cell(r.Btn, "", { TextColor3 = T.Sec })
 	r.Owner = App.Cell(r.Btn, "", {})
-	r.Src = App.Cell(r.Btn, "", { Font = T.Mono, TextSize = 11, TextColor3 = T.Ter })
+	r.Src = App.Cell(r.Btn, "", { TextSize = 12, TextColor3 = T.Ter })
 	r.Act = U.Text({
 		Class = "TextButton", Parent = r.Btn, Text = "View", Font = T.Font, TextSize = 12, TextColor3 = T.Sec,
 		TextXAlignment = Enum.TextXAlignment.Center, BackgroundColor3 = T.Control, BackgroundTransparency = 1,
@@ -2215,7 +2339,7 @@ function App.FillRow(r, e, i, compact)
 	r.Owner.Text = e.Mine and "You" or (e.Owner and e.Owner.Name or "–")
 	r.Owner.TextColor3 = e.Mine and ((r.Model == App.Sel) and T.White or T.Accent) or T.Label
 	r.Owner.Font = e.Mine and T.Bold or T.Regular
-	r.Src.Text = e.Src
+	r.Src.Text = AB.StatText(e.Obj)
 	App.PlaceCols(r.Cells, compact)
 	App.PaintRow(r)
 end
@@ -2280,14 +2404,24 @@ function App.RenderInspector(e)
 		Font = T.Regular, TextSize = 12, TextColor3 = T.Sec, Position = UDim2.fromOffset(0, 58), Size = UDim2.new(1, 0, 0, 16),
 	})
 	-- info
-	local info = U.Group(App.InspScroll, "Info", 2)
+	-- live stats (updated twice a second by App.UpdateInspStats)
+	local st = U.Group(App.InspScroll, "Stats", 2)
+	App.InspDmg = U.KV(st, "Damage dealt", "")
+	App.InspCash = U.KV(st, "Cash earned", "")
+	App.InspHeal = U.KV(st, "Healing done", "")
+	App.InspAbil = {}
+	for _, a in ipairs(AB.List(e.Obj)) do
+		table.insert(App.InspAbil, { Label = U.KV(st, a.Name, ""), Ab = a.Ab, Auto = a.Auto })
+	end
+	App.UpdateInspStats(e)
+	local info = U.Group(App.InspScroll, "Info", 3)
 	U.KV(info, "Hash", e.Hash ~= nil and tostring(e.Hash) or "–")
 	U.KV(info, "Found by", e.Src)
 	U.KV(info, "Level", e.Level or "–")
 	U.KV(info, "Owner", e.Mine and "You" or (e.Owner and e.Owner.Name or "–"), e.Mine and T.Accent or nil)
 	U.KV(info, "Folder", m.Parent and m.Parent.Name or "–")
 	-- actions
-	local acts = U.New("Frame", { Parent = App.InspScroll, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3 })
+	local acts = U.New("Frame", { Parent = App.InspScroll, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 4 })
 	U.New("UIGridLayout", { CellSize = UDim2.new(0.5, -4, 0, 26), CellPadding = UDim2.fromOffset(8, 8), SortOrder = Enum.SortOrder.LayoutOrder, Parent = acts })
 	U.Push(acts, "Focus", "accent", function()
 		if App.Focused and App.Focused == App.Sel then App.Unfocus() else App.Focus(App.Sel) end
@@ -2298,7 +2432,7 @@ function App.RenderInspector(e)
 	U.Push(acts, "Copy Path", nil, function() if App.Sel then U.Copy(App.Sel:GetFullName()) end end)
 	U.Push(acts, "Track Folder", nil, function() App.TrackFolder(App.Sel) end)
 	-- attributes / values / client object
-	local attrs = U.Group(App.InspScroll, "Attributes", 4)
+	local attrs = U.Group(App.InspScroll, "Attributes", 5)
 	local any = false
 	for k, v in pairs(m:GetAttributes()) do
 		any = true
@@ -2314,7 +2448,7 @@ function App.RenderInspector(e)
 	if not any then U.KV(attrs, "None", "") end
 	local obj = e.Obj
 	if obj then
-		local og = U.Group(App.InspScroll, "Client object", 5)
+		local og = U.Group(App.InspScroll, "Client object", 6)
 		local n = 0
 		for k, v in next, obj do
 			n += 1
@@ -2322,7 +2456,7 @@ function App.RenderInspector(e)
 			U.KV(og, U.Esc(tostring(k)), U.Esc(U.Fmt(v)))
 		end
 	end
-	local path = U.Group(App.InspScroll, "Path", 6)
+	local path = U.Group(App.InspScroll, "Path", 7)
 	local row = U.Row(path, 0)
 	row.AutomaticSize = Enum.AutomaticSize.Y
 	U.Pad(8, 12, 8, 12).Parent = row
@@ -2330,6 +2464,23 @@ function App.RenderInspector(e)
 		Parent = row, Text = m:GetFullName(), Font = T.Mono, TextSize = 11, TextColor3 = T.Sec, TextWrapped = true,
 		AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 14),
 	})
+end
+function App.UpdateInspStats(e)
+	if not (e and App.InspDmg and App.InspDmg.Parent) then return end
+	local d, c, h = AB.Num(e.Obj, "DamageDealt"), AB.Num(e.Obj, "CashEarned"), AB.Num(e.Obj, "HealingDealt")
+	App.InspDmg.Text = d and U.Short(d) or "–"
+	App.InspCash.Text = c and ("$" .. U.Short(c)) or "–"
+	App.InspHeal.Text = h and U.Short(h) or "–"
+	for _, x in ipairs(App.InspAbil or {}) do
+		if not x.Auto then
+			x.Label.Text = "needs aiming"
+		elseif AB.Ready(x.Ab) then
+			x.Label.Text = "ready"
+		else
+			local cd = AB.Cooldown(x.Ab)
+			x.Label.Text = cd > 0 and ("ready in " .. math.ceil(cd) .. "s") or "not usable right now"
+		end
+	end
 end
 function App.CloseInspector()
 	App.Sel = nil
@@ -2365,6 +2516,7 @@ function App.ScrollPage(name, sub)
 end
 App.PL = App.ScrollPage("Loadout", "Your towers. Switch off the ones auto-replace should leave alone.")
 App.PA = App.ScrollPage("Auto-replace", "Puts your towers back when they're gone. Saved automatically.")
+App.PB = App.ScrollPage("Abilities", "Fires your towers' abilities the moment they're ready. Saved automatically.")
 App.PM = App.ScrollPage("Match", "What Eleven reads from the game right now.")
 App.PS = App.ScrollPage("Settings", "Saved automatically.")
 App.PAb = App.ScrollPage("About", "")
@@ -2486,6 +2638,55 @@ do
 		end
 	end
 	App.RenderLoadout()
+	-- abilities
+	local abG = U.Group(App.PB.Scroll, "Auto-ability", 1)
+	App.SwitchRow(abG, "Use abilities automatically", "Uses each ability as soon as it's off cooldown and you can afford it.", "AutoAbility")
+	App.ABCount = U.KV(abG, "Used this session", "")
+	local abList = U.Group(App.PB.Scroll, "Your towers' abilities", 2)
+	App.ABRows, App.ABSig = {}, nil
+	function App.RenderAbilities(groups)
+		for _, x in ipairs(App.ABRows) do x.Row:Destroy() end
+		App.ABRows = {}
+		if #groups == 0 then
+			local r = U.Row(abList, 34)
+			U.Text({ Parent = r, Text = "None of your towers have an ability yet", Font = T.Regular, TextSize = 12, TextColor3 = T.Ter, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -24, 1, 0) })
+			table.insert(App.ABRows, { Row = r })
+			return
+		end
+		for _, g in ipairs(groups) do
+			local r = U.Row(abList, 46)
+			U.Text({ Parent = r, Text = g.Name, Font = T.Font, TextSize = 13, TextColor3 = g.Auto and T.Label or T.Sec, Position = UDim2.fromOffset(12, 7), Size = UDim2.new(1, -80, 0, 17) })
+			local sub = U.Text({ Parent = r, Text = "", Font = T.Regular, TextSize = 11, TextColor3 = T.Sec, Position = UDim2.fromOffset(12, 25), Size = UDim2.new(1, -80, 0, 14) })
+			if g.Auto then
+				local holder = U.New("Frame", { Parent = r, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(38, 22) })
+				local key = g.Key
+				U.Switch(holder, AB.Allowed(key), function(v)
+					AB.SetAllowed(key, v)
+					App.Flash(g.Name .. (v and " will be used automatically" or " won't be used automatically"), v and T.Green or T.Sec)
+				end)
+			end
+			table.insert(App.ABRows, { Row = r, Sub = sub, Key = g.Key, Tower = g.Tower })
+		end
+	end
+	function App.UpdateAbilities()
+		local groups = AB.Collect()
+		local keys = {}
+		for _, g in ipairs(groups) do table.insert(keys, g.Key .. (g.Auto and "+" or "-")) end
+		local sig = table.concat(keys, "|")
+		if sig ~= App.ABSig then
+			App.ABSig = sig
+			App.RenderAbilities(groups)
+		end
+		local byKey = {}
+		for _, g in ipairs(groups) do byKey[g.Key] = g end
+		for _, x in ipairs(App.ABRows) do
+			local g = x.Key and byKey[x.Key]
+			if g and x.Sub then x.Sub.Text = g.Tower .. "  ·  " .. AB.Status(g) end
+		end
+		App.ABCount.Text = tostring(AB.Used)
+	end
+	App.UpdateAbilities()
+
 	local nowG = U.Group(App.PM.Scroll, "Right now", 1)
 	App.WaveNow = U.KV(nowG, "Wave", "")
 	App.CashNow = U.KV(nowG, "Cash", "")
@@ -2971,6 +3172,10 @@ On(S.RunService.Heartbeat, function()
 		App.StatusL.Text = table.concat(bits, "   ·   ")
 		App.StatusR.Text = (Cfg.AutoReplace and ("Auto-replace on" .. (#AR.Queue > 0 and (" · " .. #AR.Queue .. " waiting") or "") .. "   ·   ") or "")
 			.. Cfg.ToggleKey .. " hide   ·   " .. Cfg.UnloadKey .. " quit"
+		local okAB, errAB = pcall(AB.Step)
+		if not okAB then Con.Log("WARN", "auto-ability: " .. tostring(errAB)) end
+		if Cfg.Page == "Abilities" then pcall(App.UpdateAbilities) end
+		if App.SelEntry then pcall(App.UpdateInspStats, App.SelEntry) end
 		if App.LoadoutFrom then
 			App.LoadoutFrom.Text = AR.LoadoutBusy and "Scanning..." or AR.LoadoutFrom
 			-- keep the "N placed" counts current

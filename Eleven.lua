@@ -22,7 +22,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "0.1.0-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in CHANGELOG.md
+local VERSION = "0.1.1-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in CHANGELOG.md
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -37,7 +37,7 @@ local function On(sig, fn) local c = sig:Connect(fn) table.insert(Live.Conns, c)
 --// CONFIG
 --// ==========================================================
 local Cfg = {
-	ToggleKey = "RightShift", UnloadKey = "End", Tags = true, Glow = true, SpyLog = false, AutoReplace = false, ReUpgrade = true, WaveSource = false,
+	ToggleKey = "RightShift", UnloadKey = "End", Tags = true, Glow = true, SpyLog = false, AutoReplace = false, ReUpgrade = true, ReplaceSold = false, WaveSource = false,
 	ARSkip = {}, LoadoutExtra = {},
 	Pinned = false, Filter = "All", BlockNames = {}, WinPos = false, Page = "Towers",
 }
@@ -1365,13 +1365,16 @@ function AR.Track()
 end
 function AR.Judge(k)
 	if not Live.Alive or not k.Pos then return end
-	-- 1) sold by you?
+	-- 1) sold by you? (replaced anyway only when "Replace towers I sell" is on)
 	local sold = k.Hash ~= nil and AR.Sold[tostring(k.Hash)]
-	if (sold and math.abs(sold - k.Gone) < 5) or math.abs(AR.LastSell - k.Gone) < 3 then
+	local wasSold = (sold and math.abs(sold - k.Gone) < 5) or math.abs(AR.LastSell - k.Gone) < 3
+	if wasSold then
 		AR.Stats.Sold += 1
-		if k.Hash ~= nil then AR.Hist[tostring(k.Hash)] = nil end
-		Con.Log("INFO", k.Name .. " was sold - not replacing")
-		return
+		if not (Cfg.AutoReplace and Cfg.ReplaceSold) then
+			if k.Hash ~= nil then AR.Hist[tostring(k.Hash)] = nil end
+			Con.Log("INFO", k.Name .. " was sold - not replacing")
+			return
+		end
 	end
 	-- 2) upgraded / swapped model? your tower is back on the same spot or under the same hash
 	for _, e in ipairs(Reg.List) do
@@ -1385,18 +1388,19 @@ function AR.Judge(k)
 	-- 3) died. Without the hook we can't see sells, so require evidence of death (low health)
 	if not Cfg.AutoReplace then return end
 	local lowHp = k.Hp ~= nil and k.Max ~= nil and k.Max > 0 and k.Hp <= k.Max * 0.05
-	if not AR.Hooked() and not lowHp then
+	if not wasSold and not AR.Hooked() and not lowHp and not Cfg.ReplaceSold then
 		Con.Log("WARN", k.Name .. " disappeared, but this executor can't show sells - not replacing to be safe")
 		return
 	end
-	AR.Stats.Died += 1
+	local how = wasSold and "was sold" or "died"
+	if not wasSold then AR.Stats.Died += 1 end
 	if not AR.Allowed(k.PlaceName) or not AR.Allowed(k.Name) then
-		Con.Log("INFO", k.Name .. " died - turned off in your loadout list, not replacing")
+		Con.Log("INFO", k.Name .. " " .. how .. " - turned off in your loadout list, not replacing")
 		return
 	end
 	if not AR.Tpl then
-		Con.Log("WARN", k.Name .. " died - place one tower by hand so auto-replace can learn the placement format")
-		App.Flash(k.Name .. " died. Place one tower by hand once so auto-replace can learn how.", T.Yellow)
+		Con.Log("WARN", k.Name .. " " .. how .. " - place one tower by hand so auto-replace can learn the placement format")
+		App.Flash(k.Name .. " " .. how .. ". Place one tower by hand once so auto-replace can learn how.", T.Yellow)
 		return
 	end
 	table.insert(AR.Queue, {
@@ -1404,8 +1408,8 @@ function AR.Judge(k)
 		Since = os.clock(), Next = 0, Tries = 0,
 		Levels = AR.ParseLevel(k.Level), Hist = k.Hash ~= nil and AR.Hist[tostring(k.Hash)] and table.clone(AR.Hist[tostring(k.Hash)]) or nil,
 	})
-	Con.Log("PLACE", k.Name .. " died - queued for replacement")
-	App.Flash(k.Name .. " died - replacing it", T.Yellow)
+	Con.Log("PLACE", k.Name .. " " .. how .. " - queued for replacement")
+	App.Flash(k.Name .. " " .. how .. " - replacing it", T.Yellow)
 end
 function AR.Occupied(pos)
 	for _, e in ipairs(Reg.List) do
@@ -2475,7 +2479,7 @@ do
 	U.Push(acts, "Rescan Folders", nil, function() D.Scan() Reg.Dirty = true App.Flash("Folders rescanned", T.Sec) end)
 
 	local arg = U.Group(App.SetScroll, "Auto-replace", 2)
-	App.SwitchRow(arg, "Replace towers that die", "Places the same tower on the same spot again. Towers you sell are never replaced.", "AutoReplace", function(v)
+	App.SwitchRow(arg, "Replace towers that die", "Places the same tower on the same spot again.", "AutoReplace", function(v)
 		if v then
 			if not Hash.InstallSpy() then App.Flash("No remote hook on this executor - only towers seen at low health get replaced", T.Yellow) end
 			App.Flash(AR.Tpl and "Auto-replace on" or "Auto-replace on. Place one tower by hand so it learns how.", T.Green)
@@ -2485,6 +2489,7 @@ do
 	end)
 	App.ARFormat = U.KV(arg, "Placement format", "")
 	App.ARSell = U.KV(arg, "Sell detection", "")
+	App.SwitchRow(arg, "Replace towers I sell", "Off: a tower you sell stays gone. On: it is placed again too, unless you put another tower on that spot.", "ReplaceSold")
 	App.SwitchRow(arg, "Re-upgrade to its old level", "Follows the upgrade path you took on the old tower. Waits for cash if needed.", "ReUpgrade")
 	App.ARCount = U.KV(arg, "This session", "")
 

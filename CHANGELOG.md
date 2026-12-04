@@ -6,6 +6,10 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
 
+## 0.1.2-alpha
+- Loadout is read straight from the game's own loadout slots (`LoadoutSlot1`–`LoadoutSlot6` on your player) the moment Eleven loads, before you place anything, and updates instantly if the game changes them. Tested live in TDX.
+- The "N placed" count next to each loadout tower now stays current.
+
 ## 0.1.1-alpha
 - New switch in Settings → Auto-replace: **Replace towers I sell** (off by default). When on, a tower you sell is placed again too. It still isn't replaced if you put another tower on that spot, or if it's turned off in your Loadout list.
 

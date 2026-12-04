@@ -22,7 +22,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "0.1.1-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in CHANGELOG.md
+local VERSION = "0.1.2-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in CHANGELOG.md
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -1566,6 +1566,20 @@ function AR.LoadoutFromMemory(known)
 	AR.MemLast = best
 	return best
 end
+-- TDX keeps your loadout on you as attributes: LoadoutSlot1 = "Refractor", LoadoutSlot2 = "EDJ", ...
+-- (set when you join, before any tower is placed; LoadoutLoaded turns true once they are filled in)
+function AR.LoadoutFromSlots()
+	local slots = {}
+	for k, v in pairs(LP:GetAttributes()) do
+		local i = tonumber(string.match(k, "^LoadoutSlot(%d+)$"))
+		if i and type(v) == "string" and v ~= "" then table.insert(slots, { I = i, Name = v }) end
+	end
+	if #slots == 0 then return nil end
+	table.sort(slots, function(a, b) return a.I < b.I end)
+	local names = {}
+	for _, x in ipairs(slots) do table.insert(names, x.Name) end
+	return names
+end
 function AR.LoadoutFromPlayer(known)
 	for _, o in ipairs(LP:GetDescendants()) do
 		if not o:IsDescendantOf(LP:FindFirstChildOfClass("PlayerGui") or o) and AR.LOADOUT_KEYS[string.lower(o.Name)] then
@@ -1627,7 +1641,10 @@ function AR.ScanLoadout()
 	AR.LoadoutScanAt = os.clock()
 	local known = AR.KnownNames()
 	local names, from
-	local okP, p = pcall(AR.LoadoutFromPlayer, known)
+	local okL, slots = pcall(AR.LoadoutFromSlots)
+	if okL and slots then names, from = slots, "your loadout slots" end
+	local okP, p
+	if not names then okP, p = pcall(AR.LoadoutFromPlayer, known) end
 	if okP and p then names, from = p, "your player data" end
 	if not names then
 		local okM, m = pcall(AR.LoadoutFromMemory, known)
@@ -3056,6 +3073,16 @@ On(S.RunService.Heartbeat, function()
 			.. Cfg.ToggleKey .. " hide   ·   " .. Cfg.UnloadKey .. " quit"
 		if App.LoadoutFrom then
 			App.LoadoutFrom.Text = AR.LoadoutBusy and "Scanning..." or AR.LoadoutFrom
+			-- keep the "N placed" counts current
+			local counts = {}
+			for _, e in ipairs(Reg.List) do if e.Mine and e.Name then counts[AR.Key(e.Name)] = (counts[AR.Key(e.Name)] or 0) + 1 end end
+			local parts = {}
+			for _, n in ipairs(AR.Loadout) do table.insert(parts, tostring(counts[AR.Key(n)] or 0)) end
+			local sig = table.concat(parts, ",")
+			if sig ~= App.LoadoutCountSig then
+				App.LoadoutCountSig = sig
+				if App.RenderLoadout then pcall(App.RenderLoadout) end
+			end
 		end
 		if now - AR.LoadoutScanAt > (AR.LoadoutFrom == "not found yet" and 10 or 45) then
 			task.spawn(AR.ScanLoadout)
@@ -3111,7 +3138,7 @@ G.Eleven = {
 		pcall(function() App.World:Destroy() end)
 		print("[Eleven] unloaded")
 	end,
-	Hash = Hash, Registry = Reg, Containers = D.Containers, Version = VERSION,
+	Hash = Hash, Registry = Reg, Containers = D.Containers, Version = VERSION, AR = AR, App = App,
 }
 
 App.Root.Parent = App.Host
@@ -3145,4 +3172,11 @@ App.Scale.Scale = (App.BaseScale or 1) * 0.92
 U.Tween(App.Scale, 0.45, { Scale = App.BaseScale or 1 }, Enum.EasingStyle.Back)
 task.delay(0.6, function() App.Flash("Ready. Looking for the game's tower list...", T.Green) end)
 task.delay(1.5, function() if Live.Alive then Hash.DeepScan(true) end end)
-task.delay(4, function() if Live.Alive then AR.ScanLoadout() end end)
+task.spawn(function() if Live.Alive then AR.ScanLoadout() end end)
+-- the game fills in / changes the loadout slots on you: pick that up straight away
+On(LP.AttributeChanged, function(attr)
+	if string.match(attr, "^Loadout") then
+		AR.LoadoutScanAt = -math.huge
+		task.defer(AR.ScanLoadout)
+	end
+end)

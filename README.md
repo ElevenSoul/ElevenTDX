@@ -20,6 +20,14 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
 
+### 0.5.0-alpha
+Not tested in a live match yet.
+- **Players page** (new in the sidebar): everyone in your server, you first. Each player shows:
+  - their display name and @username;
+  - their loadout, read from the same slots the game uses for yours;
+  - how many of each tower they have on the map right now (for example "Commander ×2"). Loadout towers they haven't placed are dimmed.
+  If a player's loadout can't be read, the page shows the towers they've placed instead. The sidebar badge shows how many players are in the server.
+
 ### 0.4.1-alpha
 Fixes auto-replace sometimes not noticing a tower had died at all. Not tested in a live match yet.
 - When a tower dies, TDX takes it off its tower list straight away but leaves the model on the map while it plays its death animation or fades out. Eleven used to forget the tower at that moment and never count it as dead. Towers that fade out slowly were the ones being missed. Eleven now keeps watching the tower until the model is gone or the game marks the tower as destroyed, then replaces it as usual.

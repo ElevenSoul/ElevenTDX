@@ -21,7 +21,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "0.4.1-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "0.5.0-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -1686,11 +1686,11 @@ function AR.LoadoutFromMemory(known)
 	AR.MemLast = best
 	return best
 end
--- TDX keeps your loadout on you as attributes: LoadoutSlot1 = "Refractor", LoadoutSlot2 = "EDJ", ...
--- (set when you join, before any tower is placed; LoadoutLoaded turns true once they are filled in)
-function AR.LoadoutFromSlots()
+-- TDX keeps each player's loadout on their Player as attributes: LoadoutSlot1 = "Refractor", LoadoutSlot2 = "EDJ", ...
+-- (set when they join, before any tower is placed; LoadoutLoaded turns true once they are filled in)
+function AR.LoadoutFromSlots(plr)
 	local slots = {}
-	for k, v in pairs(LP:GetAttributes()) do
+	for k, v in pairs((plr or LP):GetAttributes()) do
 		local i = tonumber(string.match(k, "^LoadoutSlot(%d+)$"))
 		if i and type(v) == "string" and v ~= "" then table.insert(slots, { I = i, Name = v }) end
 	end
@@ -2217,6 +2217,7 @@ App.NAV = {
 	{ "Auto-replace", "↻", Color3.fromRGB(48, 209, 88) },
 	{ "Abilities", "A", Color3.fromRGB(255, 69, 58) },
 	{ "Match", "W", Color3.fromRGB(191, 90, 242) },
+	{ "Players", "P", Color3.fromRGB(90, 200, 250) },
 	{ "Settings", "•••", Color3.fromRGB(142, 142, 147) },
 	{ "About", "i", Color3.fromRGB(100, 160, 230) },
 }
@@ -2604,6 +2605,7 @@ App.PL = App.ScrollPage("Loadout", "Your towers. Switch off the ones auto-replac
 App.PA = App.ScrollPage("Auto-replace", "Puts your towers back when they're gone. Saved automatically.")
 App.PB = App.ScrollPage("Abilities", "Fires your towers' abilities the moment they're ready. Saved automatically.")
 App.PM = App.ScrollPage("Match", "What Eleven reads from the game right now.")
+App.PP = App.ScrollPage("Players", "Everyone in this server and the towers they brought.")
 App.PS = App.ScrollPage("Settings", "Saved automatically.")
 App.PAb = App.ScrollPage("About", "")
 function App.SwitchRow(box, title, desc, key, after)
@@ -2618,6 +2620,108 @@ function App.SwitchRow(box, title, desc, key, after)
 		if after then after(v) end
 	end)
 end
+--// ==========================================================
+--// PAGE: PLAYERS  (everyone in the server and their loadouts)
+--// ==========================================================
+App.PlayersBox = U.Group(App.PP.Scroll, "In this server", 1)
+App.PlayerRows, App.PlayersSig = {}, nil
+-- towers each player has on the map right now, by type, from the tower list
+function App.PlacedBy()
+	local out = {}
+	for _, e in ipairs(Reg.List) do
+		if not e.Blocked and e.Name then
+			local p = e.Mine and LP or e.Owner
+			if not p and type(e.Obj) == "table" then
+				local ok, on = pcall(rawget, e.Obj, "OwnerName")
+				if ok and on ~= nil then p = D.PlayerByKey(on) end
+			end
+			if p then
+				local t = out[p]
+				if not t then
+					t = { N = 0, ByKey = {}, Names = {} }
+					out[p] = t
+				end
+				local key = AR.Key(e.Name)
+				if not t.ByKey[key] then table.insert(t.Names, e.Name) end
+				t.ByKey[key] = (t.ByKey[key] or 0) + 1
+				t.N += 1
+			end
+		end
+	end
+	return out
+end
+function App.Chip(parent, text, bright, order)
+	local c = U.Text({
+		Parent = parent, Text = text, RichText = true, Font = T.Font, TextSize = 12, TextColor3 = bright and T.Label or T.Sec,
+		BackgroundColor3 = T.White, BackgroundTransparency = bright and 0.9 or 0.95, AutomaticSize = Enum.AutomaticSize.X,
+		TextTruncate = Enum.TextTruncate.None, Size = UDim2.fromOffset(0, 22), LayoutOrder = order,
+	})
+	U.Corner(6).Parent = c
+	U.Pad(0, 9, 0, 9).Parent = c
+	return c
+end
+function App.RenderPlayers(list)
+	for _, r in ipairs(App.PlayerRows) do r:Destroy() end
+	App.PlayerRows = {}
+	local dim = '<font color="' .. T.Hex(T.Sec) .. '">'
+	for _, x in ipairs(list) do
+		local p = x.P
+		local r = U.Row(App.PlayersBox, 0)
+		r.AutomaticSize = Enum.AutomaticSize.Y
+		local inner = U.New("Frame", { Parent = r, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
+		U.Pad(10, 12, 12, 12).Parent = inner
+		U.List(Enum.FillDirection.Vertical, 7).Parent = inner
+		local head = "<b>" .. U.Esc(p.DisplayName) .. "</b>"
+		if p.Name ~= p.DisplayName then head = head .. "  " .. dim .. "@" .. U.Esc(p.Name) .. "</font>" end
+		if p == LP then head = head .. '  <font color="' .. T.Hex(T.Accent) .. '">You</font>' end
+		U.Text({ Parent = inner, Text = head, RichText = true, Font = T.Font, TextSize = 13, TextColor3 = T.Label, Size = UDim2.new(1, 0, 0, 17), LayoutOrder = 1 })
+		local pl = x.Placed
+		local sub
+		if x.Loadout then
+			sub = pl.N > 0 and (pl.N .. (pl.N == 1 and " tower" or " towers") .. " on the map") or "No towers on the map"
+		elseif pl.N > 0 then
+			sub = "Loadout not visible - showing the towers they've placed"
+		else
+			sub = "Loadout not visible yet"
+		end
+		U.Text({ Parent = inner, Text = sub, Font = T.Regular, TextSize = 11, TextColor3 = T.Sec, Size = UDim2.new(1, 0, 0, 14), LayoutOrder = 2 })
+		local names = x.Loadout or pl.Names
+		if #names > 0 then
+			local chips = U.New("Frame", { Parent = inner, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3 })
+			local lay = U.List(Enum.FillDirection.Horizontal, 6)
+			pcall(function() lay.Wraps = true end)
+			lay.Parent = chips
+			for i, name in ipairs(names) do
+				local n = pl.ByKey[AR.Key(name)] or 0
+				App.Chip(chips, U.Esc(name) .. (n > 0 and ("  " .. dim .. "×" .. n .. "</font>") or ""), n > 0 or x.Loadout == nil, i)
+			end
+		end
+		table.insert(App.PlayerRows, r)
+	end
+end
+function App.UpdatePlayers()
+	local placed = App.PlacedBy()
+	local list = {}
+	for _, p in ipairs(S.Players:GetPlayers()) do
+		table.insert(list, { P = p, Loadout = AR.LoadoutFromSlots(p), Placed = placed[p] or { N = 0, ByKey = {}, Names = {} } })
+	end
+	table.sort(list, function(a, b)
+		if (a.P == LP) ~= (b.P == LP) then return a.P == LP end
+		return string.lower(a.P.DisplayName) < string.lower(b.P.DisplayName)
+	end)
+	local parts = {}
+	for _, x in ipairs(list) do
+		table.insert(parts, x.P.UserId .. ":" .. x.P.DisplayName .. ":" .. table.concat(x.Loadout or {}, ","))
+		for _, name in ipairs(x.Placed.Names) do table.insert(parts, name .. "=" .. x.Placed.ByKey[AR.Key(name)]) end
+	end
+	local sig = table.concat(parts, "|")
+	if sig ~= App.PlayersSig then
+		App.PlayersSig = sig
+		App.RenderPlayers(list)
+	end
+end
+U.Safe("players page", App.UpdatePlayers)
+
 do
 	local det = U.Group(App.PS.Scroll, "Troubleshooting  ·  if towers are missing", 3)
 	local actRow = U.Row(det, 46)
@@ -3352,6 +3456,8 @@ On(S.RunService.Heartbeat, function()
 		local okAB, errAB = pcall(AB.Step)
 		if not okAB then Con.Log("WARN", "auto-ability: " .. tostring(errAB)) end
 		if Cfg.Page == "Abilities" then pcall(App.UpdateAbilities) end
+		if Cfg.Page == "Players" then pcall(App.UpdatePlayers) end
+		App.Nav.Players.Badge.Text = tostring(#S.Players:GetPlayers())
 		if App.SelEntry then pcall(App.UpdateInspStats, App.SelEntry) end
 		if App.LoadoutFrom then
 			App.LoadoutFrom.Text = AR.LoadoutBusy and "Scanning..." or AR.LoadoutFrom

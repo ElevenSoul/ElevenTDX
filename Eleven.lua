@@ -21,7 +21,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "0.5.0-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "0.5.1-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -1073,6 +1073,9 @@ end
 --// ==========================================================
 AR.Known = {}                                    -- [Model] = info about one of your towers (strong: a weak table could lose a dead tower before it was judged)
 AR.Limbo = {}                                    -- [Model] = towers that left the game's list while their model was still dying / fading out
+AR.Gone = setmetatable({}, { __mode = "k" })     -- [Model] = towers already judged gone (a fading model is never "your tower" again)
+AR.Ours = setmetatable({}, { __mode = "k" })     -- [Model] = towers Eleven placed as replacements (claimed by exactly one dead tower)
+AR.Placing = nil                                 -- the queue entry being placed right now (one at a time)
 AR.Pending = {}                                  -- placements seen, waiting for their model
 AR.Queue = {}                                    -- towers waiting to be re-placed
 AR.Sold = {}                                     -- [tostring(hash)] = time of a sell call
@@ -1115,9 +1118,100 @@ function AR.Upgrade(h, path)
 	local fn = t.Method == "InvokeServer" and t.Remote.InvokeServer or t.Remote.FireServer
 	return pcall(fn, t.Remote, table.unpack(args, 1, args.n))
 end
+-- TDX's own modules, for the same checks the game runs before you place a tower:
+-- cost = ResourceManager.GetTowerConfig(name).UpgradePathData.BaseLevelData.Cost * GameClass.GetTowerCostMultiplier(name)
+-- and PlayerClass.GetLocalPlayerWrapper(): .Stats:HasCash / GetCash / MaxTowersReached, :TowerTypeLimitReached(name)
+AR.GameMods, AR.GameModsAt = nil, -math.huge
+function AR.Game()
+	if AR.GameMods then return AR.GameMods end
+	if os.clock() - AR.GameModsAt < 10 then return nil end
+	AR.GameModsAt = os.clock()
+	local ps = LP:FindFirstChildOfClass("PlayerScripts")
+	local client = ps and ps:FindFirstChild("Client")
+	local shared = S.ReplicatedStorage:FindFirstChild("TDX_Shared")
+	local common = shared and shared:FindFirstChild("Common")
+	local function req(parent, name)
+		local m = parent and parent:FindFirstChild(name)
+		if not (m and m:IsA("ModuleScript")) then return nil end
+		local ok, mod = pcall(require, m)
+		return ok and type(mod) == "table" and mod or nil
+	end
+	local gc = client and client:FindFirstChild("GameClass")
+	local g = {
+		RM = req(common, "ResourceManager"), Enums = req(common, "Enums"),
+		PC = req(client, "PlayerClass"), GC = req(client, "GameClass"), TC = req(gc, "TowerClass"),
+	}
+	if not (g.RM or g.PC) then return nil end
+	AR.GameMods = g
+	return g
+end
+function AR.Wrapper()
+	local g = AR.Game()
+	if not (g and g.PC and type(g.PC.GetLocalPlayerWrapper) == "function") then return nil end
+	local ok, w = pcall(g.PC.GetLocalPlayerWrapper)
+	return ok and type(w) == "table" and w or nil
+end
+function AR.TowerCost(name)
+	local g = AR.Game()
+	if not (g and g.RM and type(g.RM.GetTowerConfig) == "function") then return nil end
+	local ok, cost = pcall(function() return g.RM.GetTowerConfig(name).UpgradePathData.BaseLevelData.Cost end)
+	if not (ok and type(cost) == "number") then return nil end
+	if g.GC and type(g.GC.GetTowerCostMultiplier) == "function" then
+		local okM, m = pcall(g.GC.GetTowerCostMultiplier, name)
+		if okM and type(m) == "number" then cost = cost * m end
+	end
+	return cost
+end
 function AR.Cash()
+	local w = AR.Wrapper()
+	if w and type(w.Stats) == "table" then
+		local ok, c = pcall(function() return w.Stats:GetCash() end)
+		if ok and type(c) == "number" then return c end
+	end
 	local ok, _, cash = pcall(Tele.Read)
 	return ok and tonumber(cash) or nil
+end
+-- the checks TDX runs before it lets you place a tower. ok, or false + the real reason
+function AR.CanPlace(name)
+	local w = AR.Wrapper()
+	local stats = w and type(w.Stats) == "table" and w.Stats or nil
+	local cost = AR.TowerCost(name)
+	if cost then
+		local enough
+		if stats then
+			local ok, has = pcall(function() return stats:HasCash(cost) end)
+			if ok and type(has) == "boolean" then enough = has end
+		end
+		local cash = AR.Cash()
+		if enough == nil and cash then enough = cash >= cost end
+		if enough == false then
+			return false, cash and ("needs $" .. U.Short(math.ceil(cost - cash)) .. " more cash") or ("needs $" .. U.Short(cost) .. " cash")
+		end
+	end
+	if stats then
+		local ok, full = pcall(function() return stats:MaxTowersReached() end)
+		if ok and full == true then return false, "you're at the game's tower limit" end
+	end
+	if w then
+		local ok, lim = pcall(function() return w:TowerTypeLimitReached(name) end)
+		if ok and lim == true then return false, "the game's limit for this tower is reached" end
+	end
+	local g = AR.Game()
+	if g and g.RM and g.Enums and g.TC then
+		local ok, air = pcall(function()
+			local cfg = g.RM.GetTowerConfig(name)
+			return cfg.PlacementType == g.Enums.PlacementTypes.Air and not cfg.IgnoreAirPlacementLimit and g.TC.AirTowerLimitReached()
+		end)
+		if ok and air == true then return false, "the game's air tower limit is reached" end
+	end
+	return true
+end
+function AR.MaxLevels(a, b)
+	if not a then return b end
+	if not b or #a ~= #b then return a end
+	local out = {}
+	for i = 1, #a do out[i] = math.max(a[i], b[i]) end
+	return out
 end
 -- bring a freshly re-placed tower back to the old tower's level, following the old upgrade order
 function AR.Reupgrade(q, e)
@@ -1363,8 +1457,9 @@ end
 function AR.Track()
 	local now = os.clock()
 	local current = {}
+	for i = #AR.Pending, 1, -1 do if now - AR.Pending[i].T > 8 then table.remove(AR.Pending, i) end end
 	for _, e in ipairs(Reg.List) do
-		if e.Mine then
+		if e.Mine and not AR.Gone[e.M] then
 			current[e.M] = true
 			local pos = D.Pivot(e.M)
 			local k = AR.Known[e.M]
@@ -1378,18 +1473,21 @@ function AR.Track()
 			if not k then
 				k = {}
 				AR.Known[e.M] = k
-				-- adopt the exact placement (name / spot / rotation) of a recent PlaceTower call here
-				for i = #AR.Pending, 1, -1 do
-					local p = AR.Pending[i]
-					if now - p.T > 8 then
-						table.remove(AR.Pending, i)
-					elseif pos and AR.Flat(p.Pos, pos) < 4 then
-						k.PlaceName, k.Raw, k.PlacePos, k.Rot = p.Name, p.Raw, p.Pos, p.Rot
-						table.remove(AR.Pending, i)
-						break
+				-- adopt the exact placement (name / spot / rotation) of your recent PlaceTower call for this
+				-- tower: the nearest one of the same type (a call for a neighbouring tower never counts)
+				local bi, bd
+				if pos then
+					for i, p in ipairs(AR.Pending) do
+						local d = AR.Flat(p.Pos, pos)
+						if d < 4 and (AR.Key(p.Name) == AR.Key(e.Name) or d < 1.5) and (not bd or d < bd) then bi, bd = i, d end
 					end
 				end
+				if bi then
+					local p = table.remove(AR.Pending, bi)
+					k.PlaceName, k.Raw, k.PlacePos, k.Rot = p.Name, p.Raw, p.Pos, p.Rot
+				end
 			end
+			k.M = e.M
 			k.Name = e.Name
 			k.Hash = e.Hash
 			k.Pos = pos or k.Pos
@@ -1432,10 +1530,19 @@ function AR.Track()
 			AR.Limbo[m] = nil
 		end
 	end
+	for _, k in ipairs(gone) do if k.M then AR.Gone[k.M] = true end end
 	if next(current) == nil and #gone + AR.Count(AR.Limbo) >= 3 then
-		table.clear(AR.Limbo)
-		Con.Log("INFO", "all " .. #gone .. " of your towers vanished at once (match end?) - not replacing")
-		return
+		-- every tower you have vanished at once. Ones the game showed dying are still replaced;
+		-- if none of them died, the match ended (or you left) and nothing is replaced
+		local died = {}
+		for _, k in ipairs(gone) do if k.DeadAt then table.insert(died, k) end end
+		if #died == 0 then
+			table.clear(AR.Limbo)
+			AR.Queue = {}
+			Con.Log("INFO", "all " .. #gone .. " of your towers vanished at once without dying (match end?) - not replacing")
+			return
+		end
+		gone = died
 	end
 	for _, k in ipairs(gone) do
 		k.Gone = k.Left or now   -- when it left the list, so a sell just before still matches
@@ -1454,6 +1561,12 @@ function AR.IsGone(m, k)
 	if not (m.Parent and m:IsDescendantOf(workspace)) then return true end
 	local obj = k.Obj
 	if type(obj) == "table" then
+		local okA, alive = pcall(rawget, obj, "IsAlive")
+		if okA and alive == false then
+			k.DeadAt = k.DeadAt or os.clock()
+			local okR, rb = pcall(rawget, obj, "CanRebuild")
+			k.Rebuilds = okR and rb == true
+		end
 		local ok, d = pcall(rawget, obj, "Destroyed")
 		if ok and d == true then return true end
 	end
@@ -1473,16 +1586,23 @@ function AR.Judge(k)
 			return
 		end
 	end
-	-- 2) upgraded / swapped model? your tower is back on the same spot or under the same hash
-	-- (neighbouring towers that were already there don't count)
+	-- 2) upgraded / swapped model? TDX gives every tower a hash and keeps it through upgrades, so with a hash only the hash counts:
+	-- a tower placed next to it (say, another dead tower's replacement) is never mistaken for it
 	local swapped
-	for _, e in ipairs(Reg.List) do
-		if e.Mine and k.Hash ~= nil and Hash.Same(e.Hash, k.Hash) then swapped = e break end
+	if k.Hash ~= nil then
+		for _, e in ipairs(Reg.List) do
+			if e.Mine and e.M ~= k.M and not AR.Gone[e.M] and Hash.Same(e.Hash, k.Hash) then swapped = e break end
+		end
+	else
+		swapped = AR.NewNear(k.Pos, k.Before, 2, k.Name)
 	end
-	swapped = swapped or AR.NewNear(k.Pos, k.Before, 2)
 	if swapped then
 		local nk = AR.Known[swapped.M]
-		if nk then nk.PlaceName, nk.Raw, nk.PlacePos, nk.Rot = k.PlaceName, k.Raw, k.PlacePos, k.Rot end
+		if nk then
+			nk.PlaceName, nk.Raw, nk.PlacePos, nk.Rot = k.PlaceName, k.Raw, k.PlacePos, k.Rot
+			nk.Target, nk.THist = nk.Target or k.Target, nk.THist or k.THist
+		end
+		if AR.Ours[k.M] then AR.Ours[swapped.M] = true end
 		return
 	end
 	-- 3) died. Without the hook we can't see sells, so require evidence of death (low health)
@@ -1503,22 +1623,52 @@ function AR.Judge(k)
 		App.Flash(k.Name .. " " .. how .. ". Place one tower by hand once so auto-replace can learn how.", T.Yellow)
 		return
 	end
+	local spot = k.PlacePos or k.Pos
+	for _, q in ipairs(AR.Queue) do
+		if AR.Key(q.Name) == AR.Key(k.Name) and AR.Flat(q.Pos, spot) < 1 then return end   -- already waiting
+	end
+	-- a replacement that dies again keeps the old tower's full target, not the level it had climbed back to
+	local hist = k.THist or (k.Hash ~= nil and AR.Hist[tostring(k.Hash)]) or nil
 	table.insert(AR.Queue, {
-		Name = k.Name, PlaceName = k.PlaceName, Pos = k.PlacePos or k.Pos, Raw = k.Raw, Rot = k.Rot,
+		Name = k.Name, PlaceName = k.PlaceName, Pos = spot, Raw = k.Raw, Rot = k.Rot,
 		Since = os.clock(), Next = 0, Tries = 0, Before = k.Before or AR.Snapshot(),
-		Levels = AR.ParseLevel(k.Level), Hist = k.Hash ~= nil and AR.Hist[tostring(k.Hash)] and table.clone(AR.Hist[tostring(k.Hash)]) or nil,
+		Levels = AR.MaxLevels(AR.ParseLevel(k.Level), k.Target), Hist = hist and table.clone(hist) or nil,
 	})
 	Con.Log("PLACE", k.Name .. " " .. how .. " - queued for replacement")
 	App.Flash(k.Name .. " " .. how .. " - replacing it", T.Yellow)
 end
-function AR.NewNear(pos, before, radius)
+function AR.NewNear(pos, before, radius, name)
+	local best, bd
 	for _, e in ipairs(Reg.List) do
-		if e.Mine and not (before and before[e.M]) then
+		if e.Mine and not (before and before[e.M]) and not AR.Ours[e.M] and not AR.Gone[e.M]
+			and (name == nil or AR.Key(e.Name) == AR.Key(name)) then
 			local p = D.Pivot(e.M)
-			if p and AR.Flat(p, pos) < radius then return e end
+			local d = p and AR.Flat(p, pos)
+			if d and d < radius and (not bd or d < bd) then best, bd = e, d end
 		end
 	end
-	return nil
+	return best
+end
+-- the tower a queue entry produced: a new tower of yours of the same type, nearest to the spot
+function AR.FindPlaced(q, before, radius)
+	return AR.NewNear(q.Pos, before, radius, q.Name) or (AR.Key(q.PlaceName) ~= AR.Key(q.Name) and AR.NewNear(q.Pos, before, radius, q.PlaceName)) or nil
+end
+-- a queue entry got its tower: claim it, hand it this spot's placement info and the old target, re-upgrade
+function AR.Adopt(q, e, how)
+	local idx = table.find(AR.Queue, q)
+	if idx then table.remove(AR.Queue, idx) end
+	AR.Ours[e.M] = true
+	local k = AR.Known[e.M]
+	if not k then
+		k = { M = e.M }
+		AR.Known[e.M] = k
+	end
+	k.PlaceName, k.Raw, k.PlacePos, k.Rot = q.PlaceName, q.Raw, q.Pos, q.Rot
+	k.Target, k.THist = q.Levels, q.Hist
+	AR.Stats.Replaced += 1
+	Con.Log("HASH", "replaced " .. q.Name .. (how and (" (" .. how .. ")") or ""))
+	App.Flash("Replaced " .. q.Name, T.Green)
+	AR.Reupgrade(q, e)
 end
 function AR.Snapshot()
 	local set = {}
@@ -1548,58 +1698,97 @@ function AR.Place(q)
 	local fn = tpl.Method == "InvokeServer" and r.InvokeServer or r.FireServer
 	return pcall(fn, r, table.unpack(args, 1, args.n))
 end
--- runs once a second
+-- runs once a second. Replacements go one at a time, oldest first, so two placements can never
+-- be mixed up, and each one waits for the game's own checks (cash, tower limits) before it is sent.
+-- Nothing is ever dropped for taking too long: an entry only leaves the queue when its tower is back,
+-- when you put a different tower on that spot, when you switch it off, or when auto-replace is turned off.
 function AR.Step()
 	if not Cfg.AutoReplace then
 		if #AR.Queue > 0 then AR.Queue = {} end
 		return
 	end
-	local now = os.clock()
+	-- while a placement is in flight its new tower isn't claimed yet: don't let another entry take it
+	if AR.Placing then return end
 	for i = #AR.Queue, 1, -1 do
 		local q = AR.Queue[i]
-		if not AR.Allowed(q.PlaceName) or not AR.Allowed(q.Name) then
-			table.remove(AR.Queue, i)
-			Con.Log("INFO", "dropped " .. q.Name .. " from the replace queue (turned off in your loadout list)")
-		elseif not q.Busy and now >= q.Next then
-			local other = AR.NewNear(q.Pos, q.Before, 1.5)
-			if other then
-				-- you put a new tower on that spot yourself
+		do
+			if not AR.Allowed(q.PlaceName) or not AR.Allowed(q.Name) then
 				table.remove(AR.Queue, i)
-				Con.Log("INFO", "you placed " .. other.Name .. " where " .. q.Name .. " was - not replacing it")
+				Con.Log("INFO", "dropped " .. q.Name .. " from the replace queue (turned off in your loadout list)")
 			else
-				q.Busy = true
-				q.Tries += 1
-				task.spawn(function()
-					local before = AR.Snapshot()
-					local ok, res = AR.Place(q)
-					table.insert(AR.Pending, { Name = q.PlaceName, Raw = q.Raw, Pos = q.Pos, Rot = q.Rot, T = os.clock() })
-					-- wait for the new tower to show up (only a tower that wasn't there before counts)
-					local placed
-					for _ = 1, 8 do
-						task.wait(0.5)
-						Reg.Dirty = true
-						pcall(Reg.Rebuild)
-						placed = AR.NewNear(q.Pos, before, 2.5)
-						if placed or not (ok and res) then break end
+				-- the same tower is back on its spot (a slow answer from an earlier try, or you placed it): done
+				local back = AR.FindPlaced(q, q.Before, 2.5)
+				if back then
+					AR.Adopt(q, back, "it showed up")
+				else
+					local other = AR.NewNear(q.Pos, q.Before, 1.5)
+					if other then
+						table.remove(AR.Queue, i)
+						Con.Log("INFO", "you placed " .. other.Name .. " where " .. q.Name .. " was - not replacing it")
 					end
-					q.Busy = false
-					if placed then
-						local idx = table.find(AR.Queue, q)
-						if idx then table.remove(AR.Queue, idx) end
-						AR.Stats.Replaced += 1
-						Con.Log("HASH", "replaced " .. q.Name)
-						App.Flash("Replaced " .. q.Name, T.Green)
-						AR.Reupgrade(q, placed)
-					else
-						q.Next = os.clock() + 3
-						q.Why = ok and (res and "placed, waiting for it to show up" or "not enough cash?") or ("error: " .. tostring(res))
-						if q.Tries == 1 then
-							Con.Log("INFO", "couldn't replace " .. q.Name .. " yet (" .. q.Why .. ") - retrying every 3s")
-						end
-					end
-				end)
+				end
 			end
 		end
+	end
+	local now = os.clock()
+	for _, q in ipairs(AR.Queue) do
+		if now >= q.Next then
+			local ok, why = AR.CanPlace(q.PlaceName)
+			if ok then
+				AR.Placing = q
+				task.spawn(AR.PlaceOne, q)
+				return
+			end
+			q.Why = why
+		end
+	end
+end
+function AR.PlaceOne(q)
+	local ok, err = pcall(function()
+		q.Tries += 1
+		local before = AR.Snapshot()
+		local answered, okP, res = false, nil, nil
+		task.spawn(function()
+			okP, res = AR.Place(q)
+			answered = true
+		end)
+		-- wait for the game's answer (up to 10s) and for the new tower to show up
+		local t0, placed = os.clock(), nil
+		while true do
+			task.wait(0.25)
+			pcall(Reg.Rebuild)
+			placed = AR.FindPlaced(q, before, 2.5)
+			if placed then break end
+			local waited = os.clock() - t0
+			if answered and not (okP and res) then break end
+			if answered and waited > 5 then break end
+			if waited > 10 then break end
+		end
+		if placed then
+			AR.Adopt(q, placed)
+			return
+		end
+		local why
+		if not answered then
+			why = "no answer from the game yet"
+		elseif not okP then
+			why = "error: " .. tostring(res)
+		elseif res then
+			why = "placed, waiting for it to show up"
+		else
+			local can, reason = AR.CanPlace(q.PlaceName)
+			why = can and "the game refused it (spot blocked?)" or reason
+		end
+		q.Why = why
+		-- the game said yes but the tower hasn't shown up: give it time before placing again (no doubles)
+		q.Next = os.clock() + ((answered and okP and res) and 20 or (q.Tries <= 2 and 1.5 or 3))
+		if q.Tries == 1 then Con.Log("INFO", "couldn't replace " .. q.Name .. " yet (" .. why .. ") - will keep trying") end
+	end)
+	AR.Placing = nil
+	if not ok then
+		q.Why = "error: " .. tostring(err)
+		q.Next = os.clock() + 3
+		Con.Log("WARN", "auto-replace placement: " .. tostring(err))
 	end
 end
 
@@ -3069,7 +3258,7 @@ function App.UpdateHud(wave, cash)
 		App.HudAR.Dot.BackgroundColor3 = T.Ter
 	else
 		local work = {}
-		for _, q in ipairs(AR.Queue) do table.insert(work, "placing " .. q.Name .. (q.Why and string.find(q.Why, "cash", 1, true) and " (needs cash)" or "")) end
+		for _, q in ipairs(AR.Queue) do table.insert(work, (q == AR.Placing and "placing " or "to place: ") .. q.Name .. (q ~= AR.Placing and q.Why and (" (" .. q.Why .. ")") or "")) end
 		for job in pairs(AR.UpJobs) do table.insert(work, "upgrading " .. job.Name .. (string.find(job.Why, "cash", 1, true) and " (needs cash)" or "")) end
 		if #work > 0 then
 			App.HudAR.Value.Text = table.concat(work, "\n")

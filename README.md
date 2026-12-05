@@ -20,6 +20,16 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
 
+### 0.5.1-alpha
+Auto-replace rebuilt so it doesn't lose towers. Not tested in a live match yet.
+- **One at a time:** replacements go one at a time, oldest first. Before, every waiting tower was placed at once, so when two dead towers stood next to each other, the first new tower could be counted as both and the second was forgotten.
+- **Neighbours don't count:** a fresh tower placed next to a dead one, such as another tower's replacement, is no longer mistaken for that tower being upgraded. Only the tower's own ID counts, and that never changes when it's upgraded.
+- **The real reason it's waiting:** Eleven now runs the same checks the game runs before you place a tower, so it shows the real reason it's waiting, such as "needs $350 more cash", "you're at the game's tower limit" or "the game's air tower limit is reached". It only sends the placement once those pass, instead of guessing "needs cash" whenever the game said no.
+- **No stuck queue:** a placement the game never answers can't freeze the queue any more. After 10 seconds Eleven moves on and tries again. If the game said yes but the tower is slow to appear, Eleven waits 20 seconds before trying again, so you never get two of the same tower.
+- **Towers that keep dying:** each time, it's put back and upgraded to the *original* tower's level, not just the level it had reached since being replaced.
+- **When everything dies at once:** if all your towers die at the same moment, they're replaced. Eleven only treats it as the match ending when your towers disappear *without* dying.
+- The status HUD shows each waiting tower with the reason, for example "to place: Commander (needs $120 more cash)".
+
 ### 0.5.0-alpha
 Not tested in a live match yet.
 - **Players page** (new in the sidebar): everyone in your server, you first. Each player shows:

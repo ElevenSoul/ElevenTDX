@@ -1,6 +1,6 @@
 # Eleven
 
-A HUD for Tower Defense X: your towers with live stats, auto-replace for towers that die, automatic abilities, an upgrade queue, a strategy recorder that plays your matches back, notifications, and a small status card while the window is hidden.
+A HUD for Tower Defense X: your towers with live stats, auto-replace for towers that die, automatic abilities, auto skip, an upgrade queue, a strategy recorder that plays your matches back, notifications, and a small status card while the window is hidden.
 
 ## Load it
 
@@ -19,8 +19,8 @@ Run it in a TDX match. Eleven only runs in Tower Defense X: in the lobby or in a
 - **Loadout**: your loadout towers and which ones auto-replace may place.
 - **Auto-replace** and **Abilities**: the switches, this session's numbers and what's waiting and why.
 - **Upgrades**: the upgrade queue. Line up towers and the levels you want, and Eleven buys them as soon as you can afford them.
-- **Strategy**: record a match (every place, upgrade and sell, with its wave and cash) and play a saved strategy back in another match, with pause, resume and stop.
-- **Match** and **Players**: the match right now, your cash goals, and everyone in your server.
+- **Strategy** (beta): record a match (every place, upgrade and sell, with its wave and cash), play a saved strategy back in another match, and share strategies with friends as a code.
+- **Match** and **Players**: the match right now, auto skip, your cash goals, and everyone in your server.
 - **Settings**: accent colour, interface size, tags, glow, status card, notifications, keys, troubleshooting and reset.
 - **About**: version, what your executor supports, and **Copy report**.
 
@@ -33,6 +33,21 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.4.0
+Auto skip and sharing strategies. Tested in a test copy of a TDX match, not in a live match yet.
+
+**New**
+- **Auto skip** (Match page, and a row on the status card): votes to skip waves for you. Pick one of three:
+  - **Every wave.**
+  - **Only these waves:** type a list like `1-10, 15, 30+` (`30+` means wave 30 and up) and press Save or Enter. Only those waves are skipped.
+  - **Every wave except these:** the same kind of list, and those waves are never skipped. Handy for boss waves.
+  - A wave is the number on your screen when the skip vote comes up. When the game shows a skip button, Eleven votes the moment it appears, once per wave. With no skip button found on screen, it votes 3 seconds into the wave, and twice more 10 seconds apart in case the vote wasn't open yet.
+  - **How it votes:** press the game's skip button once yourself and Eleven learns the exact vote from it (saved in `Eleven.json`, so once is enough). Until then it tries the game's remote with "skip" in its name. "Skip vote" on the Match page says which one it uses. If you vote yourself on a wave, Eleven doesn't vote again on it.
+  - "Right now" shows what it's doing ("voted to skip wave 12", "not skipping wave 15", "waiting for the skip vote") and how many votes it sent. Off by default.
+- **Share strategies:** **Share** on a saved strategy copies a code (it starts with `ELEVEN1:`). Your friend pastes it in the box under Saved strategies and presses **Import**. Imported strategies are marked "imported", and importing one whose name you already have keeps both, numbered. Every step in a code is checked before anything is saved, so a damaged or edited code is refused with the reason ("the code is damaged (was all of it copied?)", "step 4 points at a tower that isn't there"). If your executor can't copy, the code goes in the box so you can select it and press Ctrl+C.
+- **Beta tag** on the strategy recorder, in the sidebar and on the page title, until it's been through real matches.
+- Copy report has an AUTO SKIP line: mode, waves, votes and which vote it uses.
 
 ### 1.3.1
 Fixes Eleven not starting in a match after you join from the lobby. Tested in a test copy of a TDX match, not in a live match yet.

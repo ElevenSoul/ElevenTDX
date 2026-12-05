@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.3.1"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.4.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 -- one copy at a time: auto-execute and the copy queued for a teleport can both start Eleven in the same server.
 -- The second one to arrive while the first is still starting leaves it alone
@@ -41,7 +41,7 @@ local S = setmetatable({}, { __index = function(t, k) local s = game:GetService(
 while not S.Players.LocalPlayer do S.Players:GetPropertyChangedSignal("LocalPlayer"):Wait() end
 local LP = S.Players.LocalPlayer
 local Live = { Conns = {}, Alive = true, Start = os.clock() }
-local Con, Hash, D, Reg, Tele, App, AR, AB, UQ, SR = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
+local Con, Hash, D, Reg, Tele, App, AR, AB, UQ, SR, VS = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
 local function On(sig, fn) local c = sig:Connect(fn) table.insert(Live.Conns, c) return c end
 -- what Eleven costs: its own work each frame (ms) and the requests it sends the game, over the last minute.
 -- Shown on the About page and in Copy Report.
@@ -83,11 +83,12 @@ local Cfg = {
 	WaveSource = false, PlaceFormat = false, SellFormat = false, AutoAbility = false, AbilityOff = {}, StatusHud = true, HudPos = false,
 	ARSkip = {}, LoadoutExtra = {}, Pinned = false, WinPos = false, Page = "Overview",
 	Accent = "Iris", UIScale = 1, Toasts = true, Sort = "Hash", Zoomed = false, UpgradeQueue = true, ChainAbilities = true, ReplayWaves = true, LoadAfterTeleport = true,
+	AutoSkip = false, SkipMode = "all", SkipWaves = "", SkipFormat = false,
 }
 local DEFAULTS = {}
 for k, v in pairs(Cfg) do DEFAULTS[k] = type(v) == "table" and table.clone(v) or v end
 -- options whose "off" value is false but whose real value is a table or a string
-local FLEX = { WaveSource = "string", PlaceFormat = "table", SellFormat = "table", HudPos = "table", Pinned = "table", WinPos = "table" }
+local FLEX = { WaveSource = "string", PlaceFormat = "table", SellFormat = "table", SkipFormat = "table", HudPos = "table", Pinned = "table", WinPos = "table" }
 local LISTS = { AbilityOff = true, ARSkip = true, LoadoutExtra = true }
 local Store = { File = "Eleven.json", OldFile = "PrismHolo.json" }
 Store.Can = typeof(writefile) == "function" and typeof(readfile) == "function" and typeof(isfile) == "function"
@@ -641,7 +642,7 @@ Hash.FIELD_KEYS = { "Hash", "hash", "TowerHash", "TowerId", "Id", "ID", "id", "U
 Hash.MODEL_KEYS = { "Character", "Model", "TowerModel", "CharacterModel", "Instance", "Object", "Rig", "Visual", "Tower", "Body" }
 Hash.TOWER_WORDS = { "level", "upgrade", "owner", "range", "tower", "target", "ability", "sell", "spawncframe", "placed" }
 Hash.ENEMY_WORDS = { "progress", "waypoint", "node", "walk", "reward", "bounty", "enemy", "mob", "pathindex" }
-Hash.WATCH = { "tower", "sell", "upgrade", "ability", "target", "query", "place" }
+Hash.WATCH = { "tower", "sell", "upgrade", "ability", "target", "query", "place", "skip", "vote" }
 
 function Hash.KeyLike(name)
 	local l = string.lower(name)
@@ -1045,7 +1046,10 @@ function Hash.InstallSpy()
 	end
 	G.ElevenSpy = function(remote, method, args, res)
 		if not G.ElevenWatch(remote) then return end   -- a hook left by an older Eleven calls this for every remote
-		pcall(AR.OnRemote, remote, method, args)       -- sell / place / upgrade bookkeeping for auto-replace
+		if not AR.IsOwn(remote, args) then            -- Eleven's own calls are booked where they're sent
+			pcall(AR.OnRemote, remote, method, args)   -- sell / place / upgrade bookkeeping for auto-replace
+			pcall(VS.OnRemote, remote, method, args)   -- your skip vote: auto skip learns it
+		end
 		if Cfg.SpyLog then pcall(Hash.OnRemote, remote, method, args, res) end
 	end
 	G.ElevenCapture = function(remote)
@@ -2346,6 +2350,345 @@ function SR.PlayLoop()
 			wait = 2
 		end
 		task.wait(type(wait) == "number" and wait or 0.5)
+	end
+end
+
+--// ----------------------------------------------------------
+--// SHARING STRATEGIES  (a code you copy, a friend pastes)
+--// ----------------------------------------------------------
+-- "ELEVEN1:" + base64 of a compact JSON copy of the strategy. Importing checks every step before anything is
+-- saved: a code is someone else's text, so only the fields a strategy needs are kept, with sane values.
+SR.CODE_PREFIX = "ELEVEN1:"
+SR.B64CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+function SR.B64(s)
+	local A, out = SR.B64CHARS, {}
+	for i = 1, #s, 3 do
+		local a, b, c = string.byte(s, i, i + 2)
+		local n = a * 65536 + (b or 0) * 256 + (c or 0)
+		local c1, c2, c3, c4 = n // 262144 % 64, n // 4096 % 64, n // 64 % 64, n % 64
+		out[#out + 1] = string.sub(A, c1 + 1, c1 + 1) .. string.sub(A, c2 + 1, c2 + 1) .. (b and string.sub(A, c3 + 1, c3 + 1) or "=") .. (c and string.sub(A, c4 + 1, c4 + 1) or "=")
+	end
+	return table.concat(out)
+end
+function SR.UnB64(s)
+	local map = {}
+	for i = 1, 64 do map[string.sub(SR.B64CHARS, i, i)] = i - 1 end
+	s = string.gsub(s, "[^%w%+/]", "")
+	local out = {}
+	for i = 1, #s, 4 do
+		local n1, n2 = map[string.sub(s, i, i)], map[string.sub(s, i + 1, i + 1)]
+		if not (n1 and n2) then return nil end
+		local n3, n4 = map[string.sub(s, i + 2, i + 2)], map[string.sub(s, i + 3, i + 3)]
+		local n = n1 * 262144 + n2 * 4096 + (n3 or 0) * 64 + (n4 or 0)
+		out[#out + 1] = string.char(n // 65536 % 256)
+		if n3 then out[#out + 1] = string.char(n // 256 % 256) end
+		if n4 then out[#out + 1] = string.char(n % 256) end
+	end
+	return table.concat(out)
+end
+local function round(x, d) local m = 10 ^ d return math.floor(x * m + 0.5) / m end
+function SR.Export(rec)
+	local steps = {}
+	for _, s in ipairs(rec.Steps) do
+		local w = type(s.Wave) == "number" and s.Wave or -1
+		if s.K == "place" then
+			local p = s.Pos or {}
+			local pos
+			if p.t == "cf" and type(p.c) == "table" then
+				pos = {}
+				for i, v in ipairs(p.c) do pos[i] = round(v, 4) end
+			else
+				pos = { round(p.x or 0, 3), round(p.y or 0, 3), round(p.z or 0, 3) }
+			end
+			table.insert(steps, { "p", s.Tower, pos, type(s.Rot) == "number" and s.Rot or false, w, s.Start and 1 or 0 })
+		elseif s.K == "upgrade" then
+			table.insert(steps, { "u", s.Ref, s.Path, w, s.Start and 1 or 0 })
+		elseif s.K == "sell" then
+			table.insert(steps, { "s", s.Ref, w })
+		end
+	end
+	local data = { v = 1, n = rec.Name, m = rec.Map, w = rec.Waves or 0, c = rec.Created or "", s = steps }
+	return SR.CODE_PREFIX .. SR.B64(S.HttpService:JSONEncode(data))
+end
+-- a code -> a strategy ready to save, or nil + why
+function SR.Decode(code)
+	code = tostring(code or "")
+	local at = string.find(code, SR.CODE_PREFIX, 1, true)
+	if not at then return nil, "that isn't an Eleven strategy code (they start with " .. SR.CODE_PREFIX .. ")" end
+	local raw = SR.UnB64(string.sub(code, at + #SR.CODE_PREFIX))
+	if not raw then return nil, "the code is damaged (was all of it copied?)" end
+	local ok, data = pcall(function() return S.HttpService:JSONDecode(raw) end)
+	if not ok or type(data) ~= "table" then return nil, "the code is damaged (was all of it copied?)" end
+	if data.v ~= 1 then return nil, "this code is from a newer Eleven - update Eleven first" end
+	if type(data.s) ~= "table" or #data.s == 0 then return nil, "the code has no steps" end
+	if #data.s > 5000 then return nil, "the code has too many steps" end
+	local function num(v) return type(v) == "number" and v == v and math.abs(v) < 1e7 end
+	local function text(v, max)
+		if type(v) ~= "string" then return nil end
+		v = string.gsub(v, "[%c]", "")
+		return string.sub(v, 1, max)
+	end
+	local rec = { Version = 1, Steps = {}, Imported = true }
+	rec.Name = text(data.n, 60) or "Imported strategy"
+	if rec.Name == "" then rec.Name = "Imported strategy" end
+	rec.Map = text(data.m, 60) or "unknown map"
+	rec.Created = text(data.c, 20) or ""
+	for i, a in ipairs(data.s) do
+		if type(a) ~= "table" then return nil, "step " .. i .. " is damaged" end
+		local k = a[1]
+		local wv = a[(k == "s" and 3) or (k == "p" and 5) or 4]
+		local wave = (num(wv) and wv >= 0) and wv or nil
+		local s
+		if k == "p" then
+			local name, pos = text(a[2], 60), a[3]
+			if not name or name == "" or type(pos) ~= "table" then return nil, "step " .. i .. " is damaged" end
+			local enc
+			if #pos == 3 and num(pos[1]) and num(pos[2]) and num(pos[3]) then
+				enc = { t = "v3", x = pos[1], y = pos[2], z = pos[3] }
+			elseif #pos == 12 then
+				for j = 1, 12 do if not num(pos[j]) then return nil, "step " .. i .. " is damaged" end end
+				enc = { t = "cf", c = { table.unpack(pos, 1, 12) } }
+			else
+				return nil, "step " .. i .. " is damaged"
+			end
+			s = { K = "place", Tower = name, Pos = enc, Rot = num(a[4]) and a[4] or nil, Start = a[6] == 1 or nil }
+		elseif k == "u" or k == "s" then
+			local ref = a[2]
+			if not (num(ref) and ref % 1 == 0 and ref >= 1 and ref < i and rec.Steps[ref] and rec.Steps[ref].K == "place") then return nil, "step " .. i .. " points at a tower that isn't there" end
+			if k == "u" then
+				local path = a[3]
+				if not (num(path) and path % 1 == 0 and path >= 1 and path <= 3) then return nil, "step " .. i .. " is damaged" end
+				s = { K = "upgrade", Ref = ref, Path = path, Start = a[5] == 1 or nil }
+			else
+				s = { K = "sell", Ref = ref }
+			end
+		else
+			return nil, "step " .. i .. " is damaged"
+		end
+		s.Wave, s.I = wave, i
+		rec.Steps[i] = s
+	end
+	local waves = 0
+	for _, s in ipairs(rec.Steps) do if s.Wave and s.Wave > waves then waves = s.Wave end end
+	rec.Waves = waves
+	return rec
+end
+function SR.Import(code)
+	local rec, why = SR.Decode(code)
+	if not rec then return nil, why end
+	SR.Load()
+	-- the same strategy imported twice, or a name you already use: keep both, numbered
+	local base, n, taken = rec.Name, 1, true
+	while taken do
+		taken = false
+		for _, r in ipairs(SR.Saved) do if r.Name == rec.Name then taken = true break end end
+		if taken then n += 1 rec.Name = base .. " (" .. n .. ")" end
+	end
+	table.insert(SR.Saved, 1, rec)
+	SR.Write()
+	Con.Event("info", "Imported strategy " .. rec.Name .. "  ·  " .. #rec.Steps .. " steps")
+	return rec
+end
+
+--// ----------------------------------------------------------
+--// AUTO SKIP  (votes to skip waves for you)
+--// ----------------------------------------------------------
+-- Three ways: every wave, only the waves you list, or every wave except the ones you list. "The wave" is the wave
+-- number on your screen when the skip vote comes up. When the game shows a skip button, Eleven votes the moment it
+-- appears; with no button found it votes a few seconds into the wave, and twice more 10s apart in case the vote
+-- wasn't open yet. The vote itself is learned from your own click on the game's skip button (kept in Eleven.json);
+-- until then Eleven tries the game's remote with "skip" in its name.
+VS.Votes, VS.Done, VS.YouVoted, VS.Why = 0, {}, {}, "off"
+VS.MODES = { "all", "only", "except" }
+-- "1-10, 15, 30+" -> { {1,10}, {15,15}, {30,inf} }, plus the bits that weren't understood
+function VS.Parse(str)
+	local ranges, bad = {}, {}
+	local s = string.gsub(tostring(str or ""), "%s*%-%s*", "-")
+	for tok in string.gmatch(s, "[^,;%s]+") do
+		local a, b = string.match(tok, "^(%d+)%-(%d+)$")
+		local one = string.match(tok, "^(%d+)$")
+		local up = string.match(tok, "^(%d+)%+$")
+		if a then
+			a, b = tonumber(a), tonumber(b)
+			if a > b then a, b = b, a end
+			table.insert(ranges, { a, b })
+		elseif one then
+			table.insert(ranges, { tonumber(one), tonumber(one) })
+		elseif up then
+			table.insert(ranges, { tonumber(up), math.huge })
+		else
+			table.insert(bad, tok)
+		end
+	end
+	table.sort(ranges, function(x, y) return x[1] < y[1] end)
+	return ranges, bad
+end
+function VS.Text(ranges)
+	local out = {}
+	for _, r in ipairs(ranges) do
+		if r[2] == math.huge then table.insert(out, r[1] .. "+")
+		elseif r[1] == r[2] then table.insert(out, tostring(r[1]))
+		else table.insert(out, r[1] .. "-" .. r[2]) end
+	end
+	return table.concat(out, ", ")
+end
+function VS.Listed(w)
+	local ranges = VS.Parse(Cfg.SkipWaves)
+	for _, r in ipairs(ranges) do if w >= r[1] and w <= r[2] then return true end end
+	return false
+end
+-- should wave w be skipped?
+function VS.Wants(w)
+	local mode = Cfg.SkipMode
+	if mode == "only" then return w ~= nil and VS.Listed(w) end
+	if mode == "except" then return w ~= nil and not VS.Listed(w) end
+	return true
+end
+-- the skip buttons / panels on your screen (anything named or labelled "skip" in the game's own GUI)
+function VS.Prompts()
+	local now = os.clock()
+	if VS.PromptList and now - (VS.PromptAt or 0) < (#VS.PromptList > 0 and 15 or 5) then return VS.PromptList end
+	VS.PromptAt = now
+	local out = {}
+	local pg = LP:FindFirstChildOfClass("PlayerGui")
+	if pg then
+		for _, d in ipairs(pg:GetDescendants()) do
+			if d:IsA("GuiObject") then
+				local hit = string.find(string.lower(d.Name), "skip", 1, true) ~= nil
+				if not hit and (d:IsA("TextLabel") or d:IsA("TextButton")) then
+					local ok, t = pcall(function() return d.Text end)
+					hit = ok and type(t) == "string" and #t < 40 and string.find(string.lower(t), "skip", 1, true) ~= nil
+				end
+				if hit then table.insert(out, d) end
+			end
+		end
+	end
+	VS.PromptList = out
+	return out
+end
+function VS.Shown(gui)
+	if not gui.Parent then return false end
+	local o = gui
+	while o and not o:IsA("LayerCollector") do
+		if o:IsA("GuiObject") and not o.Visible then return false end
+		o = o.Parent
+	end
+	if not o or (o:IsA("ScreenGui") and not o.Enabled) then return false end
+	return gui.AbsoluteSize.X > 0 and gui.AbsoluteSize.Y > 0
+end
+function VS.PromptUp(list)
+	for _, g in ipairs(list) do if VS.Shown(g) then return true end end
+	return false
+end
+-- the skip vote call: learned from your click, else a remote with "skip" in its name (no arguments)
+function VS.Call()
+	local t = VS.Tpl
+	if t and t.Remote.Parent then return t, "learned from your click" end
+	local fmt = Cfg.SkipFormat
+	if type(fmt) == "table" and type(fmt.Remote) == "string" then
+		local inst = game
+		for part in string.gmatch(fmt.Remote, "[^%.]+") do inst = inst and inst:FindFirstChild(part) end
+		if inst and (inst:IsA("RemoteFunction") or inst:IsA("RemoteEvent")) then
+			local args = { n = tonumber(fmt.N) or 0 }
+			for i = 1, args.n do
+				local e = type(fmt.Args) == "table" and (fmt.Args[i] or fmt.Args[tostring(i)])
+				if type(e) == "table" then args[i] = AR.Dec(e) end
+			end
+			VS.Tpl = { Remote = inst, Method = fmt.Method, Args = args }
+			return VS.Tpl, "learned from your click"
+		end
+	end
+	local now = os.clock()
+	if not VS.GuessAt or now - VS.GuessAt > 30 or (VS.Guess and not VS.Guess.Remote.Parent) then
+		VS.GuessAt, VS.Guess = now, nil
+		local rem = S.ReplicatedStorage:FindFirstChild("Remotes")
+		for _, d in ipairs((rem or S.ReplicatedStorage):GetDescendants()) do
+			if (d:IsA("RemoteEvent") or d:IsA("RemoteFunction")) and string.find(string.lower(d.Name), "skip", 1, true) then
+				VS.Guess = { Remote = d, Method = d:IsA("RemoteFunction") and "InvokeServer" or "FireServer", Args = { n = 0 } }
+				break
+			end
+		end
+	end
+	if VS.Guess then return VS.Guess, "guessed: " .. VS.Guess.Remote.Name end
+	return nil, "not found"
+end
+-- from the remote hook: you clicked the game's skip button. Learn the call, and don't vote again this wave
+function VS.OnRemote(remote, method, args)
+	local hit = string.find(string.lower(remote.Name), "skip", 1, true) ~= nil
+	local n = args.n or #args
+	if not hit then
+		for i = 1, n do
+			local v = args[i]
+			if type(v) == "string" and string.find(string.lower(v), "skip", 1, true) then hit = true break end
+		end
+	end
+	if not hit then return end
+	local copy, enc, saveable = { n = n }, {}, true
+	for i = 1, n do
+		copy[i] = args[i]
+		enc[i] = AR.Enc(args[i])
+		if typeof(args[i]) == "Instance" then saveable = false end
+	end
+	local first = VS.Tpl == nil
+	VS.Tpl = { Remote = remote, Method = method, Args = copy }
+	local w = tonumber((App.Data or {}).Wave)
+	if w then VS.YouVoted[w] = true end
+	if first then Con.Log("INFO", "auto skip learned the skip vote from " .. remote.Name) end
+	local sig = remote:GetFullName() .. "|" .. method .. "|" .. n
+	if saveable and sig ~= VS.Sig then
+		VS.Sig = sig
+		Cfg.SkipFormat = { Remote = remote:GetFullName(), Method = method, N = n, Args = enc }
+		Store.Save()
+	end
+end
+function VS.Send(w)
+	local t, from = VS.Call()
+	if not t then
+		VS.Why = "no skip vote found yet - press the game's skip button once"
+		return false
+	end
+	local args = table.clone(t.Args)
+	local fn = t.Method == "InvokeServer" and t.Remote.InvokeServer or t.Remote.FireServer
+	VS.Votes += 1
+	VS.Last = w
+	VS.Why = w and ("voted to skip wave " .. w) or "voted to skip"
+	Con.Log("INFO", "auto skip: voted to skip wave " .. tostring(w) .. " (" .. from .. ")")
+	task.spawn(function()
+		Perf.Sent()
+		AR.MarkOwn(t.Remote, args, "skip")
+		local ok, err = pcall(fn, t.Remote, table.unpack(args, 1, args.n or 0))
+		AR.Own = nil
+		if not ok then Con.Log("WARN", "auto skip: " .. tostring(err)) end
+	end)
+	return true
+end
+-- called every tick (twice a second)
+function VS.Step()
+	if not Cfg.AutoSkip then VS.Why = "off" return end
+	local w = tonumber((App.Data or {}).Wave)
+	if w == nil and Cfg.SkipMode ~= "all" then VS.Why = "can't read the wave number" return end
+	local now = os.clock()
+	if w ~= VS.Wave then VS.Wave, VS.WaveAt, VS.Tries, VS.PromptWas = w, now, 0, false end
+	if w and not VS.Wants(w) then VS.Why = "not skipping wave " .. w return end
+	if (w and (VS.Done[w] or VS.YouVoted[w])) then VS.Why = "voted to skip wave " .. w return end
+	local prompts = VS.Prompts()
+	if #prompts > 0 then
+		local up = VS.PromptUp(prompts)
+		if up and not VS.PromptWas then
+			if VS.Send(w) and w then VS.Done[w] = true end
+		elseif not up then
+			VS.Why = "waiting for the skip vote" .. (w and (" (wave " .. w .. ")") or "")
+		end
+		VS.PromptWas = up
+		return
+	end
+	-- no skip button on screen to go by: a few seconds into the wave, then twice more
+	if VS.Tries < 3 and now - VS.WaveAt >= 3 + VS.Tries * 10 then
+		VS.Tries += 1
+		VS.Send(w)
+		if VS.Tries >= 3 and w then VS.Done[w] = true end
+	elseif VS.Tries == 0 then
+		VS.Why = "voting in a moment" .. (w and (" (wave " .. w .. ")") or "")
 	end
 end
 
@@ -3945,9 +4288,21 @@ end
 --// ----------------------------------------------------------
 --// SIDEBAR NAV  (items placed by hand so the selection highlight can glide between them)
 --// ----------------------------------------------------------
+-- a small amber tag like "BETA" (x, y: where its left edge and vertical centre go)
+function App.TagPill(parent, text, x, y, z)
+	local l = U.Text({
+		Parent = parent, Text = text, Font = T.Bold, TextSize = 9, TextColor3 = T.Warn, TextXAlignment = Enum.TextXAlignment.Center,
+		BackgroundColor3 = T.Warn, BackgroundTransparency = 0.84, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromOffset(x, y),
+		Size = UDim2.fromOffset(0, 15), AutomaticSize = Enum.AutomaticSize.X, ZIndex = z, TextTruncate = Enum.TextTruncate.None,
+	})
+	U.Corner(UDim.new(1, 0)).Parent = l
+	U.Pad(0, 5, 0, 5).Parent = l
+	Theme.Paint(l, function() l.TextColor3 = T.Warn l.BackgroundColor3 = T.Warn end)
+	return l
+end
 App.NAV = {
 	{ "Overview", "overview", "General" }, { "Towers", "towers" }, { "Loadout", "loadout" },
-	{ "Auto-replace", "replace", "Automation" }, { "Abilities", "abilities" }, { "Upgrades", "upgrades" }, { "Strategy", "strategy" },
+	{ "Auto-replace", "replace", "Automation" }, { "Abilities", "abilities" }, { "Upgrades", "upgrades" }, { "Strategy", "strategy", nil, "BETA" },
 	{ "Match", "match", "Match" }, { "Players", "players" },
 	{ "Settings", "settings", "Eleven" }, { "About", "about" },
 }
@@ -3971,6 +4326,7 @@ do
 		U.Corner(8).Parent = b
 		local _, setIcon = App.Icon(icon, b, { Position = UDim2.new(0, 11, 0.5, -8), ZIndex = 3 })
 		local label = U.Text({ Parent = b, Text = name, Font = T.Font, TextSize = 13, TextColor3 = T.Sub, Position = UDim2.fromOffset(36, 0), Size = UDim2.new(1, -84, 1, 0), ZIndex = 3 })
+		if spec[4] then App.TagPill(b, spec[4], 36 + U.TextWidth(name, 13, T.Bold) + 6, 13, 3) end
 		local badge = U.Text({
 			Parent = b, Text = "", Font = T.Bold, TextSize = 11, TextColor3 = T.Sub, TextXAlignment = Enum.TextXAlignment.Center,
 			BackgroundColor3 = T.White, BackgroundTransparency = 0.92, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0),
@@ -5055,6 +5411,7 @@ end
 --// PAGE: STRATEGY (recorder)
 --// ==========================================================
 App.PSR = App.ScrollPage("Strategy", "Strategy", "Record a match, then play it back.")
+App.TagPill(App.PSR.Bar, "BETA", 22 + U.TextWidth("Strategy", 19, T.Black) + 8, 24, 2)
 do
 	local sc = App.PSR.Scroll
 	local hero = U.Panel(sc, 1, 10)
@@ -5107,8 +5464,25 @@ do
 	App.OptionSwitch(saved, "Follow the waves", "On: no step before the wave it was recorded in. Off: every step as soon as you can afford it.", "ReplayWaves", 1)
 	App.SRSaved = U.Frame({ Parent = saved, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
 	U.List(Enum.FillDirection.Vertical, 4).Parent = App.SRSaved
-	U.Text({ Parent = saved, Text = "Play starts from the first step. Start it at the beginning of a match, on the map it was recorded on.", Font = T.Regular, TextSize = 12, TextColor3 = T.Muted,
-		TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 3 })
+	-- import a friend's code
+	local imp = U.Frame({ Parent = saved, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 3 })
+	App.SRCode = U.Field(imp, "Paste a strategy code from a friend", 200, 1)
+	App.SRCode.Size = UDim2.new(1, -100, 0, 30)
+	local function doImport()
+		local code = App.SRCode.Text
+		if string.gsub(code, "%s", "") == "" then App.Flash("Paste a strategy code first", T.Warn) return end
+		local rec, why = SR.Import(code)
+		if not rec then App.Flash("Couldn't import: " .. tostring(why), T.Warn) return end
+		App.SRCode.Text = ""
+		App.SRSavedSig = nil
+		App.Flash("Imported " .. rec.Name .. " (" .. U.Plural(#rec.Steps, "step") .. ")", T.Good)
+		pcall(App.PageUpdate.Strategy)
+	end
+	local ib = U.Button(imp, "Import", "primary", doImport, 90)
+	ib.AnchorPoint = Vector2.new(1, 0)
+	ib.Position = UDim2.fromScale(1, 0)
+	U.Text({ Parent = saved, Text = "Play starts from the first step. Start it at the beginning of a match, on the map it was recorded on. Share copies a code a friend can paste above.", Font = T.Regular, TextSize = 12, TextColor3 = T.Muted,
+		TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 4 })
 	App.SRStepsRev, App.SRSavedSig = nil, nil
 end
 App.SR_HINT_REC = "Start at the beginning of a match. Every place, upgrade and sell is saved with its wave and cash. Auto-replace putting towers back isn't recorded; upgrades from the upgrade queue are. It saves as it goes, so a match that ends mid-recording keeps it."
@@ -5218,13 +5592,13 @@ App.PageUpdate.Strategy = function()
 		for i, r in ipairs(SR.Saved) do
 			local row = U.Frame({ Parent = App.SRSaved, BackgroundColor3 = T.Raised, BackgroundTransparency = 0.5, Size = UDim2.new(1, 0, 0, 48), LayoutOrder = i })
 			U.Corner(10).Parent = row
-			U.Text({ Parent = row, Text = r.Name, Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(12, 7), Size = UDim2.new(1, -190, 0, 17), TextTruncate = Enum.TextTruncate.AtEnd })
+			U.Text({ Parent = row, Text = r.Name .. (r.Imported and "  ·  imported" or "") .. (r.Unfinished and "  ·  unfinished" or ""), Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(12, 7), Size = UDim2.new(1, -262, 0, 17), TextTruncate = Enum.TextTruncate.AtEnd })
 			local places, ups, sells = 0, 0, 0
 			for _, s in ipairs(r.Steps) do
 				if s.K == "place" then places += 1 elseif s.K == "upgrade" then ups += 1 elseif s.K == "sell" then sells += 1 end
 			end
 			U.Text({ Parent = row, Text = string.format("%s  ·  %s, %s, %s  ·  up to wave %s", tostring(r.Map), U.Plural(places, "tower"), U.Plural(ups, "upgrade"), U.Plural(sells, "sell"), tostring(r.Waves or "?")),
-				Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(12, 25), Size = UDim2.new(1, -190, 0, 15), TextTruncate = Enum.TextTruncate.AtEnd })
+				Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(12, 25), Size = UDim2.new(1, -262, 0, 15), TextTruncate = Enum.TextTruncate.AtEnd })
 			local armedPlay = 0
 			local play = U.Button(row, "Play", "primary", function()
 				local differs, now = SR.MapDiffers(r)
@@ -5238,7 +5612,20 @@ App.PageUpdate.Strategy = function()
 				App.Flash("Replaying " .. r.Name, T.Good)
 				pcall(App.PageUpdate.Strategy)
 			end, 64, nil)
-			play.Position = UDim2.new(1, -160, 0.5, -15)
+			play.Position = UDim2.new(1, -232, 0.5, -15)
+			local share = U.Button(row, "Share", nil, function()
+				local ok, code = pcall(SR.Export, r)
+				if not ok then App.Flash("Couldn't make a code: " .. tostring(code), T.Warn) return end
+				local f = (typeof(setclipboard) == "function" and setclipboard) or (typeof(toclipboard) == "function" and toclipboard)
+				if f and pcall(f, code) then
+					App.Flash("Code for " .. r.Name .. " copied. Send it to a friend; they paste it under Saved strategies.", T.Good)
+				else
+					-- no clipboard: put it in the box so it can be selected and copied by hand
+					App.SRCode.Text = code
+					App.Flash("Your executor can't copy, so the code is in the box below. Select it and press Ctrl+C.", T.Warn)
+				end
+			end, 64, nil)
+			share.Position = UDim2.new(1, -160, 0.5, -15)
 			local armed = 0
 			local del = U.Button(row, "Delete", "danger", function()
 				if SR.Play and SR.Play.Rec == r and SR.Playing() then App.Flash("Stop the replay before deleting it", T.Warn) return end
@@ -5268,7 +5655,45 @@ do
 	App.MWave = U.Stat(tiles, "Wave", 1)
 	App.MCash = U.Stat(tiles, "Cash", 2)
 	App.MBase = U.Stat(tiles, "Base health", 3)
-	local wg = U.Panel(sc, 2, 8)
+
+	-- auto skip: every wave, only some, or all but some
+	local vs = U.Panel(sc, 2, 8)
+	U.Section(vs, "Auto skip", 0)
+	App.OptionSwitch(vs, "Vote to skip waves", "Votes for you when the game's skip vote comes up.", "AutoSkip", 1, function() VS.Done = {} pcall(App.PageUpdate.Match) end)
+	local modeRow = U.Frame({ Parent = vs, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 2 })
+	App.VS_LABEL = { all = "Every wave", only = "Only these waves", except = "Every wave except these" }
+	App.VS_MODE = { ["Every wave"] = "all", ["Only these waves"] = "only", ["Every wave except these"] = "except" }
+	App.VSSetMode = U.Segmented(modeRow, { "Every wave", "Only these waves", "Every wave except these" }, App.VS_LABEL[Cfg.SkipMode] or "Every wave", function(v)
+		Cfg.SkipMode = App.VS_MODE[v] or "all"
+		Store.Save()
+		VS.Done = {}
+		pcall(App.PageUpdate.Match)
+	end, 480, 1)
+	App.VSList = U.Frame({ Parent = vs, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 3 })
+	U.List(Enum.FillDirection.Horizontal, 8, nil, Enum.VerticalAlignment.Center).Parent = App.VSList
+	App.VSField = U.Field(App.VSList, "Waves, like 1-10, 15, 30+", 260, 1)
+	App.VSField.Text = Cfg.SkipWaves
+	local function saveWaves()
+		local ranges, bad = VS.Parse(App.VSField.Text)
+		Cfg.SkipWaves = VS.Text(ranges)
+		App.VSField.Text = Cfg.SkipWaves
+		Store.Save()
+		VS.Done = {}
+		if #bad > 0 then
+			App.Flash("Didn't understand: " .. table.concat(bad, ", ") .. ". Use numbers, ranges like 1-10, or 30+ for 30 and up", T.Warn)
+		else
+			App.Flash(#ranges > 0 and ("Waves saved: " .. Cfg.SkipWaves) or "Wave list cleared", T.Good)
+		end
+		pcall(App.PageUpdate.Match)
+	end
+	U.Button(App.VSList, "Save", "primary", saveWaves, nil, 2)
+	App.VSField.FocusLost:Connect(function(enter) if enter then saveWaves() end end)
+	App.VSNow = U.KV(vs, "Right now", "", 4)
+	App.VSFrom = U.KV(vs, "Skip vote", "", 5)
+	U.Text({ Parent = vs, Text = "A wave is the number on your screen when the skip vote comes up. If votes don't go through, press the game's skip button once yourself and Eleven learns how.",
+		Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 6 })
+
+	local wg = U.Panel(sc, 4, 8)
 	local _, slot = U.Section(wg, "Wave source", 0, true)
 	U.Button(slot, "Automatic", nil, function()
 		Cfg.WaveSource = false
@@ -5396,6 +5821,13 @@ function App.ShowWaveSources()
 end
 App.PageUpdate.Match = function()
 	local d = App.Data
+	-- auto skip
+	App.VSList.Visible = Cfg.SkipMode ~= "all"
+	local listTxt = Cfg.SkipWaves ~= "" and Cfg.SkipWaves or "none listed"
+	local rule = Cfg.SkipMode == "only" and ("only waves " .. listTxt) or (Cfg.SkipMode == "except" and ("every wave except " .. listTxt) or "every wave")
+	App.VSNow.Text = Cfg.AutoSkip and (U.Esc(VS.Why or "") .. '<font color="' .. T.Hex(T.Muted) .. '">  ·  ' .. U.Esc(rule) .. "  ·  " .. U.Plural(VS.Votes, "vote") .. "</font>") or "Off"
+	local _, from = VS.Call()
+	App.VSFrom.Text = U.Esc(from)
 	App.MWave.Value.Text = d.Wave ~= nil and tostring(d.Wave) or "–"
 	App.MCash.Value.Text = d.Cash ~= nil and ("$" .. U.Short(d.Cash)) or "–"
 	App.MCash.Sub.Text = AR.GameCash() and "exact, from the game" or (d.Cash ~= nil and "read from the screen" or "not found yet")
@@ -5898,6 +6330,7 @@ do
 	end)
 	App.HudSR = { Row = row, Dot = dot, Title = title, Value = value }
 end
+App.HudVS = App.HudRow(5, "Auto skip", "AutoSkip")
 U.Text({ Parent = App.HudCard, Text = "Click a row to switch it  ·  drag the top to move", Font = T.Regular, TextSize = 11, TextColor3 = T.Muted, Size = UDim2.new(1, 0, 0, 14), LayoutOrder = 9 })
 function App.ClampHud()
 	local cam = workspace.CurrentCamera
@@ -5986,6 +6419,14 @@ function App.UpdateHud()
 		App.HudSR.Value.Text = string.format("Step %d of %d  ·  %s", math.min(P.I, #P.Rec.Steps), #P.Rec.Steps, tostring(P.Why or ""))
 	else
 		App.HudSR.Row.Visible = false
+	end
+	-- auto skip
+	if not Cfg.AutoSkip then
+		App.HudVS.Value.Text = "Off"
+		App.HudVS.Dot.BackgroundColor3 = T.Muted
+	else
+		App.HudVS.Value.Text = tostring(VS.Why or "") .. "  ·  " .. U.Plural(VS.Votes, "vote")
+		App.HudVS.Dot.BackgroundColor3 = T.Good
 	end
 	-- abilities: how many fired, and when the next one is ready
 	if not Cfg.AutoAbility then
@@ -6322,6 +6763,8 @@ function App.Report()
 		table.insert(out, string.format("  replay %s: %s, step %d of %d, %d done, %d skipped  (%s)", P.Rec.Name, P.State, P.I, #P.Rec.Steps, P.Done, P.SkipCount, tostring(P.Why)))
 		for i, why in pairs(P.Skipped) do table.insert(out, string.format("    skipped %d: %s", i, why)) end
 	end
+	local _, vsFrom = VS.Call()
+	table.insert(out, string.format("AUTO SKIP  on=%s  mode=%s  waves=%s  votes=%d  vote=%s  (%s)", tostring(Cfg.AutoSkip), tostring(Cfg.SkipMode), Cfg.SkipWaves ~= "" and Cfg.SkipWaves or "-", VS.Votes, vsFrom, tostring(VS.Why)))
 	table.insert(out, "")
 	table.insert(out, "WAVE SOURCES" .. (Cfg.WaveSource and ("  (pinned: " .. Cfg.WaveSource .. ")") or ""))
 	for _, c in ipairs(Tele.WaveCands) do
@@ -6480,6 +6923,8 @@ function App.Tick()
 	App.NavBadge("Upgrades", #UQ.List > 0 and tostring(#UQ.List) or nil, (#UQ.List > 0 and Cfg.UpgradeQueue) and T.Accent or nil)
 	App.NavDot("Strategy", SR.Recording and T.Bad or (SR.Playing() and (SR.Play.State == "paused" and T.Warn or T.Good)) or nil)
 	pcall(SR.Autosave)
+	local okVS, errVS = pcall(VS.Step)
+	if not okVS then Con.Log("WARN", "auto skip: " .. tostring(errVS)) end
 	local nC = AR.Count(D.Containers)
 	local hasList = Hash.HasList()
 	App.SideList.Dot.BackgroundColor3 = (hasList and Hash.Stats.Live > 0) and T.Good or (nC > 0 and T.Warn or T.Bad)
@@ -6550,7 +6995,7 @@ G.Eleven = {
 		for _, g in ipairs({ App.Root, App.ToastGui, App.Hud, App.World }) do pcall(function() g:Destroy() end) end
 		print("[Eleven] unloaded")
 	end,
-	Hash = Hash, Registry = Reg, Containers = D.Containers, Version = VERSION, AR = AR, AB = AB, App = App, Con = Con, Cfg = Cfg, Tele = Tele, D = D, UQ = UQ, SR = SR,
+	Hash = Hash, Registry = Reg, Containers = D.Containers, Version = VERSION, AR = AR, AB = AB, App = App, Con = Con, Cfg = Cfg, Tele = Tele, D = D, UQ = UQ, SR = SR, VS = VS,
 }
 
 App.Root.Parent = App.Host

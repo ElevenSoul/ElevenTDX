@@ -10,7 +10,7 @@ Run this in your executor while in TDX:
 loadstring(game:HttpGet("https://raw.githubusercontent.com/ElevenSoul/ElevenTDX/main/Eleven.lua"))()
 ```
 
-Run it in a match, not the lobby: in the lobby Eleven doesn't load and only shows a notification saying you're in the lobby. It always loads the newest version. Right after an update, GitHub can serve the old copy for a few minutes. Press **RightShift** to show or hide the window and **End** to unload Eleven. Your settings are saved in `Eleven.json` in your executor's workspace folder, so updates don't reset them.
+Run it in a TDX match. Eleven only runs in Tower Defense X: in the lobby or in any other game it doesn't load and only shows a notification saying why. It always loads the newest version. Right after an update, GitHub can serve the old copy for a few minutes. Press **RightShift** to show or hide the window and **End** to unload Eleven. Your settings are saved in `Eleven.json` in your executor's workspace folder, so updates don't reset them.
 
 ## The window
 
@@ -31,6 +31,13 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.0.5
+Tower Defense X only. Not tested in a live match yet.
+
+**New**
+- **Only in TDX:** Eleven checks it's in Tower Defense X (Roblox universe 3541611379, which holds both the lobby and the match place) before it starts anything. In any other game it doesn't load. It just shows a notification that it only runs in Tower Defense X, the same way it does in the lobby. Any TDX place other than the lobby loads as before, so new modes still work. The IDs are the `PLACE` line near the top of `Eleven.lua`.
+- The check happens before the 5 second wait, so in the lobby or another game the notification shows straight away.
 
 ### 1.0.4
 Removes the stutter every few seconds. Measured in a test copy of a late-game match. Not tested in a live match yet.

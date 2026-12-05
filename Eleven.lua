@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.0.4"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.0.5"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -30,15 +30,6 @@ if not game:IsLoaded() then game.Loaded:Wait() end
 local S = setmetatable({}, { __index = function(t, k) local s = game:GetService(k) rawset(t, k, s) return s end })
 while not S.Players.LocalPlayer do S.Players:GetPropertyChangedSignal("LocalPlayer"):Wait() end
 local LP = S.Players.LocalPlayer
--- give your character and the game's own scripts 5 seconds to load in before Eleven starts. A run in the middle
--- of a match (you've been in the server a while) starts straight away.
-do
-	local okT, up = pcall(time)
-	if not (okT and type(up) == "number" and up > 30) then
-		print("[Eleven] " .. VERSION .. "  ·  starting in 5 seconds")
-		task.wait(5)
-	end
-end
 local Live = { Conns = {}, Alive = true, Start = os.clock() }
 local Con, Hash, D, Reg, Tele, App, AR, AB = {}, {}, {}, {}, {}, {}, {}, {}
 local function On(sig, fn) local c = sig:Connect(fn) table.insert(Live.Conns, c) return c end
@@ -355,13 +346,12 @@ function App.Parent()
 end
 
 --// ==========================================================
---// LOBBY  (TDX's lobby and its matches are different places)
+--// WHERE AM I  (only Tower Defense X, and only in a match)
 --// ==========================================================
--- Eleven only has work to do in a match. In the lobby it doesn't load: it just says where you are.
--- Any other place (a match, a new mode) loads as normal.
-local PLACE = { Lobby = 9503261072, Match = 11739766412 }
-if game.PlaceId == PLACE.Lobby then
-	local msg = "Eleven only runs in a match, so it didn't load here. Run it again once you're in one."
+-- TDX is one Roblox game (universe 3541611379) with a lobby place and match places. Eleven only has work to do
+-- in a match: anywhere else it doesn't load, it just says why.
+local PLACE = { Universe = 3541611379, Lobby = 9503261072, Match = 11739766412 }
+local function Notice(title, msg)
 	print("[Eleven] " .. VERSION .. "  ·  " .. msg)
 	local shown = pcall(function()
 		local host = App.Parent()
@@ -376,7 +366,7 @@ if game.PlaceId == PLACE.Lobby then
 		local logo = U.Frame({ Parent = f, BackgroundColor3 = col, BackgroundTransparency = 0, Position = UDim2.new(0, 14, 0.5, -15), Size = UDim2.fromOffset(30, 30) })
 		U.Corner(9).Parent = logo
 		U.Text({ Parent = logo, Text = "11", Font = T.Black, TextSize = 14, TextColor3 = T.White, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.fromScale(1, 1) })
-		U.Text({ Parent = f, Text = "Eleven  ·  In the lobby", Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(56, 10), Size = UDim2.new(1, -70, 0, 16) })
+		U.Text({ Parent = f, Text = title, Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(56, 10), Size = UDim2.new(1, -70, 0, 16) })
 		U.Text({ Parent = f, Text = msg, Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top,
 			Position = UDim2.fromOffset(56, 28), Size = UDim2.new(1, -70, 0, 30) })
 		local bar = U.Frame({ Parent = f, BackgroundColor3 = col, BackgroundTransparency = 0.3, AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 2) })
@@ -392,7 +382,25 @@ if game.PlaceId == PLACE.Lobby then
 	if not shown then
 		pcall(function() S.StarterGui:SetCore("SendNotification", { Title = "Eleven", Text = msg, Duration = 8 }) end)
 	end
+end
+if not (game.GameId == PLACE.Universe or game.PlaceId == PLACE.Lobby or game.PlaceId == PLACE.Match) then
+	Notice("Eleven  ·  Not Tower Defense X", "Eleven only runs in Tower Defense X, so it didn't load in this game.")
 	return
+end
+if game.PlaceId == PLACE.Lobby then
+	Notice("Eleven  ·  In the lobby", "Eleven only runs in a match, so it didn't load here. Run it again once you're in one.")
+	return
+end
+
+-- give your character and the game's own scripts 5 seconds to load in before Eleven starts. A run in the middle
+-- of a match (you've been in the server a while) starts straight away.
+do
+	local okT, up = pcall(time)
+	if not (okT and type(up) == "number" and up > 30) then
+		print("[Eleven] " .. VERSION .. "  ·  starting in 5 seconds")
+		task.wait(5)
+	end
+	Live.Start = os.clock()
 end
 --// ==========================================================
 --// TOWER GEOMETRY / OWNERSHIP

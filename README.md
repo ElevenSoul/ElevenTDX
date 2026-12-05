@@ -10,7 +10,7 @@ Run this in your executor while in TDX:
 loadstring(game:HttpGet("https://raw.githubusercontent.com/ElevenSoul/ElevenTDX/main/Eleven.lua"))()
 ```
 
-Run it in a TDX match. Eleven only runs in Tower Defense X: in the lobby or in any other game it doesn't load and only shows a notification saying why. Run it in the lobby and it starts by itself when you join a match, and again in every match after that, even if your executor's auto-execute doesn't run after a teleport. It always loads the newest version. Right after an update, GitHub can serve the old copy for a few minutes. Press **RightShift** to show or hide the window and **End** to unload Eleven. Your settings are saved in `Eleven.json` in your executor's workspace folder, so updates don't reset them.
+Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in any other game it doesn't load and only shows a notification saying why. In the lobby it opens a smaller window with auto join (see below), and it starts by itself when you join a match, and again in every match after that, even if your executor's auto-execute doesn't run after a teleport. If you'd rather it stays hidden in the lobby, switch off **Open in the lobby** in Settings → Troubleshooting and it only shows a notice there, like before 1.5.0. It always loads the newest version. Right after an update, GitHub can serve the old copy for a few minutes. Press **RightShift** to show or hide the window and **End** to unload Eleven. Your settings are saved in `Eleven.json` in your executor's workspace folder, so updates don't reset them.
 
 ## The window
 
@@ -24,6 +24,12 @@ Run it in a TDX match. Eleven only runs in Tower Defense X: in the lobby or in a
 - **Settings**: accent colour, interface size, tags, glow, status card, notifications, keys, troubleshooting and reset.
 - **About**: version, what your executor supports, and **Copy report**.
 
+In the lobby the window only has the pages that make sense there:
+
+- **Auto join**: teach Eleven how you start a match once, then it joins for you after a short countdown.
+- **Strategy** (beta): look at, share and import strategies. Recording and playing need a match.
+- **Settings** and **About**.
+
 The yellow dot at the top-left minimises Eleven to a small pill with live numbers, and the green dot makes the window bigger. Drag the window by the sidebar or any page header.
 
 ## Changelog
@@ -33,6 +39,20 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.5.0
+Lobby mode and auto join, the first part of full automation (map voting and the match loop come next). Tested in a test copy of the TDX lobby, not in the live game yet.
+
+**New**
+- **Eleven opens in the lobby** with a smaller window: Auto join, Strategy, Settings and About. Your match page is kept, so the next match still opens on the page you used last. Switch it off with **Open in the lobby** in Settings → Troubleshooting.
+- **Auto join** (lobby only): Eleven starts a match for you.
+  - **Teach it once:** press **Teach** next to what you want (for example "Survival · Easy"), then within a minute do it yourself in the game's menus: Play Solo → Survival → Easy. Eleven watches what the game sends and keeps the call that starts the match (it carries "Survival" and "Easy", or its remote is named like play, start or join). Mouse, camera, chat and other noise are ignored. It's saved in `Eleven.json`, so once is enough.
+  - **The other difficulties are worked out for you:** when the call carries the difficulty as text, teaching Easy also gives you Intermediate, Elite and Expert, marked "worked out from Survival · Easy". If one of those doesn't work, press **Teach again** on it.
+  - **Your own:** type a name under "Teach Eleven" (for example "Group · Hard") and press Teach to save any other way you start a match.
+  - **Pick one and switch on Join automatically.** Eleven counts down (5, 10 or 30 seconds, your pick) and joins. **Cancel** stops the countdown and **Join now** skips it. If the game doesn't teleport within 30 seconds it tries again, and after 3 tries it stops and tells you, so it never spams the game.
+  - **Forget** removes a taught one, and the difficulties worked out from it.
+  - Teaching needs the remote hook (most executors have it). The page says so if yours doesn't.
+- The status pill shows auto join in the lobby ("joining Survival · Easy in 7s", "teleporting...").
 
 ### 1.4.0
 Auto skip and sharing strategies. Tested in a test copy of a TDX match, not in a live match yet.

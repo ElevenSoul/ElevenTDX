@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.4.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.5.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 -- one copy at a time: auto-execute and the copy queued for a teleport can both start Eleven in the same server.
 -- The second one to arrive while the first is still starting leaves it alone
@@ -41,7 +41,7 @@ local S = setmetatable({}, { __index = function(t, k) local s = game:GetService(
 while not S.Players.LocalPlayer do S.Players:GetPropertyChangedSignal("LocalPlayer"):Wait() end
 local LP = S.Players.LocalPlayer
 local Live = { Conns = {}, Alive = true, Start = os.clock() }
-local Con, Hash, D, Reg, Tele, App, AR, AB, UQ, SR, VS = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
+local Con, Hash, D, Reg, Tele, App, AR, AB, UQ, SR, VS, AJ = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
 local function On(sig, fn) local c = sig:Connect(fn) table.insert(Live.Conns, c) return c end
 -- what Eleven costs: its own work each frame (ms) and the requests it sends the game, over the last minute.
 -- Shown on the About page and in Copy Report.
@@ -84,11 +84,12 @@ local Cfg = {
 	ARSkip = {}, LoadoutExtra = {}, Pinned = false, WinPos = false, Page = "Overview",
 	Accent = "Iris", UIScale = 1, Toasts = true, Sort = "Hash", Zoomed = false, UpgradeQueue = true, ChainAbilities = true, ReplayWaves = true, LoadAfterTeleport = true,
 	AutoSkip = false, SkipMode = "all", SkipWaves = "", SkipFormat = false,
+	LobbyWindow = true, AutoJoin = false, JoinPick = "Survival · Easy", JoinDelay = 10, JoinCalls = false, LobbyPage = "Auto join",
 }
 local DEFAULTS = {}
 for k, v in pairs(Cfg) do DEFAULTS[k] = type(v) == "table" and table.clone(v) or v end
 -- options whose "off" value is false but whose real value is a table or a string
-local FLEX = { WaveSource = "string", PlaceFormat = "table", SellFormat = "table", SkipFormat = "table", HudPos = "table", Pinned = "table", WinPos = "table" }
+local FLEX = { WaveSource = "string", PlaceFormat = "table", SellFormat = "table", SkipFormat = "table", JoinCalls = "table", HudPos = "table", Pinned = "table", WinPos = "table" }
 local LISTS = { AbilityOff = true, ARSkip = true, LoadoutExtra = true }
 local Store = { File = "Eleven.json", OldFile = "PrismHolo.json" }
 Store.Can = typeof(writefile) == "function" and typeof(readfile) == "function" and typeof(isfile) == "function"
@@ -132,7 +133,13 @@ function Store.Flush()
 	if not Store.Dirty then return end
 	Store.Dirty = false
 	if Store.Can then
-		local ok, err = pcall(function() writefile(Store.File, S.HttpService:JSONEncode(Cfg)) end)
+		-- in the lobby the window shows other pages: keep the match page you were on for next time
+		local data = Cfg
+		if Live.Lobby and Store.MatchPage then
+			data = table.clone(Cfg)
+			data.Page = Store.MatchPage
+		end
+		local ok, err = pcall(function() writefile(Store.File, S.HttpService:JSONEncode(data)) end)
 		if not ok then Store.SaveError = tostring(err) end
 	end
 end
@@ -420,19 +427,27 @@ if not (game.GameId == PLACE.Universe or game.PlaceId == PLACE.Lobby or game.Pla
 	Notice("Eleven  ·  Not Tower Defense X", "Eleven only runs in Tower Defense X, so it didn't load in this game.")
 	return
 end
+-- in the lobby Eleven opens a smaller window (auto join, strategies, settings) and does no match work.
+-- Settings -> Troubleshooting -> "Open in the lobby" off: only a notice, like before
 if game.PlaceId == PLACE.Lobby then
-	G.ElevenBooting = nil
-	-- auto-execute and the queued copy can both run here: one notice per server is enough
-	if G.ElevenLobbyNoticed ~= nil and G.ElevenLobbyNoticed == game.JobId then return end
-	G.ElevenLobbyNoticed = game.JobId
-	if App.QueueTeleport() then
-		Notice("Eleven  ·  In the lobby", "Eleven only runs in a match. It will start by itself when you join one.")
-	else
-		Notice("Eleven  ·  In the lobby", "Eleven only runs in a match, so it didn't load here. Run it again once you're in one.")
+	local queued = App.QueueTeleport()
+	if not Cfg.LobbyWindow then
+		G.ElevenBooting = nil
+		-- auto-execute and the queued copy can both run here: one notice per server is enough
+		if G.ElevenLobbyNoticed ~= nil and G.ElevenLobbyNoticed == game.JobId then return end
+		G.ElevenLobbyNoticed = game.JobId
+		if queued then
+			Notice("Eleven  ·  In the lobby", "Eleven only runs in a match. It will start by itself when you join one.")
+		else
+			Notice("Eleven  ·  In the lobby", "Eleven only runs in a match, so it didn't load here. Run it again once you're in one.")
+		end
+		return
 	end
-	return
+	Live.Lobby = true
+	Store.MatchPage, Cfg.Page = Cfg.Page, Cfg.LobbyPage
+else
+	pcall(App.QueueTeleport)   -- back to the lobby after this match, then into the next one
 end
-pcall(App.QueueTeleport)   -- back to the lobby after this match, then into the next one
 
 -- give your character and the game's own scripts 5 seconds to load in before Eleven starts. A run in the middle
 -- of a match (you've been in the server a while) starts straight away.
@@ -1036,6 +1051,7 @@ function Hash.InstallSpy()
 	-- match makes (chat, effects, input) pass straight through instead of each starting a thread
 	local watch = setmetatable({}, { __mode = "k" })
 	G.ElevenWatch = function(remote)
+		if G.ElevenTeach then return true end   -- teaching auto join: every call counts
 		local w = watch[remote]
 		if w == nil then
 			local ok, res = pcall(Hash.Watched, remote)
@@ -1049,6 +1065,7 @@ function Hash.InstallSpy()
 		if not AR.IsOwn(remote, args) then            -- Eleven's own calls are booked where they're sent
 			pcall(AR.OnRemote, remote, method, args)   -- sell / place / upgrade bookkeeping for auto-replace
 			pcall(VS.OnRemote, remote, method, args)   -- your skip vote: auto skip learns it
+			if G.ElevenTeach then pcall(AJ.OnCall, remote, method, args) end
 		end
 		if Cfg.SpyLog then pcall(Hash.OnRemote, remote, method, args, res) end
 	end
@@ -2692,6 +2709,317 @@ function VS.Step()
 	end
 end
 
+--// ----------------------------------------------------------
+--// AUTO JOIN  (lobby)
+--// ----------------------------------------------------------
+-- Eleven never clicks through the game's menus. You teach it once: pick what you're about to join, press Teach,
+-- and do it by hand (Play Solo -> Survival -> Easy). While teaching, the remote hook looks at every call the game
+-- sends; the one that starts the match (it carries "Survival" / "Easy", or its remote is named like play / start /
+-- queue) is saved in Eleven.json right away, before the teleport can cut things off. Join sends that same call.
+-- If the call carries the difficulty as text, the other difficulties are worked out from it.
+AJ.DIFFS = { "Easy", "Intermediate", "Elite", "Expert" }
+AJ.PRESETS = { "Survival · Easy", "Survival · Intermediate", "Survival · Elite", "Survival · Expert" }
+AJ.Teaching, AJ.Why, AJ.Tries = nil, "off", 0
+AJ.GOOD = { "play", "solo", "start", "queue", "match", "join", "teleport", "game", "mode", "lobby", "party", "elevator", "difficulty" }
+AJ.BAD = { "chat", "mouse", "camera", "input", "ping", "analytic", "sound", "setting", "emote", "animation", "replicat", "heartbeat", "log" }
+-- any value a remote call can carry, as JSON (tables nested up to 4 deep, instances by path)
+function AJ.Enc(v, depth)
+	depth = depth or 0
+	local t = typeof(v)
+	if t == "table" then
+		if depth >= 4 then return nil end
+		local out = {}
+		for k, x in pairs(v) do
+			local ek, ex = AJ.Enc(k, depth + 1), AJ.Enc(x, depth + 1)
+			if not (ek and ex) then return nil end
+			table.insert(out, { ek, ex })
+		end
+		return { t = "tbl", k = out }
+	end
+	if t == "Instance" then return { t = "inst", p = v:GetFullName() } end
+	if t == "EnumItem" then return { t = "enum", e = tostring(v) } end
+	return AR.Enc(v)
+end
+function AJ.Dec(e)
+	if type(e) ~= "table" then return nil end
+	if e.t == "nil" then return nil end
+	if e.t == "tbl" then
+		local out = {}
+		for _, kv in ipairs(e.k or {}) do
+			local k = AJ.Dec(kv[1])
+			if k ~= nil then out[k] = AJ.Dec(kv[2]) end
+		end
+		return out
+	end
+	if e.t == "inst" then
+		local inst = game
+		for part in string.gmatch(tostring(e.p), "[^%.]+") do inst = inst and inst:FindFirstChild(part) end
+		return inst
+	end
+	if e.t == "enum" then
+		local ok, v = pcall(function()
+			local _, kind, item = string.match(e.e, "^(Enum)%.([%w_]+)%.([%w_]+)$")
+			return Enum[kind][item]
+		end)
+		return ok and v or nil
+	end
+	return AR.Dec(e)
+end
+function AJ.Calls() return type(Cfg.JoinCalls) == "table" and Cfg.JoinCalls or {} end
+-- a saved call, ready to send: { Remote, Method, Args }, or nil + why
+function AJ.Get(label)
+	local c = AJ.Calls()[label]
+	if type(c) ~= "table" or type(c.Remote) ~= "string" then return nil, "not taught yet" end
+	local inst = game
+	for part in string.gmatch(c.Remote, "[^%.]+") do inst = inst and inst:FindFirstChild(part) end
+	if not (inst and (inst:IsA("RemoteFunction") or inst:IsA("RemoteEvent"))) then return nil, "the game's remote " .. c.Remote .. " isn't there any more - teach it again" end
+	local args = { n = tonumber(c.N) or 0 }
+	for i = 1, args.n do
+		local e = type(c.Args) == "table" and (c.Args[i] or c.Args[tostring(i)])
+		args[i] = AJ.Dec(e)
+	end
+	return { Remote = inst, Method = c.Method, Args = args }, c
+end
+-- "Survival · Easy" -> { "survival", "easy" }
+function AJ.Words(label)
+	local out = {}
+	for w in string.gmatch(string.lower(tostring(label or "")), "[%w]+") do if #w > 2 then table.insert(out, w) end end
+	return out
+end
+-- the strings a call carries (inside tables too)
+function AJ.Strings(v, out, depth)
+	out, depth = out or {}, depth or 0
+	if type(v) == "string" then table.insert(out, string.lower(v))
+	elseif type(v) == "table" and depth < 4 then
+		for k, x in pairs(v) do
+			AJ.Strings(k, out, depth + 1)
+			AJ.Strings(x, out, depth + 1)
+		end
+	end
+	return out
+end
+-- how much a call looks like "start this match"
+-- "PlaySoloGame" -> { "play", "solo", "game" }, so "log" can't match "soLOGame"
+function AJ.Tokens(name)
+	name = string.gsub(tostring(name), "(%l)(%u)", "%1 %2")
+	name = string.gsub(name, "(%u)(%u%l)", "%1 %2")
+	local out = {}
+	for t in string.gmatch(string.lower(name), "%a+") do table.insert(out, t) end
+	return out
+end
+function AJ.Score(call, label)
+	local name = string.lower(call.Remote.Name)
+	for _, t in ipairs(AJ.Tokens(call.Remote.Name)) do
+		for _, w in ipairs(AJ.BAD) do
+			if string.sub(t, 1, #w) == w then return -100 end
+		end
+	end
+	local score = 0
+	for _, w in ipairs(AJ.GOOD) do if string.find(name, w, 1, true) then score += 3 break end end
+	local strs = AJ.Strings(call.Args)
+	for _, w in ipairs(AJ.Words(label)) do
+		for _, s in ipairs(strs) do
+			if string.find(s, w, 1, true) then score += 10 break end
+		end
+	end
+	return score
+end
+function AJ.Teach(label)
+	if not AR.Hooked() then return false, "teaching needs the remote hook, and this executor doesn't have one" end
+	label = tostring(label or "")
+	if label == "" then return false, "pick what you're about to join first" end
+	AJ.Teaching = { Label = label, Started = os.clock(), Calls = {}, Best = nil }
+	G.ElevenTeach = true
+	Con.Log("INFO", "auto join: watching for " .. label)
+	return true
+end
+function AJ.StopTeach()
+	local t = AJ.Teaching
+	AJ.Teaching = nil
+	G.ElevenTeach = nil
+	return t
+end
+-- every remote call the game sends while teaching (from the hook)
+function AJ.OnCall(remote, method, args)
+	local t = AJ.Teaching
+	if not t or #t.Calls > 400 then return end
+	local copy = { n = args.n or #args }
+	for i = 1, copy.n do copy[i] = args[i] end
+	local call = { Remote = remote, Method = method, Args = copy, T = os.clock() }
+	table.insert(t.Calls, call)
+	local score = AJ.Score(call, t.Label)
+	if score >= 3 and (not t.Best or score >= t.BestScore) then
+		t.Best, t.BestScore = call, score
+		AJ.Learn(t.Label, call, score)
+	end
+end
+-- the text a call carries that names a difficulty, matching its case ("Easy" -> "Elite", "easy" -> "elite")
+function AJ.Swap(v, from, to, depth)
+	depth = depth or 0
+	if type(v) == "string" then
+		if string.lower(v) == string.lower(from) then
+			if v == string.upper(v) then return string.upper(to), true end
+			if v == string.lower(v) then return string.lower(to), true end
+			return to, true
+		end
+		return v, false
+	end
+	if type(v) == "table" and depth < 4 then
+		local out, any = {}, false
+		for k, x in pairs(v) do
+			local nx, hit = AJ.Swap(x, from, to, depth + 1)
+			out[k] = nx
+			any = any or hit
+		end
+		return out, any
+	end
+	return v, false
+end
+function AJ.Save(label, remote, method, args, extra)
+	local enc = {}
+	for i = 1, args.n or #args do
+		local e = AJ.Enc(args[i])
+		if e == nil and args[i] ~= nil then return false end
+		enc[i] = e or { t = "nil" }
+	end
+	local calls = type(Cfg.JoinCalls) == "table" and Cfg.JoinCalls or {}
+	local c = { Remote = remote:GetFullName(), Method = method, N = args.n or #args, Args = enc, At = os.date("%Y-%m-%d %H:%M") }
+	for k, v in pairs(extra or {}) do c[k] = v end
+	calls[label] = c
+	Cfg.JoinCalls = calls
+	return true
+end
+function AJ.Learn(label, call, score)
+	if not AJ.Save(label, call.Remote, call.Method, call.Args, { Score = score }) then
+		Con.Log("WARN", "auto join: couldn't save the call from " .. call.Remote.Name)
+		return
+	end
+	-- the difficulty is in the call as text: work out the others from it (marked as worked out, not taught)
+	local derived = 0
+	for _, from in ipairs(AJ.DIFFS) do
+		local strs = AJ.Strings(call.Args)
+		if table.find(strs, string.lower(from)) then
+			for _, to in ipairs(AJ.DIFFS) do
+				if to ~= from then
+					local newLabel = string.gsub(label, from, to)
+					local existing = AJ.Calls()[newLabel]
+					if newLabel ~= label and not (existing and not existing.From) then
+						local args = { n = call.Args.n }
+						for i = 1, call.Args.n do args[i] = (AJ.Swap(call.Args[i], from, to)) end
+						if AJ.Save(newLabel, call.Remote, call.Method, args, { From = label }) then derived += 1 end
+					end
+				end
+			end
+			break
+		end
+	end
+	Store.Save()
+	pcall(Store.Flush)   -- now: the teleport may come any moment
+	Con.Log("INFO", "auto join: learned " .. label .. " from " .. call.Remote.Name .. (derived > 0 and (" (+" .. derived .. " worked out)") or ""))
+	Con.Event("info", "Auto join learned " .. label)
+	AJ.Rev = (AJ.Rev or 0) + 1
+end
+function AJ.Forget(label)
+	local calls = AJ.Calls()
+	calls[label] = nil
+	for k, c in pairs(calls) do if type(c) == "table" and c.From == label then calls[k] = nil end end
+	Cfg.JoinCalls = next(calls) and calls or false
+	Store.Save()
+	AJ.Rev = (AJ.Rev or 0) + 1
+end
+-- "Remotes.PlaySolo:InvokeServer("Survival", "Easy")"
+function AJ.Describe(label)
+	local c = AJ.Calls()[label]
+	if type(c) ~= "table" then return "not taught yet" end
+	local parts = {}
+	for i = 1, tonumber(c.N) or 0 do
+		local v = AJ.Dec(type(c.Args) == "table" and (c.Args[i] or c.Args[tostring(i)]) or nil)
+		local t = typeof(v)
+		table.insert(parts, t == "string" and ('"' .. v .. '"') or (t == "table" and "{...}" or (t == "Instance" and v.Name or tostring(v))))
+	end
+	local short = string.match(c.Remote, "[^%.]+%.[^%.]+$") or c.Remote
+	return short .. ":" .. tostring(c.Method) .. "(" .. table.concat(parts, ", ") .. ")"
+end
+function AJ.Join(label)
+	local c, why = AJ.Get(label)
+	if not c then return false, why end
+	AJ.Sent, AJ.SentLabel = os.clock(), label
+	AJ.Tries += 1
+	AJ.Why = "sent - waiting for the teleport"
+	Con.Log("INFO", "auto join: joining " .. label .. " (try " .. AJ.Tries .. ")")
+	local fn = c.Method == "InvokeServer" and c.Remote.InvokeServer or c.Remote.FireServer
+	task.spawn(function()
+		Perf.Sent()
+		AR.MarkOwn(c.Remote, c.Args, "join")
+		local ok, err = pcall(fn, c.Remote, table.unpack(c.Args, 1, c.Args.n))
+		AR.Own = nil
+		if not ok then Con.Log("WARN", "auto join: " .. tostring(err)) end
+	end)
+	return true
+end
+function AJ.Reset()
+	AJ.CountFrom, AJ.Sent, AJ.Tries, AJ.Cancelled, AJ.StopWhy = os.clock(), nil, 0, false, nil
+end
+function AJ.Cancel()
+	AJ.Cancelled, AJ.StopWhy = true, nil
+	AJ.Why = "cancelled"
+end
+function AJ.OnTeleport(state)
+	local n = typeof(state) == "EnumItem" and state.Name or tostring(state)
+	if n == "Started" or n == "WaitingForServer" or n == "InProgress" then
+		AJ.Teleporting = true
+		local t = AJ.Teaching
+		if t then
+			pcall(Store.Flush)
+			Con.Log("INFO", "auto join: teleporting while teaching " .. t.Label .. (t.Best and (" - saved " .. t.Best.Remote.Name) or " - nothing looked like a join call"))
+		end
+	elseif n == "Failed" then
+		AJ.Teleporting = false
+	end
+end
+-- twice a second in the lobby
+function AJ.Step()
+	local now = os.clock()
+	local t = AJ.Teaching
+	if t then
+		local left = math.ceil(60 - (now - t.Started))
+		if left <= 0 then
+			AJ.StopTeach()
+			if t.Best then
+				App.Flash("Learned " .. t.Label .. ". Press Join now to use it.", T.Good)
+			else
+				App.Flash("Didn't see anything that starts a match. Press Teach and try again.", T.Warn)
+			end
+			AJ.Rev = (AJ.Rev or 0) + 1
+		else
+			AJ.Why = t.Best and ("learned " .. t.Label .. " - waiting for the teleport (" .. left .. "s)") or ("watching - do it now in the game's menus (" .. left .. "s left)")
+		end
+		return
+	end
+	if AJ.Teleporting then AJ.Why = "teleporting..." return end
+	if not Cfg.AutoJoin then AJ.Why = AJ.Sent and "sent - waiting for the teleport" or "off" return end
+	local label = Cfg.JoinPick
+	local ok, why = AJ.Get(label)
+	if not ok then AJ.Why = label .. ": " .. tostring(why) return end
+	if AJ.Cancelled then AJ.Why = AJ.StopWhy or "cancelled - press Join now, or switch auto join off and on" return end
+	AJ.CountFrom = AJ.CountFrom or now
+	if AJ.Sent == nil then
+		local left = (tonumber(Cfg.JoinDelay) or 10) - (now - AJ.CountFrom)
+		if left > 0 then AJ.Why = "joining " .. label .. " in " .. math.ceil(left) .. "s" return end
+		AJ.Join(label)
+	elseif now - AJ.Sent > 30 then
+		if AJ.Tries >= 3 then
+			AJ.Cancelled = true
+			AJ.StopWhy = "stopped - the game didn't teleport after 3 tries"
+			AJ.Why = AJ.StopWhy
+			Con.Event("warn", "Auto join stopped: the game didn't teleport after 3 tries. Teach it again?")
+			App.Flash("Auto join stopped: the game didn't teleport after 3 tries. Try teaching it again.", T.Warn)
+			return
+		end
+		AJ.Join(label)
+	end
+end
+
 function AR.Flat(a, b) return Vector2.new(a.X - b.X, a.Z - b.Z).Magnitude end
 function AR.Hooked() return Hash.Stats.Spy == "armed" end
 -- the ground under a tower, as the game measures it (PlacementHandler.GetGroundHeight); the bottom of
@@ -4118,6 +4446,9 @@ function App.ICONS.replace(b) return { iconPart(b, 1.5, 1.5, 13, 13, UDim.new(1,
 function App.ICONS.abilities(b) return { iconPart(b, 0.5, 0.5, 15, 15, UDim.new(1, 0), 1.5), iconPart(b, 4.5, 4.5, 7, 7, UDim.new(1, 0)) } end
 function App.ICONS.upgrades(b) return { iconPart(b, 0.75, 0.75, 14.5, 14.5, 4, 1.5), iconPart(b, 7, 3.5, 2, 9, 1), iconPart(b, 3.5, 7, 9, 2, 1) } end
 function App.ICONS.strategy(b) return { iconPart(b, 0, 0.5, 6, 6, UDim.new(1, 0)), iconPart(b, 8.5, 2.5, 7.5, 2, 1), iconPart(b, 0, 9, 16, 2, 1), iconPart(b, 0, 13.5, 11, 2, 1) } end
+function App.ICONS.join(b)
+	return { iconPart(b, 0.5, 0.5, 15, 15, UDim.new(1, 0), 1.5), iconPart(b, 6, 4.5, 1.5, 7, 0), iconPart(b, 7.5, 5.5, 1.5, 5, 0), iconPart(b, 9, 6.5, 1.5, 3, 0) }
+end
 function App.ICONS.match(b) return { iconPart(b, 2, 1, 2, 14, 1), iconPart(b, 4, 1, 10, 7, 2) } end
 function App.ICONS.players(b) return { iconPart(b, 4.5, 0, 7, 7, UDim.new(1, 0)), iconPart(b, 1.5, 9, 13, 7, 3) } end
 function App.ICONS.settings(b)
@@ -4306,6 +4637,13 @@ App.NAV = {
 	{ "Match", "match", "Match" }, { "Players", "players" },
 	{ "Settings", "settings", "Eleven" }, { "About", "about" },
 }
+if Live.Lobby then
+	-- the lobby has no towers or waves: just what's useful before a match
+	App.NAV = {
+		{ "Auto join", "join", "Lobby" }, { "Strategy", "strategy", nil, "BETA" },
+		{ "Settings", "settings", "Eleven" }, { "About", "about" },
+	}
+end
 App.NavList = U.Frame({ Parent = App.Side, Position = UDim2.fromOffset(10, 104), Size = UDim2.new(1, -20, 1, -180), ClipsDescendants = true })
 App.NavSel = U.Frame({ Parent = App.NavList, BackgroundColor3 = T.Accent, BackgroundTransparency = 0.84, Size = UDim2.new(1, 0, 0, 26), ZIndex = 1 })
 U.Corner(8).Parent = App.NavSel
@@ -4412,9 +4750,10 @@ function App.ScrollPage(name, title, sub)
 	return p
 end
 function App.Go(name)
-	if not App.Pages[name] then name = "Overview" end
+	if not (App.Pages[name] and App.Nav[name]) then name = App.NAV[1][1] end
 	local changed = Cfg.Page ~= name
 	Cfg.Page = name
+	if Live.Lobby then Cfg.LobbyPage = name end
 	if changed then Store.Save() end
 	for n, p in pairs(App.Pages) do
 		local show = n == name
@@ -5424,6 +5763,7 @@ do
 	U.List(Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center).Parent = right
 	App.SRName = U.Field(right, "Name (optional)", 180, 1)
 	App.SRRec = U.Button(right, "Record", "primary", function()
+		if Live.Lobby then App.Flash("Join a match first: recording happens in a match", T.Warn) return end
 		if SR.Playing() then App.Flash("Stop the replay first", T.Warn) return end
 		if not AR.Hooked() then App.Flash("Recording needs the remote hook, and this executor doesn't have one", T.Warn) return end
 		SR.Play = nil
@@ -5601,6 +5941,7 @@ App.PageUpdate.Strategy = function()
 				Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(12, 25), Size = UDim2.new(1, -262, 0, 15), TextTruncate = Enum.TextTruncate.AtEnd })
 			local armedPlay = 0
 			local play = U.Button(row, "Play", "primary", function()
+				if Live.Lobby then App.Flash("Join a match first, then press Play there", T.Warn) return end
 				local differs, now = SR.MapDiffers(r)
 				if differs and os.clock() - armedPlay > 3 then
 					armedPlay = os.clock()
@@ -5641,6 +5982,149 @@ App.PageUpdate.Strategy = function()
 			end, 76, nil)
 			del.Position = UDim2.new(1, -88, 0.5, -15)
 		end
+	end
+end
+
+--// ==========================================================
+--// PAGE: AUTO JOIN (lobby only)
+--// ==========================================================
+if Live.Lobby then
+	App.PAJ = App.ScrollPage("Auto join", "Auto join", "Join a match from the lobby without going through the menus.")
+	local sc = App.PAJ.Scroll
+	local hero = U.Panel(sc, 1, 10)
+	local top = U.Frame({ Parent = hero, Size = UDim2.new(1, 0, 0, 40), LayoutOrder = 1 })
+	App.AJDot = U.Frame({ Parent = top, BackgroundColor3 = T.Muted, BackgroundTransparency = 0, Position = UDim2.fromOffset(0, 5), Size = UDim2.fromOffset(10, 10) })
+	U.Corner(UDim.new(1, 0)).Parent = App.AJDot
+	App.AJTitle = U.Text({ Parent = top, Text = "", Font = T.Bold, TextSize = 14, TextColor3 = T.Text, Position = UDim2.fromOffset(18, 0), Size = UDim2.new(1, -240, 0, 20), TextTruncate = Enum.TextTruncate.AtEnd })
+	App.AJSub = U.Text({ Parent = top, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(18, 21), Size = UDim2.new(1, -240, 0, 16), TextTruncate = Enum.TextTruncate.AtEnd })
+	local right = U.Frame({ Parent = top, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 4), Size = UDim2.fromOffset(220, 30) })
+	U.List(Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center).Parent = right
+	App.AJCancel = U.Button(right, "Cancel", "danger", function()
+		if AJ.Teaching then
+			AJ.StopTeach()
+			App.Flash("Stopped teaching", T.Sub)
+		else
+			AJ.Cancel()
+			App.Flash("Auto join cancelled", T.Sub)
+		end
+		AJ.Rev = (AJ.Rev or 0) + 1
+		pcall(App.PageUpdate["Auto join"])
+	end, 90, 1)
+	App.AJJoin = U.Button(right, "Join now", "primary", function()
+		local ok, why = AJ.Join(Cfg.JoinPick)
+		App.Flash(ok and ("Joining " .. Cfg.JoinPick) or ("Can't join: " .. tostring(why)), ok and T.Good or T.Warn)
+		pcall(App.PageUpdate["Auto join"])
+	end, 100, 2)
+	App.OptionSwitch(hero, "Join automatically", "In the lobby, Eleven joins what you picked below after the countdown.", "AutoJoin", 2,
+		function() AJ.Reset() pcall(App.PageUpdate["Auto join"]) end)
+	local _, dslot = U.OptionRow(hero, "Countdown", "Time to cancel before it joins.", 3, 180)
+	local cur = tostring(tonumber(Cfg.JoinDelay) or 10) .. "s"
+	U.Segmented(dslot, { "5s", "10s", "30s" }, cur, function(v)
+		Cfg.JoinDelay = tonumber((string.gsub(v, "s", ""))) or 10
+		Store.Save()
+	end, 170)
+
+	local pick = U.Panel(sc, 2, 4)
+	U.Section(pick, "What to join", 0)
+	App.AJList = U.Frame({ Parent = pick, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 })
+	U.List(Enum.FillDirection.Vertical, 4).Parent = App.AJList
+
+	local teach = U.Panel(sc, 3, 8)
+	U.Section(teach, "Teach Eleven", 0)
+	U.Text({ Parent = teach, Text = "1. Press Teach next to what you're about to join.\n2. Within a minute, do it in the game's menus: Play Solo, then Survival, then Easy.\n3. Eleven saves what the game sends, even if the teleport starts straight away. Once is enough.",
+		Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 1 })
+	U.Text({ Parent = teach, Text = "Teaching one difficulty is usually enough: if the game sends the difficulty by name, Eleven works out the other three.",
+		Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 2 })
+	local other = U.Frame({ Parent = teach, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 3 })
+	App.AJCustom = U.Field(other, "Something else, like Halloween 2026", 200, 1)
+	App.AJCustom.Size = UDim2.new(1, -100, 0, 30)
+	local tb = U.Button(other, "Teach", "primary", function()
+		local label = (string.gsub(App.AJCustom.Text, "^%s*(.-)%s*$", "%1"))
+		if label == "" then App.Flash("Type a name for it first", T.Warn) return end
+		local ok, why = AJ.Teach(label)
+		if not ok then App.Flash(tostring(why), T.Warn) return end
+		App.AJCustom.Text = ""
+		App.Flash("Watching. Now join " .. label .. " in the game's menus.", T.Accent)
+		pcall(App.PageUpdate["Auto join"])
+	end, 90)
+	tb.AnchorPoint = Vector2.new(1, 0)
+	tb.Position = UDim2.fromScale(1, 0)
+	App.AJSig = nil
+end
+function App.AJLabels()
+	local out, seen = {}, {}
+	for _, l in ipairs(AJ.PRESETS) do table.insert(out, l) seen[l] = true end
+	local extra = {}
+	for l in pairs(AJ.Calls()) do if not seen[l] then table.insert(extra, l) end end
+	table.sort(extra)
+	for _, l in ipairs(extra) do table.insert(out, l) end
+	return out
+end
+function App.AJRender()
+	for _, c in ipairs(App.AJList:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
+	for i, label in ipairs(App.AJLabels()) do
+		local c = AJ.Calls()[label]
+		local sel = Cfg.JoinPick == label
+		local row = U.Text({ Class = "TextButton", Parent = App.AJList, Text = "", BackgroundColor3 = sel and T.Accent or T.Raised, BackgroundTransparency = sel and 0.82 or 0.5, Size = UDim2.new(1, 0, 0, 48), LayoutOrder = i })
+		U.Corner(10).Parent = row
+		local ring = U.Frame({ Parent = row, BackgroundColor3 = sel and T.Accent or T.Raised, BackgroundTransparency = sel and 0 or 1, Position = UDim2.new(0, 12, 0.5, -7), Size = UDim2.fromOffset(14, 14) })
+		U.Corner(UDim.new(1, 0)).Parent = ring
+		U.Stroke(sel and 0 or 0.5, sel and T.Accent or T.Sub, 1.5).Parent = ring
+		U.Text({ Parent = row, Text = label, Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(36, 7), Size = UDim2.new(1, -220, 0, 17), TextTruncate = Enum.TextTruncate.AtEnd })
+		local status
+		if type(c) ~= "table" then status = "not taught yet"
+		elseif c.From then status = "worked out from " .. c.From .. "  ·  " .. AJ.Describe(label)
+		else status = "taught " .. tostring(c.At or "") .. "  ·  " .. AJ.Describe(label) end
+		U.Text({ Parent = row, Text = status, Font = T.Regular, TextSize = 12, TextColor3 = type(c) == "table" and T.Sub or T.Muted, Position = UDim2.fromOffset(36, 25), Size = UDim2.new(1, -220, 0, 15), TextTruncate = Enum.TextTruncate.AtEnd })
+		row.MouseButton1Click:Connect(function()
+			Cfg.JoinPick = label
+			Store.Save()
+			AJ.Reset()
+			App.AJSig = nil
+			pcall(App.PageUpdate["Auto join"])
+		end)
+		local teachB = U.Button(row, (type(c) == "table" and not c.From) and "Teach again" or "Teach", nil, function()
+			local ok, why = AJ.Teach(label)
+			if not ok then App.Flash(tostring(why), T.Warn) return end
+			Cfg.JoinPick = label
+			Store.Save()
+			App.AJSig = nil
+			App.Flash("Watching. Now do Play Solo, then " .. string.gsub(label, " · ", ", then ") .. " in the game's menus.", T.Accent)
+			pcall(App.PageUpdate["Auto join"])
+		end, 96, nil)
+		teachB.Position = UDim2.new(1, -184, 0.5, -15)
+		if type(c) == "table" then
+			local forget = U.Button(row, "Forget", "danger", function()
+				AJ.Forget(label)
+				App.AJSig = nil
+				App.Flash("Forgot " .. label, T.Sub)
+				pcall(App.PageUpdate["Auto join"])
+			end, 76, nil)
+			forget.Position = UDim2.new(1, -84, 0.5, -15)
+		end
+	end
+end
+App.PageUpdate["Auto join"] = function()
+	if not App.PAJ then return end
+	local t = AJ.Teaching
+	local taught = AJ.Get(Cfg.JoinPick) ~= nil
+	if t then
+		App.AJDot.BackgroundColor3 = T.Warn
+		App.AJTitle.Text = "Teaching  ·  " .. t.Label
+	elseif Cfg.AutoJoin then
+		App.AJDot.BackgroundColor3 = AJ.Cancelled and T.Warn or T.Good
+		App.AJTitle.Text = "Auto join on  ·  " .. Cfg.JoinPick
+	else
+		App.AJDot.BackgroundColor3 = T.Muted
+		App.AJTitle.Text = "Auto join off  ·  " .. Cfg.JoinPick
+	end
+	App.AJSub.Text = (not t and not taught) and "Not taught yet: press Teach next to it below, then join it once by hand" or tostring(AJ.Why or "")
+	App.AJCancel.Visible = t ~= nil or (Cfg.AutoJoin and not AJ.Cancelled) or AJ.Sent ~= nil
+	App.AJJoin.Visible = t == nil
+	local sig = tostring(AJ.Rev or 0) .. "|" .. tostring(Cfg.JoinPick)
+	if sig ~= App.AJSig then
+		App.AJSig = sig
+		App.AJRender()
 	end
 end
 
@@ -6071,6 +6555,8 @@ do
 	U.Divider(det, 5)
 	App.OptionSwitch(det, "Start again after a teleport", "Eleven starts by itself in your next match, even if your executor's auto-execute doesn't run after a teleport.", "LoadAfterTeleport", 6,
 		function() if Cfg.LoadAfterTeleport then pcall(App.QueueTeleport) end end)
+	U.Divider(det, 7)
+	App.OptionSwitch(det, "Open in the lobby", "Eleven opens a smaller window in the lobby, with auto join. Off: it only shows a notice there.", "LobbyWindow", 8)
 
 	local reset = U.Panel(sc, 5, 10)
 	U.Section(reset, "Reset", 0)
@@ -6366,6 +6852,13 @@ On(S.UserInputService.InputChanged, function(input)
 	end
 end)
 function App.UpdateHud()
+	if Live.Lobby then
+		App.Hud.Enabled = false
+		if App.Mini.Visible then
+			App.MiniText.Text = "<b>Eleven</b>" .. '<font color="' .. T.Hex(T.Sub) .. '">  ·  Lobby  ·  ' .. U.Esc(AJ.Why or "") .. "</font>"
+		end
+		return
+	end
 	local show = Cfg.StatusHud and Live.Alive and (not App.Visible or App.Minimized) and true or false
 	App.Hud.Enabled = show
 	-- the minimised pill shares the numbers
@@ -6938,8 +7431,44 @@ function App.Tick()
 		Theme.Prune()
 	end
 end
+function App.LobbyTick()
+	App.Data = {}
+	local okJ, errJ = pcall(AJ.Step)
+	if not okJ then Con.Log("WARN", "auto join: " .. tostring(errJ)) end
+	pcall(App.UpdateHud)
+	local sep = '<font color="' .. T.Hex(T.Muted) .. '">   ·   </font>'
+	App.StatusL.Text = "Lobby" .. sep .. U.Esc(AJ.Why or "")
+	local col = AJ.Teaching and T.Warn or (Cfg.AutoJoin and T.Good or T.Muted)
+	App.StatusR.Text = '<font color="' .. T.Hex(col) .. '">●</font> Auto join' .. sep .. Cfg.ToggleKey .. " hides"
+	if App.Visible and not App.Minimized then
+		local fn = App.PageUpdate[Cfg.Page]
+		if fn then
+			local ok, err = pcall(fn)
+			if not ok then Con.Log("WARN", "page " .. tostring(Cfg.Page) .. ": " .. tostring(err)) end
+		end
+	end
+	App.NavDot("Auto join", col)
+	App.SideList.Dot.BackgroundColor3 = T.Muted
+	App.SideList.Value.Text = "in the lobby"
+	App.SideHook.Dot.BackgroundColor3 = AR.Hooked() and T.Good or T.Warn
+	App.SideHook.Value.Text = AR.Hooked() and "armed" or Hash.Stats.Spy
+	local now = os.clock()
+	if now - App.T.Prune > 30 then
+		App.T.Prune = now
+		Theme.Prune()
+	end
+end
 function App.Beat()
 	local now = os.clock()
+	if Live.Lobby then
+		-- no towers, waves or scans in the lobby
+		if now - App.T.Stats > 0.5 then
+			App.T.Stats = now
+			local ok, err = pcall(App.LobbyTick)
+			if not ok then Con.Log("WARN", "lobby tick: " .. tostring(err)) end
+		end
+		return
+	end
 	if now - App.T.Sweep > 3 then
 		App.T.Sweep = now
 		task.spawn(function() pcall(Hash.Sweep) end)
@@ -6989,13 +7518,14 @@ G.Eleven = {
 		G.ElevenWatch = nil
 		for _, q in ipairs(AR.Queue) do q.Cancelled = true end
 		if SR.Recording then pcall(SR.Stop) end
+		pcall(AJ.StopTeach)
 		pcall(App.Unfocus)
 		pcall(Store.Flush)
 		for _, t in pairs(App.Tags) do pcall(function() t.Gui:Destroy() end) end
 		for _, g in ipairs({ App.Root, App.ToastGui, App.Hud, App.World }) do pcall(function() g:Destroy() end) end
 		print("[Eleven] unloaded")
 	end,
-	Hash = Hash, Registry = Reg, Containers = D.Containers, Version = VERSION, AR = AR, AB = AB, App = App, Con = Con, Cfg = Cfg, Tele = Tele, D = D, UQ = UQ, SR = SR, VS = VS,
+	Hash = Hash, Registry = Reg, Containers = D.Containers, Version = VERSION, AR = AR, AB = AB, App = App, Con = Con, Cfg = Cfg, Tele = Tele, D = D, UQ = UQ, SR = SR, VS = VS, AJ = AJ,
 }
 
 App.Root.Parent = App.Host
@@ -7014,7 +7544,7 @@ if Store.LoadError then Con.Log("WARN", "couldn't read " .. Store.File .. " (" .
 if Store.Skipped then Con.Log("INFO", "ignored " .. Store.Skipped .. " setting(s) in " .. Store.File .. " that weren't valid") end
 -- always watch the tower remotes (cheap: only place / upgrade / sell calls are looked at), so the placement format,
 -- sells and upgrade paths are learned before auto-replace is ever switched on
-if Cfg.PlaceFormat then
+if Cfg.PlaceFormat and not Live.Lobby then
 	local okT, loaded = pcall(AR.LoadTpl)
 	Con.Log("INFO", (okT and loaded) and "auto-replace remembered the placement format from last time" or "the saved placement format no longer fits - place one tower by hand")
 end
@@ -7027,22 +7557,33 @@ do
 		if #names > 0 then Con.Log("INFO", "tower remotes: " .. table.concat(names, ", ")) end
 	end
 end
-pcall(D.Scan)
-pcall(Reg.Rebuild)
-pcall(App.Sync)
-pcall(App.Tick)
+if Live.Lobby then
+	pcall(function() On(LP.OnTeleport, AJ.OnTeleport) end)
+	AJ.Reset()
+	pcall(App.LobbyTick)
+	if Cfg.AutoJoin and AJ.Get(Cfg.JoinPick) then
+		task.delay(1, function() App.Flash("Auto join: " .. Cfg.JoinPick .. " in " .. (tonumber(Cfg.JoinDelay) or 10) .. "s. Cancel is on the Auto join page.", T.Accent) end)
+	end
+else
+	pcall(D.Scan)
+	pcall(Reg.Rebuild)
+	pcall(App.Sync)
+	pcall(App.Tick)
+end
 App.Scale.Scale = (App.BaseScale or 1) * 0.94
 U.Tween(App.Scale, 0.5, { Scale = App.BaseScale or 1 }, Enum.EasingStyle.Back)
 task.delay(0.6, function() App.Flash("Eleven " .. VERSION .. " is ready. " .. Cfg.ToggleKey .. " hides the window.", T.Good) end)
-task.delay(1.5, function() if Live.Alive then Hash.DeepScan(true) end end)
-task.spawn(function() if Live.Alive then AR.ScanLoadout() end end)
-task.spawn(UQ.Loop)
-task.spawn(SR.PlayLoop)
+if not Live.Lobby then
+	task.delay(1.5, function() if Live.Alive then Hash.DeepScan(true) end end)
+	task.spawn(function() if Live.Alive then AR.ScanLoadout() end end)
+	task.spawn(UQ.Loop)
+	task.spawn(SR.PlayLoop)
+end
 Live.Booted = true
 G.ElevenBooting = nil
 -- the game fills in / changes the loadout slots on you: pick that up straight away
 On(LP.AttributeChanged, function(attr)
-	if string.match(attr, "^Loadout") then
+	if not Live.Lobby and string.match(attr, "^Loadout") then
 		AR.LoadoutScanAt = -math.huge
 		task.defer(AR.ScanLoadout)
 	end

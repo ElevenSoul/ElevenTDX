@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.0.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.0.1"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -30,7 +30,7 @@ if not game:IsLoaded() then game.Loaded:Wait() end
 local S = setmetatable({}, { __index = function(t, k) local s = game:GetService(k) rawset(t, k, s) return s end })
 while not S.Players.LocalPlayer do S.Players:GetPropertyChangedSignal("LocalPlayer"):Wait() end
 local LP = S.Players.LocalPlayer
-local Live = { Conns = {}, Alive = true }
+local Live = { Conns = {}, Alive = true, Start = os.clock() }
 local Con, Hash, D, Reg, Tele, App, AR, AB = {}, {}, {}, {}, {}, {}, {}, {}
 local function On(sig, fn) local c = sig:Connect(fn) table.insert(Live.Conns, c) return c end
 
@@ -687,6 +687,37 @@ end
 --// ----------------------------------------------------------
 -- call into the game without ever getting stuck: a module that waits for something while the match loads
 -- would otherwise hang the caller forever (that is how the tower-list scan used to die for a whole session)
+-- Eleven never starts one of the game's modules itself. A module required before the game's own scripts got
+-- to it starts up in Eleven's thread, too early, and the game then gets that half-set-up copy (or "Requested
+-- module experienced an error while loading"). That's why running Eleven from auto-execute could stop the match
+-- from loading its data. Eleven now only uses modules the game has already loaded.
+Hash.LoadedSet, Hash.LoadedAt = nil, -math.huge
+function Hash.GameHasLoaded(m)
+	if typeof(getloadedmodules) == "function" then
+		if os.clock() - Hash.LoadedAt > 2 then
+			Hash.LoadedAt = os.clock()
+			local ok, list = pcall(getloadedmodules)
+			if ok and type(list) == "table" and #list > 0 then
+				local set = {}
+				for _, x in ipairs(list) do set[x] = true end
+				Hash.LoadedSet = set
+			end
+		end
+		if Hash.LoadedSet then return Hash.LoadedSet[m] == true end
+	end
+	-- the executor can't tell us: give the game's own scripts time to start first
+	local okT, t = pcall(time)
+	local up = (okT and type(t) == "number") and t or 0
+	return up >= 30 and os.clock() - Live.Start >= 5
+end
+function Hash.Require(m)
+	if not (typeof(m) == "Instance" and m:IsA("ModuleScript")) then return false, "not a module" end
+	if not Hash.GameHasLoaded(m) then
+		Hash.ModuleWait = true
+		return false, "the game hasn't loaded it yet"
+	end
+	return Hash.Timed(3, require, m)
+end
 function Hash.Timed(secs, fn, ...)
 	local args = table.pack(...)
 	local res
@@ -696,11 +727,12 @@ function Hash.Timed(secs, fn, ...)
 	if not res then return false, "timed out" end
 	return table.unpack(res, 1, res.n)
 end
-function Hash.DeepScanRun(quiet)
+function Hash.DeepScanRun(quiet, modulesOnly)
 	-- a scan that has been running for a minute is stuck: let a new one start
 	if Hash.Scanning and os.clock() - Hash.LastDeep < 60 then return end
 	Hash.Scanning = true
 	Hash.LastDeep = os.clock()
+	Hash.ModuleWait = false
 	if not quiet then App.Flash("Looking for the game's tower list...", T.Violet) end
 	-- 1) client modules that expose GetTowers()-style functions. TDX's own TowerClass first, then any other
 	local ps = LP:FindFirstChildOfClass("PlayerScripts")
@@ -715,7 +747,7 @@ function Hash.DeepScanRun(quiet)
 		for _, m in ipairs(mods) do
 			if #Hash.Sources > 0 or not Live.Alive then break end
 			do
-				local ok, mod = Hash.Timed(3, require, m)
+				local ok, mod = Hash.Require(m)
 				if ok and type(mod) == "table" then
 					for k, f in pairs(mod) do
 						if type(f) == "function" and type(k) == "string" and string.match(string.lower(k), "^get%a*towers$") then
@@ -737,7 +769,8 @@ function Hash.DeepScanRun(quiet)
 		end
 	end
 	-- 2) getgc: find tower objects, then the game's tables that hold them
-	if #Hash.Sources == 0 and typeof(getgc) == "function" then
+	-- (a retry that only waited for the game's tower module skips this if a list was already found)
+	if #Hash.Sources == 0 and typeof(getgc) == "function" and not (modulesOnly and Hash.HasList()) then
 		local ok, gc = pcall(getgc, true)
 		if ok and type(gc) == "table" then
 			local objs, n = {}, 0
@@ -790,9 +823,9 @@ function Hash.DeepScanRun(quiet)
 		App.Flash(Hash.HasList() and "Found the game's tower list" or "No tower list found yet - place a tower and try again", Hash.HasList() and T.Good or T.Warn)
 	end
 end
-function Hash.DeepScan(quiet)
+function Hash.DeepScan(quiet, modulesOnly)
 	if Hash.Scanning and os.clock() - Hash.LastDeep < 60 then return end
-	local ok, err = pcall(Hash.DeepScanRun, quiet)
+	local ok, err = pcall(Hash.DeepScanRun, quiet, modulesOnly)
 	if not ok then
 		Hash.Scanning = false
 		Con.Log("WARN", "tower list search failed: " .. tostring(err))
@@ -1010,7 +1043,8 @@ function Reg.Rebuild()
 	if not Hash.Scanning and now - Hash.LastDeep > 15 and (typeof(getgc) == "function" or #Hash.Sources == 0) then
 		local lost = Hash.HasList() and next(snap) == nil and #list > 0
 		local never = not Hash.HasList()
-		if lost or never then task.spawn(Hash.DeepScan, true) end
+		local waited = Hash.ModuleWait and #Hash.Sources == 0   -- the game's tower module wasn't loaded yet last time
+		if lost or never or waited then task.spawn(Hash.DeepScan, true, waited and not (lost or never)) end
 	end
 end
 
@@ -1274,7 +1308,7 @@ function AR.Game()
 	local function req(parent, name)
 		local m = parent and parent:FindFirstChild(name)
 		if not (m and m:IsA("ModuleScript")) then return nil end
-		local ok, mod = Hash.Timed(3, require, m)
+		local ok, mod = Hash.Require(m)
 		return ok and type(mod) == "table" and mod or nil
 	end
 	local gc = client and client:FindFirstChild("GameClass")

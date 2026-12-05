@@ -32,6 +32,12 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
 
+### 1.0.1
+Fixes the game not loading its data when Eleven runs from auto-execute or the moment you join. Not tested in a live match yet.
+
+**Fixed**
+- **Game data not loading:** in its first seconds Eleven required six of TDX's own modules (TowerClass, GameClass, PlayerClass, ResourceManager, Enums and PlacementHandler) to read the tower list and tower costs. When Eleven ran before the game had loaded them, those modules started up inside Eleven too early, and the game was then handed that half-set-up copy, so the match never picked up its data. Eleven now only uses modules the game has already loaded, and picks them up as soon as it has. On executors that can't tell which modules are loaded, it waits until the game has been running for 30 seconds. Until then the tower list comes from the game's memory or the tower folders, as on executors without the module.
+
 ### 1.0.0
 A rebuilt window and a round of fixes from a full read of the code. The engine under it (tower list, auto-replace, abilities) is the same one that was checked in live matches up to 0.7.0. The new window ran without errors in a test copy of a TDX match, but it hasn't been run in a live match yet.
 

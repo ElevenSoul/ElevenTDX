@@ -1,6 +1,6 @@
 # Eleven
 
-A HUD for Tower Defense X: your towers with live stats, auto-replace for towers that die, automatic abilities, and a small status card while the window is hidden.
+A HUD for Tower Defense X: your towers with live stats, auto-replace for towers that die, automatic abilities, notifications, and a small status card while the window is hidden.
 
 ## Load it
 
@@ -12,13 +12,61 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/ElevenSoul/ElevenTDX/
 
 It always loads the newest version. Right after an update, GitHub can serve the old copy for a few minutes. Press **RightShift** to show or hide the window and **End** to unload Eleven. Your settings are saved in `Eleven.json` in your executor's workspace folder, so updates don't reset them.
 
+## The window
+
+- **Overview**: wave, cash, base health and your towers at a glance, auto-replace and auto-ability with their switches, recent activity, and whether Eleven found the game's tower list and remotes.
+- **Towers**: your towers with level, health and stats. Sort by hash, name, level or stats, search by name or `#hash`, and click a row to open the inspector.
+- **Loadout**: your loadout towers and which ones auto-replace may place.
+- **Auto-replace** and **Abilities**: the switches, this session's numbers and what's waiting and why.
+- **Match** and **Players**: the match right now and everyone in your server.
+- **Settings**: accent colour, interface size, tags, glow, status card, notifications, keys, troubleshooting and reset.
+- **About**: version, what your executor supports, and **Copy report**.
+
+The yellow dot at the top-left minimises Eleven to a small pill with live numbers, and the green dot makes the window bigger. Drag the window by the sidebar or any page header.
+
 ## Changelog
 
-Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't stable yet. The number shown in Settings → About and at the top of a Copy Report is the `VERSION` line near the top of `Eleven.lua`.
+Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't stable yet. The number shown next to the name in the sidebar, on the About page and at the top of a Copy Report is the `VERSION` line near the top of `Eleven.lua`.
 
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.0.0
+A rebuilt window and a round of fixes from a full read of the code. The engine under it (tower list, auto-replace, abilities) is the same one that was checked in live matches up to 0.7.0. The new window ran without errors in a test copy of a TDX match, but it hasn't been run in a live match yet.
+
+**New**
+- **New look:** a wider window with grouped sidebar pages and icons, cards, a smoother page switch, and Builder Sans text. The sidebar shows how many towers and players there are, and a green dot when auto-replace or abilities are on.
+- **Overview page** (opens first): wave, cash, base health and your towers, both automations with their switches, the last things that happened, and whether Eleven found what it needs.
+- **Towers page:** sort by hash, name, level or stats. Each row shows the tower's level and a health bar. The inspector slides in beside the list, with live stats, info, and the attributes and path folded away until you need them.
+- **Notifications:** pop-ups in the top-right corner for replacements, deaths, upgrades and abilities, up to 4 at a time. They also show while the window is hidden; turn that off in Settings → In the world → **Notifications while hidden**.
+- **Recent activity:** what auto-replace and abilities did this match, on the Overview page and in Copy Report.
+- **Accent colour:** Iris, Ocean, Mint, Sunset or Rose (Settings → Appearance).
+- **Interface size:** 90%, 100%, 110% or 125%. The window always fits your screen.
+- **Minimise and zoom:** the yellow dot shrinks Eleven to a small pill with wave, cash and towers; click it to open again. The green dot makes the window bigger, and Eleven remembers which size you used.
+- **Players page:** each player now shows their avatar.
+- **Status card:** cleaner, with wave, cash and towers as three numbers. The Auto-replace and Abilities rows have their own small switches.
+- **Settings → Reset:** **Centre the window** brings the window and status card back. **Reset all settings** (click twice) resets everything except the learned placement format.
+- **Log tower remotes** switch in Settings → Troubleshooting (it only existed in `Eleven.json` before).
+
+**Fixed**
+- **Broken settings file:** a hand-edited or damaged `Eleven.json` can't stop Eleven from loading any more. Values of the wrong type are skipped and the rest are kept.
+- **Window off screen:** the window and status card are kept on screen when Eleven loads, after you drag them, and when the game window changes size. Before, a window saved on a bigger screen could load where you couldn't reach it.
+- **Clicks through the status card:** clicking a row on the status card could also click the game behind it.
+- **Endless re-upgrade:** when the game kept refusing an upgrade that passed every check, Eleven sent it again forever. It now stops after 6 refusals. While it waits for cash it checks less and less often (up to every 10 seconds) instead of every frame.
+- **Stuck loadout scan:** an error while reading your loadout could stop it from ever updating again.
+- **Stuck tower-list search:** an error during **Find tower list** could leave it "searching" for a minute.
+- **Clear waiting list:** a tower being placed when you cleared the list still spent your cash re-upgrading afterwards.
+- **Reading itself:** when the executor puts Eleven's window in PlayerGui, Eleven could read its own labels as the wave, cash or loadout.
+- **Inspector jumping:** when the tower you were looking at died, the inspector could switch to the tower next to it in the list. It now closes.
+- **Key change stuck:** clicking somewhere else while Eleven was waiting for a new key left it waiting. It now cancels.
+- **Old wave on the status card:** the card kept showing the last wave after a match ended.
+- **Placements through RemoteEvents** were judged refused too early.
+- "1 towers" and similar wording.
+
+**Faster**
+- **Remote hook:** Eleven started a new thread for every remote call in the whole game (hundreds a second in late waves) just to see if it was a tower remote. It now checks against a short cached list inside the hook and only does more work for tower remotes.
+- **Settings saves:** changing several settings at once writes `Eleven.json` once instead of once per change.
 
 ### 0.7.0-alpha
 Auto-replace that places every tower it should, re-upgrades to exactly the old level, and costs far less to run. Checked in a live match on wave 80.

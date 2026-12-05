@@ -1,27 +1,25 @@
 --[[
-	Eleven   -   hash-aware tower HUD for Tower Defense X  (macOS-style window)
+	Eleven  ·  tower HUD and automation for Tower Defense X
 
-	How the list works (stateless - nothing is "bound" to a model, so nothing can be lost):
+	What it does
+	  · Lists your towers live (hash, level, health, damage / cash / healing) and lets you inspect any of them.
+	  · Auto-replace: a tower of yours that DIES is placed again on the same spot and upgraded back to its old
+	    level along the same paths you used. A tower you SELL is left alone unless you ask for it.
+	  · Auto-ability: fires every ability that needs no aiming the moment it's ready and affordable.
+	  · A status card while the window is hidden, pop-up notifications, floating tags and glow on your towers.
+
+	How the tower list works (stateless - nothing is "bound" to a model, so nothing can be lost)
 	  1. Once, Eleven finds the GAME'S OWN tower list: a GetTowers()-style module function,
 	     or (via getgc) the table the client keeps its tower objects in.
-	  2. Every refresh it reads that list again from scratch: each tower object gives its
-	     hash, its current model, its level and whether it's yours.
-	  3. Tower folders found by name / by the list are read the same way as a fallback.
-	  4. The result is filtered automatically: only your own towers are shown, plus search.
-	An upgrade that swaps a model simply appears as the new model on the next refresh.
-	If the game rebuilds its list (new match), Eleven finds it again by itself.
+	  2. Every refresh it reads that list again from scratch: each tower object gives its hash, its current
+	     model, its level and whether it's yours. Tower folders are read the same way as a fallback.
+	  An upgrade that swaps a model simply appears as the new model on the next refresh.
 
-	Remote logging is optional (Settings) and off by default.
-	Auto-replace (Settings, off by default): a tower of yours that DIES is placed again on the same
-	spot; one you SELL is never replaced. It copies your own last placement call, so place one
-	tower by hand after loading Eleven. With "Re-upgrade" on, the new tower is upgraded back to the
-	old level along the same paths you used (your upgrade clicks are remembered per tower).
-
-	Controls:  RightShift = hide/show    End = unload    red light (click twice) = unload
+	Controls:  RightShift = hide / show    End = unload    red light (click twice) = unload
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "0.7.0-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.0.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -37,15 +35,33 @@ local Con, Hash, D, Reg, Tele, App, AR, AB = {}, {}, {}, {}, {}, {}, {}, {}
 local function On(sig, fn) local c = sig:Connect(fn) table.insert(Live.Conns, c) return c end
 
 --// ==========================================================
---// CONFIG
+--// CONFIG  (saved in Eleven.json in the executor's workspace folder)
 --// ==========================================================
 local Cfg = {
-	ToggleKey = "RightShift", UnloadKey = "End", Tags = true, Glow = true, SpyLog = false, AutoReplace = false, ReUpgrade = true, ReplaceSold = false, WaveSource = false, PlaceFormat = false, AutoAbility = false, AbilityOff = {}, StatusHud = true, HudPos = false,
-	ARSkip = {}, LoadoutExtra = {},
-	Pinned = false, WinPos = false, Page = "Towers",
+	ToggleKey = "RightShift", UnloadKey = "End", Tags = true, Glow = true, SpyLog = false, AutoReplace = false, ReUpgrade = true, ReplaceSold = false,
+	WaveSource = false, PlaceFormat = false, AutoAbility = false, AbilityOff = {}, StatusHud = true, HudPos = false,
+	ARSkip = {}, LoadoutExtra = {}, Pinned = false, WinPos = false, Page = "Overview",
+	Accent = "Iris", UIScale = 1, Toasts = true, Sort = "Hash", Zoomed = false,
 }
+local DEFAULTS = {}
+for k, v in pairs(Cfg) do DEFAULTS[k] = type(v) == "table" and table.clone(v) or v end
+-- options whose "off" value is false but whose real value is a table or a string
+local FLEX = { WaveSource = "string", PlaceFormat = "table", HudPos = "table", Pinned = "table", WinPos = "table" }
+local LISTS = { AbilityOff = true, ARSkip = true, LoadoutExtra = true }
 local Store = { File = "Eleven.json", OldFile = "PrismHolo.json" }
 Store.Can = typeof(writefile) == "function" and typeof(readfile) == "function" and typeof(isfile) == "function"
+-- a hand-edited or broken settings file must never break Eleven: only values of the right type are taken
+function Store.Accept(k, v)
+	local def = DEFAULTS[k]
+	if def == nil then return false end
+	if FLEX[k] then return v == false or type(v) == FLEX[k] end
+	if LISTS[k] then
+		if type(v) ~= "table" then return false end
+		for i, x in pairs(v) do if type(i) ~= "number" or type(x) ~= "string" then return false end end
+		return true
+	end
+	return type(v) == type(def)
+end
 function Store.Load()
 	if not Store.Can then return end
 	-- rename the old PRISM settings file to Eleven.json (executors have no rename: copy, then delete)
@@ -56,69 +72,124 @@ function Store.Load()
 			Store.Renamed = true
 		end
 	end)
-	pcall(function()
+	local ok, err = pcall(function()
 		local file = isfile(Store.File) and Store.File or (isfile(Store.OldFile) and Store.OldFile)
 		if file then
-			for k, v in pairs(S.HttpService:JSONDecode(readfile(file))) do
-				if Cfg[k] ~= nil then Cfg[k] = v end
+			local data = S.HttpService:JSONDecode(readfile(file))
+			if type(data) ~= "table" then error("not a settings table") end
+			for k, v in pairs(data) do
+				if Store.Accept(k, v) then Cfg[k] = v else Store.Skipped = (Store.Skipped or 0) + 1 end
 			end
 		end
 	end)
+	if not ok then Store.LoadError = tostring(err) end
+end
+-- saves are batched: many quick changes (dragging, switching pages) write the file once
+function Store.Flush()
+	Store.Pending = false
+	if not Store.Dirty then return end
+	Store.Dirty = false
+	if Store.Can then
+		local ok, err = pcall(function() writefile(Store.File, S.HttpService:JSONEncode(Cfg)) end)
+		if not ok then Store.SaveError = tostring(err) end
+	end
 end
 function Store.Save()
-	if Store.Can then pcall(function() writefile(Store.File, S.HttpService:JSONEncode(Cfg)) end) end
+	Store.Dirty = true
+	if not Store.Pending then
+		Store.Pending = true
+		task.delay(0.5, Store.Flush)
+	end
 end
 Store.Load()
 
 --// ==========================================================
---// THEME  -  dark holographic glass
+--// THEME
 --// ==========================================================
+local function rgb(r, g, b) return Color3.fromRGB(r, g, b) end
 local T = {
-	Ink = Color3.fromRGB(7, 8, 14),
-	Text = Color3.fromRGB(240, 243, 255),
-	Dim = Color3.fromRGB(150, 156, 190),
-	Faint = Color3.fromRGB(92, 98, 130),
-	Good = Color3.fromRGB(110, 245, 175),
-	Warn = Color3.fromRGB(255, 205, 95),
-	Bad = Color3.fromRGB(255, 95, 125),
-	Cyan = Color3.fromRGB(90, 225, 255),
-	Violet = Color3.fromRGB(190, 140, 255),
-	Font = Enum.Font.GothamMedium,
-	Bold = Enum.Font.GothamBold,
-	Black = Enum.Font.GothamBlack,
-	Mono = Enum.Font.Code,
+	-- surfaces, darkest to lightest
+	Bg = rgb(14, 15, 20), Side = rgb(18, 19, 25), Card = rgb(24, 25, 33), Raised = rgb(33, 35, 45), Hover = rgb(41, 43, 55),
+	Ink = rgb(8, 9, 13), White = Color3.new(1, 1, 1),
+	-- text
+	Text = rgb(242, 243, 248), Sub = rgb(160, 164, 182), Muted = rgb(108, 112, 132),
+	-- states
+	Good = rgb(52, 211, 153), Warn = rgb(251, 191, 36), Bad = rgb(248, 113, 113), Info = rgb(56, 189, 248),
+	ACCENTS = {
+		{ "Iris", rgb(124, 108, 255) }, { "Ocean", rgb(59, 130, 246) }, { "Mint", rgb(45, 212, 167) },
+		{ "Sunset", rgb(255, 138, 76) }, { "Rose", rgb(255, 92, 138) },
+	},
+	Font = Enum.Font.GothamMedium, Regular = Enum.Font.Gotham, Bold = Enum.Font.GothamBold, Black = Enum.Font.GothamBlack, Mono = Enum.Font.Code,
 }
-function T.Rainbow(sat, val)
-	local k = {}
-	for i = 0, 6 do k[#k + 1] = ColorSequenceKeypoint.new(i / 6, Color3.fromHSV((i / 6) % 1, sat or 0.55, val or 1)) end
-	return ColorSequence.new(k)
+function T.SetAccent(name)
+	local pick = T.ACCENTS[1]
+	for _, a in ipairs(T.ACCENTS) do if a[1] == name then pick = a end end
+	T.AccentName, T.Accent = pick[1], pick[2]
+	T.AccentHi = T.Accent:Lerp(T.White, 0.18)
+	T.AccentLo = T.Accent:Lerp(T.Ink, 0.35)
+end
+T.SetAccent(Cfg.Accent)
+-- older names the engine code uses
+T.Label, T.Sec, T.Ter, T.Dim, T.Faint = T.Text, T.Sub, T.Muted, T.Sub, T.Muted
+T.Green, T.Yellow, T.Red, T.Cyan, T.Violet = T.Good, T.Warn, T.Bad, T.Info, rgb(167, 139, 250)
+do -- Roblox's Builder Sans; Gotham on older clients
+	local function pick(name, fallback)
+		local ok, f = pcall(function() return Enum.Font[name] end)
+		return (ok and f) or fallback
+	end
+	T.Regular = pick("BuilderSans", T.Regular)
+	T.Font = pick("BuilderSansMedium", T.Font)
+	T.Bold = pick("BuilderSansBold", T.Bold)
+	T.Black = pick("BuilderSansExtraBold", T.Black)
+	T.Mono = pick("RobotoMono", T.Mono)
 end
 -- every hash maps to its own hue (golden-ratio spacing keeps neighbours distinct)
 function T.HashColor(h)
-	if h == nil then return Color3.fromRGB(120, 126, 160) end
+	if h == nil then return rgb(120, 126, 160) end
 	local n = tonumber(h)
 	if not n then
 		n = 0
 		local s = tostring(h)
 		for i = 1, #s do n = (n * 31 + string.byte(s, i)) % 1000003 end
 	end
-	return Color3.fromHSV((n * 0.61803398875) % 1, 0.58, 1)
+	return Color3.fromHSV((n * 0.61803398875) % 1, 0.55, 1)
 end
-do -- prefer Roblox's Builder Sans (closest to SF Pro); fall back to Gotham on older clients
-	local function pick(name, fallback)
-		local ok, f = pcall(function() return Enum.Font[name] end)
-		return (ok and f) or fallback
-	end
-	T.Regular = pick("BuilderSans", Enum.Font.Gotham)
-	T.Font = pick("BuilderSansMedium", T.Font)
-	T.Bold = pick("BuilderSansBold", T.Bold)
-	T.Black = pick("BuilderSansExtraBold", T.Black)
-	T.Mono = pick("RobotoMono", T.Mono)
+function T.NameColor(name)
+	local n = 0
+	local s = string.lower(tostring(name or ""))
+	for i = 1, #s do n = (n * 31 + string.byte(s, i)) % 1000003 end
+	return Color3.fromHSV((n * 0.61803398875) % 1, 0.5, 0.95)
 end
-function T.Hex(c) return string.format("#%02X%02X%02X", math.floor(c.R * 255), math.floor(c.G * 255), math.floor(c.B * 255)) end
+function T.Hex(c) return string.format("#%02X%02X%02X", math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5)) end
+function T.Logo() -- the brand gradient
+	return ColorSequence.new({
+		ColorSequenceKeypoint.new(0, T.Accent:Lerp(T.White, 0.1)),
+		ColorSequenceKeypoint.new(1, Color3.fromHSV((select(1, T.Accent:ToHSV()) + 0.12) % 1, 0.65, 1)),
+	})
+end
+
+-- theme bindings: properties that follow the accent colour, repainted when you pick another one
+local Theme = { Binds = {}, Painters = {} }
+function Theme.Bind(inst, prop, fn)
+	local b = Theme.Binds[inst]
+	if not b then b = {} Theme.Binds[inst] = b end
+	b[prop] = fn
+	inst[prop] = fn()
+	return inst
+end
+function Theme.Paint(inst, fn) Theme.Painters[inst] = fn fn() return fn end
+function Theme.Prune()
+	for inst in pairs(Theme.Binds) do if not inst.Parent then Theme.Binds[inst] = nil end end
+	for inst in pairs(Theme.Painters) do if not inst.Parent then Theme.Painters[inst] = nil end end
+end
+function Theme.Apply()
+	Theme.Prune()
+	for inst, b in pairs(Theme.Binds) do for prop, fn in pairs(b) do pcall(function() inst[prop] = fn() end) end end
+	for _, fn in pairs(Theme.Painters) do pcall(fn) end
+end
 
 --// ==========================================================
---// UI HELPERS
+--// UI KIT
 --// ==========================================================
 local U = {}
 function U.New(class, props, kids)
@@ -129,9 +200,10 @@ function U.New(class, props, kids)
 	if parent then o.Parent = parent end
 	return o
 end
-function U.Corner(r) return U.New("UICorner", { CornerRadius = typeof(r) == "UDim" and r or UDim.new(0, r or 12) }) end
+function U.Corner(r) return U.New("UICorner", { CornerRadius = typeof(r) == "UDim" and r or UDim.new(0, r or 10) }) end
+function U.Round(parent, r) U.Corner(r).Parent = parent return parent end
 function U.Stroke(tr, col, th)
-	return U.New("UIStroke", { Color = col or Color3.new(1, 1, 1), Transparency = tr or 0.86, Thickness = th or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
+	return U.New("UIStroke", { Color = col or T.White, Transparency = tr or 0.92, Thickness = th or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
 end
 function U.Pad(t, r, b, l)
 	return U.New("UIPadding", { PaddingTop = UDim.new(0, t), PaddingRight = UDim.new(0, r or t), PaddingBottom = UDim.new(0, b or t), PaddingLeft = UDim.new(0, l or r or t) })
@@ -146,6 +218,7 @@ function U.Text(props)
 	local class = props.Class or "TextLabel"
 	props.Class = nil
 	props.BackgroundTransparency = props.BackgroundTransparency or 1
+	props.BorderSizePixel = 0
 	props.Font = props.Font or T.Font
 	props.TextColor3 = props.TextColor3 or T.Text
 	props.TextSize = props.TextSize or 13
@@ -154,65 +227,34 @@ function U.Text(props)
 	if class == "TextButton" then props.AutoButtonColor = false end
 	return U.New(class, props)
 end
-function U.Tween(o, t, p, style)
-	local tw = S.TweenService:Create(o, TweenInfo.new(t, style or Enum.EasingStyle.Quint, Enum.EasingDirection.Out), p)
-	tw:Play()
-	return tw
-end
--- Glass slab: tinted body gradient, sheen fade and a light-catching rim
-function U.Glass(props, radius)
-	local class = props.Class or "Frame"
-	props.Class = nil
-	props.BackgroundColor3 = Color3.new(1, 1, 1)
-	props.BackgroundTransparency = props.BackgroundTransparency or 0.16
+function U.Frame(props)
 	props.BorderSizePixel = 0
-	if class == "TextButton" then props.AutoButtonColor = false props.Text = props.Text or "" end
-	local f = U.New(class, props)
-	U.Corner(radius or 16).Parent = f
-	U.New("UIGradient", {
-		Rotation = 105,
-		Color = ColorSequence.new(Color3.fromRGB(38, 42, 66), Color3.fromRGB(11, 12, 22)),
-		Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0), NumberSequenceKeypoint.new(1, 0.1) }),
-		Parent = f,
-	})
-	local rim = U.Stroke(0, Color3.new(1, 1, 1), 1)
-	rim.Parent = f
-	U.New("UIGradient", {
-		Rotation = 45,
-		Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.45), NumberSequenceKeypoint.new(0.45, 0.9), NumberSequenceKeypoint.new(1, 0.7) }),
-		Parent = rim,
-	})
-	return f, rim
+	if props.BackgroundTransparency == nil and props.BackgroundColor3 == nil then props.BackgroundTransparency = 1 end
+	return U.New("Frame", props)
 end
-function U.Btn(parent, text, col, cb, width)
-	col = col or T.Cyan
-	local b = U.Text({
-		Class = "TextButton", Parent = parent, Text = text, Font = T.Bold, TextSize = 12, TextColor3 = col,
-		TextXAlignment = Enum.TextXAlignment.Center, BackgroundColor3 = col, BackgroundTransparency = 0.86,
-		Size = UDim2.fromOffset(width or (#text * 7 + 26), 26),
-	})
-	U.Corner(UDim.new(1, 0)).Parent = b
-	local st = U.Stroke(0.6, col, 1)
-	st.Parent = b
-	b.MouseEnter:Connect(function() U.Tween(b, 0.15, { BackgroundTransparency = 0.68 }) U.Tween(st, 0.15, { Transparency = 0.2 }) end)
-	b.MouseLeave:Connect(function() U.Tween(b, 0.2, { BackgroundTransparency = 0.86 }) U.Tween(st, 0.2, { Transparency = 0.6 }) end)
-	b.MouseButton1Click:Connect(function()
-		U.Tween(b, 0.06, { BackgroundTransparency = 0.45 })
-		task.delay(0.08, function() U.Tween(b, 0.25, { BackgroundTransparency = 0.86 }) end)
-		local ok, err = pcall(cb, b)
-		if not ok then Con.Log("WARN", "button '" .. text .. "' failed: " .. tostring(err)) end
+function U.Tween(o, t, p, style, dir)
+	local ok, tw = pcall(function()
+		local tw = S.TweenService:Create(o, TweenInfo.new(t, style or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out), p)
+		tw:Play()
+		return tw
 	end)
-	return b
+	if not ok then for k, v in pairs(p) do pcall(function() o[k] = v end) end end
+	return ok and tw or nil
 end
 function U.Short(n)
 	n = tonumber(n)
-	if not n then return "--" end
+	if not n then return "–" end
 	local a = math.abs(n)
 	if a >= 1e9 then return string.format("%.2fB", n / 1e9) end
 	if a >= 1e6 then return string.format("%.2fM", n / 1e6) end
 	if a >= 1e4 then return string.format("%.1fk", n / 1e3) end
+	if a >= 1e3 then
+		local i = math.floor(n + 0.5)
+		return string.format("%d,%03d", math.floor(i / 1000), i % 1000)
+	end
 	return tostring(math.floor(n + 0.5))
 end
+function U.Plural(n, one, many) return n .. " " .. (n == 1 and one or (many or one .. "s")) end
 function U.Fmt(v)
 	local t = typeof(v)
 	if t == "number" then
@@ -233,18 +275,31 @@ function U.Fmt(v)
 	end
 	return tostring(v)
 end
-function U.Esc(s) return (string.gsub(tostring(s), "[<>&]", { ["<"] = "&lt;", [">"] = "&gt;", ["&"] = "&amp;" })) end
+function U.Esc(s) return (string.gsub(tostring(s), "[<>&\"]", { ["<"] = "&lt;", [">"] = "&gt;", ["&"] = "&amp;", ['"'] = "&quot;" })) end
 function U.Copy(s)
 	local f = (typeof(setclipboard) == "function" and setclipboard) or (typeof(toclipboard) == "function" and toclipboard)
-	if f then
-		pcall(f, s)
+	if f and pcall(f, s) then
 		App.Flash("Copied to clipboard", T.Good)
 	else
 		print(s)
-		App.Flash("No clipboard - printed to F9", T.Warn)
+		App.Flash("No clipboard on this executor - printed to the console (F9)", T.Warn)
 	end
 end
-
+function U.TextWidth(text, size, font)
+	local ok, v = pcall(function() return S.TextService:GetTextSize(text, size, font, Vector2.new(2000, 100)).X end)
+	return ok and v or #text * size * 0.55
+end
+function U.Safe(label, cb, ...)
+	local ok, err = pcall(cb, ...)
+	if not ok then Con.Log("WARN", label .. " failed: " .. tostring(err)) end
+end
+function U.Ago(t)
+	local d = math.max(0, os.clock() - t)
+	if d < 5 then return "now" end
+	if d < 60 then return math.floor(d) .. "s" end
+	if d < 3600 then return math.floor(d / 60) .. "m" end
+	return math.floor(d / 3600) .. "h"
+end
 --// ==========================================================
 --// TOWER GEOMETRY / OWNERSHIP
 --// ==========================================================
@@ -641,7 +696,7 @@ function Hash.Timed(secs, fn, ...)
 	if not res then return false, "timed out" end
 	return table.unpack(res, 1, res.n)
 end
-function Hash.DeepScan(quiet)
+function Hash.DeepScanRun(quiet)
 	-- a scan that has been running for a minute is stuck: let a new one start
 	if Hash.Scanning and os.clock() - Hash.LastDeep < 60 then return end
 	Hash.Scanning = true
@@ -735,6 +790,14 @@ function Hash.DeepScan(quiet)
 		App.Flash(Hash.HasList() and "Found the game's tower list" or "No tower list found yet - place a tower and try again", Hash.HasList() and T.Good or T.Warn)
 	end
 end
+function Hash.DeepScan(quiet)
+	if Hash.Scanning and os.clock() - Hash.LastDeep < 60 then return end
+	local ok, err = pcall(Hash.DeepScanRun, quiet)
+	if not ok then
+		Hash.Scanning = false
+		Con.Log("WARN", "tower list search failed: " .. tostring(err))
+	end
+end
 
 --// ----------------------------------------------------------
 --// REMOTE WATCH  (always on when the executor allows it: feeds auto-replace;
@@ -780,10 +843,22 @@ function Hash.OnRemote(remote, method, args, res)
 	Reg.Dirty = true
 end
 function Hash.InstallSpy()
+	-- which remotes matter is worked out once per remote, right in the hook: the thousands of other calls a
+	-- match makes (chat, effects, input) pass straight through instead of each starting a thread
+	local watch = setmetatable({}, { __mode = "k" })
+	G.ElevenWatch = function(remote)
+		local w = watch[remote]
+		if w == nil then
+			local ok, res = pcall(Hash.Watched, remote)
+			w = (ok and res) and true or false
+			watch[remote] = w
+		end
+		return w
+	end
 	G.ElevenSpy = function(remote, method, args, res)
-		if not Hash.Watched(remote) then return end
-		pcall(AR.OnRemote, remote, method, args)   -- sell / place bookkeeping for auto-replace
-		if Cfg.SpyLog then Hash.OnRemote(remote, method, args, res) end
+		if not G.ElevenWatch(remote) then return end   -- a hook left by an older Eleven calls this for every remote
+		pcall(AR.OnRemote, remote, method, args)       -- sell / place / upgrade bookkeeping for auto-replace
+		if Cfg.SpyLog then pcall(Hash.OnRemote, remote, method, args, res) end
 	end
 	G.ElevenCapture = function(remote)
 		return Cfg.SpyLog and string.find(string.lower(remote.Name), "place", 1, true) ~= nil
@@ -797,8 +872,8 @@ function Hash.InstallSpy()
 	local function handler(self, ...)
 		local method = getnamecallmethod()
 		if (method == "FireServer" or method == "InvokeServer") and typeof(self) == "Instance" then
-			local spy = G.ElevenSpy
-			if spy then
+			local spy, watched = G.ElevenSpy, G.ElevenWatch
+			if spy and watched and watched(self) then
 				if method == "InvokeServer" and G.ElevenCapture and G.ElevenCapture(self) then
 					local args = table.pack(...)
 					local res = table.pack(old(self, ...))
@@ -818,7 +893,7 @@ function Hash.InstallSpy()
 		Hash.Stats.Spy = "armed"
 	else
 		Hash.Stats.Spy = "failed"
-		Con.Log("WARN", "remote log hook failed: " .. tostring(err))
+		Con.Log("WARN", "remote hook failed: " .. tostring(err))
 	end
 	return ok
 end
@@ -961,7 +1036,7 @@ function Tele.Scan()
 	local pg = LP:FindFirstChildOfClass("PlayerGui")
 	if pg then
 		for _, o in ipairs(pg:GetDescendants()) do
-			if o:IsA("TextLabel") and o.Text ~= "" then
+			if o:IsA("TextLabel") and o.Text ~= "" and not App.Own(o) then
 				local t = o.Text
 				if not refs.CashLabel and string.match(t, "^%$%s*[%d,%.]+[kKmM]?$") then refs.CashLabel = o end
 			end
@@ -1027,7 +1102,7 @@ function Tele.WaveCandidates()
 	local pg = LP:FindFirstChildOfClass("PlayerGui")
 	if pg then
 		for _, o in ipairs(pg:GetDescendants()) do
-			if (o:IsA("TextLabel") or o:IsA("TextButton")) and not o:IsDescendantOf(App.Root or o) and Tele.WaveFromText(o) then
+			if (o:IsA("TextLabel") or o:IsA("TextButton")) and not App.Own(o) and Tele.WaveFromText(o) then
 				table.insert(out, { Kind = "screen", Inst = o, Label = o:GetFullName(), Get = function() return Tele.WaveFromText(o) end })
 			end
 		end
@@ -1090,6 +1165,13 @@ function Con.Log(kind, text)
 	table.insert(Con.Lines, { kind, text, os.date("%H:%M:%S") })
 	if #Con.Lines > 140 then table.remove(Con.Lines, 1) end
 	if Con.Push then pcall(Con.Push, kind, text) end
+end
+-- the things worth showing you on the Overview page: replacements, deaths, sells, upgrades, abilities, problems
+Con.Activity, Con.Rev = {}, 0
+function Con.Event(kind, text)
+	table.insert(Con.Activity, 1, { Kind = kind, Text = tostring(text), T = os.clock(), Clock = os.date("%H:%M") })
+	if #Con.Activity > 40 then table.remove(Con.Activity) end
+	Con.Rev += 1
 end
 
 --// ==========================================================
@@ -1302,10 +1384,9 @@ function AR.Reupgrade(q, e)
 		return
 	end
 	task.spawn(function()
-		local idx, done = 1, 0
-		local job = { Name = q.Name, Why = "upgrading" }
+		local idx, done, refused, misses = 1, 0, 0, 0
+		local job = { Name = q.Name, Why = "upgrading", Since = os.clock() }
 		AR.UpJobs[job] = true
-		App.Flash("Re-upgrading " .. q.Name, T.Accent)
 		-- no time limit: keeps going (and waits for cash) as long as the tower is alive
 		while Live.Alive and Cfg.AutoReplace and Cfg.ReUpgrade do
 			pcall(Reg.Rebuild)
@@ -1361,6 +1442,7 @@ function AR.Reupgrade(q, e)
 				if beforeLv ~= nil and after and after.Level ~= nil then success = leveled else success = leveled or paid or unknown end
 				if success then
 					job.Why = "upgrading"
+					refused, misses = 0, 0
 					idx += 1
 					done += 1
 					AR.Stats.Upgrades += 1
@@ -1368,11 +1450,20 @@ function AR.Reupgrade(q, e)
 					AR.Hist[key] = AR.Hist[key] or {}
 					table.insert(AR.Hist[key], path)
 				elseif can then
+					-- the game's own checks passed and it still said no: a few tries, then stop instead of
+					-- sending the same refused request every two seconds for the rest of the match
+					refused += 1
+					if refused >= 6 then
+						Con.Log("WARN", q.Name .. ": the game refused the upgrade 6 times in a row - stopping the re-upgrade")
+						Con.Event("warn", q.Name .. ": re-upgrade stopped - the game kept refusing it")
+						break
+					end
 					job.Why = "the game didn't take the upgrade - trying again"
 					task.wait(2)
 				else
+					misses += 1
 					job.Why = "waiting for cash"
-					task.wait(3)                -- not enough cash yet: try again in a moment
+					task.wait(math.min(3 + misses, 10))   -- not enough cash yet: try again, a little slower each time
 				end
 				end
 			end
@@ -1380,6 +1471,7 @@ function AR.Reupgrade(q, e)
 		AR.UpJobs[job] = nil
 		if done > 0 then
 			Con.Log("HASH", string.format("re-upgraded %s (%d upgrade%s)", q.Name, done, done == 1 and "" or "s"))
+			Con.Event("upgraded", string.format("Re-upgraded %s  ·  %s", q.Name, U.Plural(done, "upgrade")))
 			App.Flash("Re-upgraded " .. q.Name, T.Green)
 		end
 	end)
@@ -1492,7 +1584,10 @@ function AR.OnRemote(remote, method, args)
 		AR.Tpl = { Args = copy, Name = nameIdx, Pos = posIdx, Time = timeIdx, Rot = rotIdx, Remote = remote, Method = method }
 		if timeIdx then AR.TimeOffset = copy[timeIdx] - os.clock() end
 		AR.TplSaved = false
-		if first then Con.Log("INFO", "auto-replace learned the placement format from " .. remote.Name) end
+		if first then
+			Con.Log("INFO", "auto-replace learned the placement format from " .. remote.Name)
+			Con.Event("info", "Auto-replace learned how to place towers")
+		end
 		pcall(AR.SaveTpl)
 		local raw = copy[posIdx]
 		table.insert(AR.Pending, {
@@ -1713,6 +1808,7 @@ function AR.Judge(k)
 		if not (Cfg.AutoReplace and Cfg.ReplaceSold) then
 			if k.Hash ~= nil then AR.Hist[tostring(k.Hash)] = nil end
 			Con.Log("INFO", k.Name .. " was sold - not replacing")
+			Con.Event("sold", k.Name .. " was sold")
 			return
 		end
 	end
@@ -1739,7 +1835,10 @@ function AR.Judge(k)
 		return
 	end
 	-- 3) died. Without the hook we can't see sells, so require evidence of death (low health)
-	if not Cfg.AutoReplace then return end
+	if not Cfg.AutoReplace then
+		if k.DeadAt then Con.Event("died", k.Name .. " died") end
+		return
+	end
 	local lowHp = k.DeadAt ~= nil or (k.Hp ~= nil and k.Max ~= nil and k.Max > 0 and k.Hp <= k.Max * 0.05)
 	if not wasSold and not AR.Hooked() and not lowHp and not Cfg.ReplaceSold then
 		Con.Log("WARN", k.Name .. " disappeared, but this executor can't show sells - not replacing to be safe")
@@ -1753,6 +1852,7 @@ function AR.Judge(k)
 	end
 	if not AR.Tpl then
 		Con.Log("WARN", k.Name .. " " .. how .. " - place one tower by hand so auto-replace can learn the placement format")
+		Con.Event("warn", k.Name .. " " .. how .. "  ·  place one tower by hand so auto-replace learns how")
 		App.Flash(k.Name .. " " .. how .. ". Place one tower by hand once so auto-replace can learn how.", T.Yellow)
 		return
 	end
@@ -1768,6 +1868,7 @@ function AR.Judge(k)
 		Levels = AR.MaxLevels(AR.ParseLevel(k.Level), k.Target), Hist = hist and table.clone(hist) or nil,
 	})
 	Con.Log("PLACE", k.Name .. " " .. how .. " - queued for replacement")
+	Con.Event(wasSold and "sold" or "died", k.Name .. " " .. how .. "  ·  replacing it")
 	App.Flash(k.Name .. " " .. how .. " - replacing it", T.Yellow)
 end
 function AR.NewNear(pos, before, radius, name)
@@ -1801,8 +1902,10 @@ function AR.Adopt(q, e, how)
 	if e.Hash ~= nil then AR.Targets[tostring(e.Hash)] = { Target = q.Levels, THist = q.Hist } end
 	AR.Stats.Replaced += 1
 	Con.Log("HASH", "replaced " .. q.Name .. (how and (" (" .. how .. ")") or ""))
+	Con.Event("replaced", "Replaced " .. q.Name)
 	App.Flash("Replaced " .. q.Name, T.Green)
-	AR.Reupgrade(q, e)
+	-- an entry you cleared from the waiting list while it was being placed keeps its tower, without spending more
+	if not q.Cancelled then AR.Reupgrade(q, e) end
 end
 -- a live tower of yours on this spot (not a model fading out, not one written off as gone)
 function AR.Occupant(pos, radius, skip)
@@ -1926,12 +2029,15 @@ function AR.Step()
 end
 function AR.PlaceOne(q)
 	local ok, err = pcall(function()
-		if not (Live.Alive and Cfg.AutoReplace) then return end
+		if not (Live.Alive and Cfg.AutoReplace) or q.Cancelled then return end
 		q.Tries += 1
 		local before = AR.Snapshot()
+		local isEvent = AR.Tpl and AR.Tpl.Method == "FireServer"
 		local answered, okP, res = false, nil, nil
 		task.spawn(function()
 			okP, res = AR.Place(q)
+			-- a RemoteEvent never answers: count a call that went out as accepted and wait for the tower to show up
+			if okP and isEvent then res = true end
 			answered = true
 		end)
 		-- wait for the game's answer (up to 10s) and for the new tower to show up
@@ -2121,7 +2227,7 @@ function AR.LoadoutFromScreen(known)
 	if not pg or next(known) == nil then return nil end
 	local found, seen = {}, {}
 	for _, b in ipairs(pg:GetDescendants()) do
-		if b:IsA("GuiButton") and Tele.Visible(b) then
+		if b:IsA("GuiButton") and not App.Own(b) and Tele.Visible(b) then
 			local hit = known[AR.Key(b.Name)]
 			if not hit then
 				for _, d in ipairs(b:GetDescendants()) do
@@ -2142,6 +2248,12 @@ function AR.LoadoutFromScreen(known)
 	return names
 end
 function AR.ScanLoadout()
+	if AR.LoadoutBusy then return end
+	local ok, err = pcall(AR.ScanLoadoutRun)
+	AR.LoadoutBusy = false
+	if not ok then Con.Log("WARN", "loadout scan failed: " .. tostring(err)) end
+end
+function AR.ScanLoadoutRun()
 	if AR.LoadoutBusy then return end
 	AR.LoadoutBusy = true
 	AR.LoadoutScanAt = os.clock()
@@ -2181,6 +2293,7 @@ function AR.ScanLoadout()
 	if sig ~= AR.LoadoutSig then
 		AR.LoadoutSig = sig
 		Con.Log("INFO", "loadout (" .. from .. "): " .. (#list > 0 and table.concat(list, ", ") or "none"))
+		if #list > 0 then Con.Event("info", "Loadout found: " .. table.concat(list, ", ")) end
 		if App.RenderLoadout then pcall(App.RenderLoadout) end
 	end
 end
@@ -2281,7 +2394,9 @@ function AB.Step()
 							local ok, res = pcall(function() return ab:Use() end)
 							if ok and res ~= false then
 								AB.Used += 1
+								AB.LastUsed = os.clock()
 								Con.Log("INFO", "used " .. g.Name .. " (" .. g.Tower .. ")")
+								Con.Event("ability", "Used " .. g.Name .. "  ·  " .. g.Tower)
 							elseif not ok then
 								Con.Log("WARN", "couldn't use " .. g.Name .. ": " .. tostring(res))
 							end
@@ -2308,158 +2423,18 @@ function AB.Status(g)
 	return towers .. "  ·  not usable right now"
 end
 
---// ==========================================================
---// macOS LOOK
---// ==========================================================
-T.Win = Color3.fromRGB(29, 29, 31)
-T.Side = Color3.fromRGB(40, 40, 44)
-T.Pane = Color3.fromRGB(34, 34, 37)
-T.Control = Color3.fromRGB(64, 64, 68)
-T.ControlHi = Color3.fromRGB(78, 78, 83)
-T.Field = Color3.fromRGB(48, 48, 52)
-T.Label = Color3.fromRGB(236, 236, 242)
-T.Sec = Color3.fromRGB(152, 152, 160)
-T.Ter = Color3.fromRGB(102, 102, 108)
-T.Accent = Color3.fromRGB(10, 132, 255)
-T.Red = Color3.fromRGB(255, 95, 87)
-T.Yellow = Color3.fromRGB(254, 188, 46)
-T.Green = Color3.fromRGB(40, 200, 64)
-T.White = Color3.new(1, 1, 1)
-
-function U.Line(parent, vertical, props)
-	props = props or {}
-	props.Parent = parent
-	props.BorderSizePixel = 0
-	props.BackgroundColor3 = T.White
-	props.BackgroundTransparency = props.BackgroundTransparency or 0.9
-	props.Size = props.Size or (vertical and UDim2.new(0, 1, 1, 0) or UDim2.new(1, 0, 0, 1))
-	return U.New("Frame", props)
-end
-function U.TextWidth(text, size, font)
-	local ok, v = pcall(function() return S.TextService:GetTextSize(text, size, font, Vector2.new(1000, 100)).X end)
-	return ok and v or #text * size * 0.55
-end
-function U.Safe(label, cb, ...)
-	local ok, err = pcall(cb, ...)
-	if not ok then Con.Log("WARN", label .. " failed: " .. tostring(err)) end
-end
--- macOS push button: "accent" (blue), "danger" (red text) or default (grey)
-function U.Push(parent, text, kind, cb, width)
-	local bg = kind == "accent" and T.Accent or T.Control
-	local b = U.Text({
-		Class = "TextButton", Parent = parent, Text = text, Font = T.Font, TextSize = 13,
-		TextColor3 = kind == "danger" and T.Red or T.White, TextXAlignment = Enum.TextXAlignment.Center,
-		BackgroundColor3 = bg, BackgroundTransparency = 0, Size = UDim2.fromOffset(width or (U.TextWidth(text, 13, T.Font) + 26), 26),
-	})
-	U.Corner(6).Parent = b
-	U.Stroke(kind == "accent" and 0.75 or 0.88, T.White, 1).Parent = b
-	U.New("UIGradient", { Rotation = 90, Transparency = NumberSequence.new(0, 0.12), Parent = b })
-	local hi = kind == "accent" and Color3.fromRGB(40, 150, 255) or T.ControlHi
-	b.MouseEnter:Connect(function() U.Tween(b, 0.12, { BackgroundColor3 = hi }) end)
-	b.MouseLeave:Connect(function() U.Tween(b, 0.18, { BackgroundColor3 = bg }) end)
-	b.MouseButton1Down:Connect(function() b.BackgroundColor3 = bg:Lerp(Color3.new(0, 0, 0), 0.25) end)
-	b.MouseButton1Up:Connect(function() b.BackgroundColor3 = hi end)
-	b.MouseButton1Click:Connect(function() U.Safe("button '" .. text .. "'", cb, b) end)
-	return b
-end
--- macOS switch
-function U.Switch(parent, on, cb)
-	local sw = U.Text({ Class = "TextButton", Parent = parent, Text = "", BackgroundColor3 = T.Control, BackgroundTransparency = 0, Size = UDim2.fromOffset(38, 22) })
-	U.Corner(UDim.new(1, 0)).Parent = sw
-	U.Stroke(0.88, T.White, 1).Parent = sw
-	local knob = U.New("Frame", { Parent = sw, BackgroundColor3 = T.White, Size = UDim2.fromOffset(18, 18), Position = UDim2.fromOffset(2, 2) }, { U.Corner(UDim.new(1, 0)) })
-	local state = on
-	local function paint(anim)
-		local t = anim and 0.18 or 0
-		U.Tween(sw, t, { BackgroundColor3 = state and T.Accent or T.Control })
-		U.Tween(knob, t, { Position = UDim2.fromOffset(state and 18 or 2, 2) })
-	end
-	paint(false)
-	sw.MouseButton1Click:Connect(function()
-		state = not state
-		paint(true)
-		U.Safe("switch", cb, state)
-	end)
-	return function(v) state = v paint(true) end
-end
--- macOS segmented control
-function U.Segmented(parent, options, value, cb, width)
-	local seg = U.New("Frame", { Parent = parent, BackgroundColor3 = Color3.fromRGB(52, 52, 56), Size = UDim2.fromOffset(width or 140, 26) }, { U.Corner(7), U.Pad(2, 2, 2, 2) })
-	U.Stroke(0.9, T.White, 1).Parent = seg
-	local list = U.List(Enum.FillDirection.Horizontal, 2)
-	list.Parent = seg
-	local btns = {}
-	local function paint()
-		for opt, b in pairs(btns) do
-			local sel = opt == value
-			b.BackgroundTransparency = sel and 0 or 1
-			b.TextColor3 = sel and T.White or T.Sec
-		end
-	end
-	for i, opt in ipairs(options) do
-		local b = U.Text({
-			Class = "TextButton", Parent = seg, Text = opt, Font = T.Font, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Center,
-			BackgroundColor3 = Color3.fromRGB(100, 100, 106), Size = UDim2.new(1 / #options, -2, 1, 0), LayoutOrder = i,
-		})
-		U.Corner(5).Parent = b
-		b.MouseButton1Click:Connect(function()
-			value = opt
-			paint()
-			U.Safe("segment", cb, opt)
-		end)
-		btns[opt] = b
-	end
-	paint()
-	return seg
-end
--- macOS text field
-function U.Field(parent, placeholder, width)
-	local box = U.New("TextBox", {
-		Parent = parent, Text = "", PlaceholderText = placeholder, PlaceholderColor3 = T.Ter, Font = T.Regular, TextSize = 13,
-		TextColor3 = T.Label, TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false, BackgroundColor3 = T.Field,
-		BackgroundTransparency = 0, Size = UDim2.fromOffset(width or 180, 26), ClipsDescendants = true,
-	}, { U.Corner(6), U.Pad(0, 9, 0, 9) })
-	local st = U.Stroke(0.88, T.White, 1)
-	st.Parent = box
-	box.Focused:Connect(function() U.Tween(st, 0.15, { Color = T.Accent, Transparency = 0.1, Thickness = 2 }) end)
-	box.FocusLost:Connect(function() U.Tween(st, 0.2, { Color = T.White, Transparency = 0.88, Thickness = 1 }) end)
-	return box
-end
--- inset grouped box (System Settings style)
-function U.Group(parent, title, order)
-	local wrap = U.New("Frame", { Parent = parent, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order })
-	U.List(Enum.FillDirection.Vertical, 6).Parent = wrap
-	if title then
-		U.Text({ Parent = wrap, Text = title, Font = T.Bold, TextSize = 12, TextColor3 = T.Sec, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 1 })
-	end
-	local box = U.New("Frame", {
-		Parent = wrap, BackgroundColor3 = T.White, BackgroundTransparency = 0.955, Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2,
-	}, { U.Corner(9) })
-	U.Stroke(0.93, T.White, 1).Parent = box
-	U.List(Enum.FillDirection.Vertical, 0).Parent = box
-	box:SetAttribute("Rows", 0)
-	return box, wrap
-end
-function U.Row(box, height)
-	local n = box:GetAttribute("Rows") + 1
-	box:SetAttribute("Rows", n)
-	local row = U.New("Frame", { Parent = box, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, height or 38), LayoutOrder = n })
-	if n > 1 then U.Line(row, false, { Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -24, 0, 1), BackgroundTransparency = 0.92 }) end
-	return row
-end
-function U.KV(box, key, value, valueColor)
-	local row = U.Row(box, 30)
-	U.Text({ Parent = row, Text = key, Font = T.Regular, TextSize = 12, TextColor3 = T.Sec, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(0.42, -12, 1, 0) })
-	return U.Text({
-		Parent = row, Text = value, Font = T.Font, TextSize = 12, TextColor3 = valueColor or T.Label, RichText = true,
-		TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 0), Size = UDim2.new(0.58, -12, 1, 0),
-	})
-end
 
 --// ==========================================================
---// ROOT
+--// APP ROOT
 --// ==========================================================
+App.Guis = {}
+-- true for anything inside Eleven's own windows (so a "Wave 37" or "$12.5k" Eleven shows is never read back as the game's)
+function App.Own(o)
+	for _, g in ipairs(App.Guis) do
+		if o == g or o:IsDescendantOf(g) then return true end
+	end
+	return false
+end
 function App.Parent()
 	if typeof(gethui) == "function" then
 		local ok, h = pcall(gethui)
@@ -2472,53 +2447,424 @@ function App.Parent()
 	return LP:WaitForChild("PlayerGui")
 end
 App.Host = App.Parent()
-for _, old in ipairs(App.Host:GetChildren()) do
-	if old.Name == "Eleven" or old.Name == "ElevenHud" or old.Name == "ElevenWorld" or old.Name == "ElevenTag" or old.Name == "PrismHolo" or old.Name == "PrismHoloWorld" or old.Name == "PrismTag" or old.Name == "PrismHUD" then old:Destroy() end
+do
+	local OLD = { Eleven = 1, ElevenHud = 1, ElevenToasts = 1, ElevenWorld = 1, ElevenTag = 1, PrismHolo = 1, PrismHoloWorld = 1, PrismTag = 1, PrismHUD = 1 }
+	for _, old in ipairs(App.Host:GetChildren()) do if OLD[old.Name] then pcall(function() old:Destroy() end) end end
 end
-App.Root = U.New("ScreenGui", {
-	Name = "Eleven", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 60,
-})
+App.Root = U.New("ScreenGui", { Name = "Eleven", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 60 })
+App.ToastGui = U.New("ScreenGui", { Name = "ElevenToasts", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 62 })
+App.Hud = U.New("ScreenGui", { Name = "ElevenHud", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 59, Enabled = false })
 App.World = U.New("Folder", { Name = "ElevenWorld" })
+App.Guis = { App.Root, App.ToastGui, App.Hud }
 App.Tags, App.Lights, App.LightSeen, App.Rows, App.Pages, App.Nav = {}, {}, {}, {}, {}, {}
 App.Visible, App.Mode, App.Frame, App.Query = true, nil, 0, ""
-App.W, App.H, App.SIDE, App.INSP = 840, 530, 212, 262
+App.SIZES = { { 920, 580 }, { 1140, 700 } }
+App.SIDE, App.INSP, App.BAR = 224, 292, 32
+App.Data = {}   -- what the game shows right now: Wave, Cash, Hp, Max (refreshed twice a second)
+
+--// ----------------------------------------------------------
+--// COMPONENTS (themed)
+--// ----------------------------------------------------------
+function U.Card(parent, order, props)
+	props = props or {}
+	props.Parent = parent
+	props.LayoutOrder = order
+	props.BackgroundColor3 = T.Card
+	props.BackgroundTransparency = props.BackgroundTransparency or 0
+	props.Size = props.Size or UDim2.new(1, 0, 0, 0)
+	if props.AutomaticSize == nil and props.Size.Y.Offset == 0 and props.Size.Y.Scale == 0 then props.AutomaticSize = Enum.AutomaticSize.Y end
+	local c = U.Frame(props)
+	U.Corner(12).Parent = c
+	U.Stroke(0.93).Parent = c
+	return c
+end
+-- a card with a padded vertical stack inside
+function U.Panel(parent, order, gap, pad)
+	local c = U.Card(parent, order)
+	U.Pad(pad or 16).Parent = c
+	U.List(Enum.FillDirection.Vertical, gap or 12).Parent = c
+	return c
+end
+function U.Label(parent, text, size, color, font, order, props)
+	props = props or {}
+	props.Parent = parent
+	props.Text = text
+	props.TextSize = size or 13
+	props.TextColor3 = color or T.Text
+	props.Font = font or T.Font
+	props.LayoutOrder = order
+	props.Size = props.Size or UDim2.new(1, 0, 0, math.ceil((size or 13) * 1.25))
+	return U.Text(props)
+end
+function U.Section(parent, title, order, right)
+	local f = U.Frame({ Parent = parent, Size = UDim2.new(1, 0, 0, 18), LayoutOrder = order })
+	U.Text({ Parent = f, Text = string.upper(title), Font = T.Bold, TextSize = 11, TextColor3 = T.Muted, Size = UDim2.new(1, -120, 1, 0) })
+	local slot
+	if right then
+		slot = U.Frame({ Parent = f, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.new(0, 260, 0, 26) })
+		U.List(Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center).Parent = slot
+	end
+	return f, slot
+end
+function U.Divider(parent, order, inset)
+	return U.Frame({ Parent = parent, BackgroundColor3 = T.White, BackgroundTransparency = 0.93, Size = UDim2.new(1, -(inset or 0) * 2, 0, 1), Position = UDim2.fromOffset(inset or 0, 0), LayoutOrder = order })
+end
+function U.Line(parent, vertical, props)
+	props = props or {}
+	props.Parent = parent
+	props.BackgroundColor3 = T.White
+	props.BackgroundTransparency = props.BackgroundTransparency or 0.93
+	props.Size = props.Size or (vertical and UDim2.new(0, 1, 1, 0) or UDim2.new(1, 0, 0, 1))
+	return U.Frame(props)
+end
+function U.Scroll(parent, props)
+	props = props or {}
+	props.Parent = parent
+	props.BackgroundTransparency = 1
+	props.BorderSizePixel = 0
+	props.CanvasSize = UDim2.new()
+	props.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	props.ScrollingDirection = Enum.ScrollingDirection.Y
+	props.ScrollBarThickness = 3
+	props.ScrollBarImageColor3 = T.Sub
+	props.ScrollBarImageTransparency = 0.5
+	props.Size = props.Size or UDim2.fromScale(1, 1)
+	return U.New("ScrollingFrame", props)
+end
+-- push button: "primary" (accent), "secondary" (default), "ghost" (no fill) or "danger"
+function U.Button(parent, text, kind, cb, width, order)
+	kind = kind or "secondary"
+	local w = width or (U.TextWidth(text, 13, T.Font) + 28)
+	local b = U.Text({
+		Class = "TextButton", Parent = parent, Text = text, Font = T.Font, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Center,
+		BackgroundTransparency = 0, Size = UDim2.fromOffset(w, 30), LayoutOrder = order, TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	U.Corner(8).Parent = b
+	local st = U.Stroke(kind == "secondary" and 0.9 or 1)
+	st.Parent = b
+	local hover = false
+	local function paint()
+		if kind == "primary" then
+			b.BackgroundColor3 = hover and T.AccentHi or T.Accent
+			b.BackgroundTransparency = 0
+			b.TextColor3 = T.White
+		elseif kind == "danger" then
+			b.BackgroundColor3 = T.Bad
+			b.BackgroundTransparency = hover and 0.72 or 0.86
+			b.TextColor3 = T.Bad
+		elseif kind == "ghost" then
+			b.BackgroundColor3 = T.White
+			b.BackgroundTransparency = hover and 0.93 or 1
+			b.TextColor3 = hover and T.Text or T.Sub
+		else
+			b.BackgroundColor3 = hover and T.Hover or T.Raised
+			b.BackgroundTransparency = 0
+			b.TextColor3 = T.Text
+		end
+	end
+	Theme.Paint(b, paint)
+	b.MouseEnter:Connect(function() hover = true paint() end)
+	b.MouseLeave:Connect(function() hover = false paint() end)
+	b.MouseButton1Down:Connect(function() b.BackgroundTransparency = math.max(0, b.BackgroundTransparency - 0.08) end)
+	b.MouseButton1Click:Connect(function() U.Safe("button '" .. text .. "'", cb, b) end)
+	return b
+end
+-- switch; returns a setter
+function U.Switch(parent, on, cb, small)
+	local W, H = small and 30 or 40, small and 17 or 22
+	local K = H - 4
+	local sw = U.Text({ Class = "TextButton", Parent = parent, Text = "", BackgroundColor3 = T.Raised, BackgroundTransparency = 0, Size = UDim2.fromOffset(W, H) })
+	U.Corner(UDim.new(1, 0)).Parent = sw
+	U.Stroke(0.9).Parent = sw
+	local knob = U.Frame({ Parent = sw, BackgroundColor3 = T.White, BackgroundTransparency = 0, Size = UDim2.fromOffset(K, K), Position = UDim2.fromOffset(2, 2) })
+	U.Corner(UDim.new(1, 0)).Parent = knob
+	local state = on and true or false
+	local anim = false
+	local function paint()
+		local t = anim and 0.2 or 0
+		U.Tween(sw, t, { BackgroundColor3 = state and T.Accent or T.Raised })
+		U.Tween(knob, t, { Position = UDim2.fromOffset(state and (W - K - 2) or 2, 2) })
+	end
+	Theme.Paint(sw, paint)
+	anim = true
+	sw.MouseButton1Click:Connect(function()
+		state = not state
+		paint()
+		U.Safe("switch", cb, state)
+	end)
+	return function(v)
+		v = v and true or false
+		if v ~= state then state = v paint() end
+	end, sw
+end
+-- segmented control; returns a setter
+function U.Segmented(parent, options, value, cb, width, order)
+	local seg = U.Frame({ Parent = parent, BackgroundColor3 = T.Raised, BackgroundTransparency = 0, Size = UDim2.fromOffset(width or 180, 30), LayoutOrder = order })
+	U.Corner(8).Parent = seg
+	U.Pad(3).Parent = seg
+	U.Stroke(0.92).Parent = seg
+	U.List(Enum.FillDirection.Horizontal, 2).Parent = seg
+	local btns = {}
+	local function paint()
+		for opt, b in pairs(btns) do
+			local sel = opt == value
+			b.BackgroundTransparency = sel and 0 or 1
+			b.TextColor3 = sel and T.Text or T.Sub
+			b.Font = sel and T.Bold or T.Font
+		end
+	end
+	for i, opt in ipairs(options) do
+		local b = U.Text({
+			Class = "TextButton", Parent = seg, Text = opt, Font = T.Font, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Center,
+			BackgroundColor3 = T.Hover, Size = UDim2.new(1 / #options, -2 + 2 / #options, 1, 0), LayoutOrder = i,
+		})
+		U.Corner(6).Parent = b
+		b.MouseButton1Click:Connect(function()
+			if value == opt then return end
+			value = opt
+			paint()
+			U.Safe("segment", cb, opt)
+		end)
+		btns[opt] = b
+	end
+	paint()
+	return function(v) value = v paint() end, seg
+end
+function U.Field(parent, placeholder, width, order)
+	local box = U.New("TextBox", {
+		Parent = parent, Text = "", PlaceholderText = placeholder, PlaceholderColor3 = T.Muted, Font = T.Regular, TextSize = 13,
+		TextColor3 = T.Text, TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false, BackgroundColor3 = T.Raised,
+		BackgroundTransparency = 0, BorderSizePixel = 0, Size = UDim2.fromOffset(width or 200, 30), ClipsDescendants = true, LayoutOrder = order,
+	}, { U.Corner(8), U.Pad(0, 10, 0, 10) })
+	local st = U.Stroke(0.9)
+	st.Parent = box
+	box.Focused:Connect(function() U.Tween(st, 0.15, { Color = T.Accent, Transparency = 0.2 }) end)
+	box.FocusLost:Connect(function() U.Tween(st, 0.2, { Color = T.White, Transparency = 0.9 }) end)
+	return box
+end
+-- status chip: coloured dot + text on a tinted pill; returns an object with :Set(text, colour)
+function U.Chip(parent, text, color, order)
+	local c = U.Frame({ Parent = parent, BackgroundColor3 = color or T.Sub, BackgroundTransparency = 0.86, Size = UDim2.fromOffset(0, 24), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = order })
+	U.Corner(UDim.new(1, 0)).Parent = c
+	U.Pad(0, 10, 0, 8).Parent = c
+	U.List(Enum.FillDirection.Horizontal, 6, nil, Enum.VerticalAlignment.Center).Parent = c
+	local dot = U.Frame({ Parent = c, BackgroundColor3 = color or T.Sub, BackgroundTransparency = 0, Size = UDim2.fromOffset(6, 6), LayoutOrder = 1 })
+	U.Corner(UDim.new(1, 0)).Parent = dot
+	local l = U.Text({ Parent = c, Text = text, Font = T.Font, TextSize = 12, TextColor3 = T.Text, AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 24), LayoutOrder = 2, TextTruncate = Enum.TextTruncate.None })
+	local o = { Frame = c, Label = l, Dot = dot }
+	function o.Set(_, t, col)
+		if l.Text ~= t then l.Text = t end
+		col = col or T.Sub
+		dot.BackgroundColor3 = col
+		c.BackgroundColor3 = col
+	end
+	return o
+end
+-- small tinted pill with text only (statuses like "Ready" / "12s")
+function U.Pill(parent, text, color, order)
+	local l = U.Text({
+		Parent = parent, Text = text, Font = T.Bold, TextSize = 11, TextColor3 = color or T.Sub, TextXAlignment = Enum.TextXAlignment.Center,
+		BackgroundColor3 = color or T.Sub, BackgroundTransparency = 0.85, AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 20),
+		LayoutOrder = order, TextTruncate = Enum.TextTruncate.None,
+	})
+	U.Corner(UDim.new(1, 0)).Parent = l
+	U.Pad(0, 8, 0, 8).Parent = l
+	return l
+end
+function U.SetPill(l, text, color)
+	if l.Text ~= text then l.Text = text end
+	l.TextColor3 = color
+	l.BackgroundColor3 = color
+end
+function U.Progress(parent, props)
+	props = props or {}
+	props.Parent = parent
+	props.BackgroundColor3 = T.White
+	props.BackgroundTransparency = 0.9
+	props.Size = props.Size or UDim2.new(1, 0, 0, 4)
+	local track = U.Frame(props)
+	U.Corner(UDim.new(1, 0)).Parent = track
+	local fill = U.Frame({ Parent = track, BackgroundColor3 = T.Accent, BackgroundTransparency = 0, Size = UDim2.fromScale(0, 1) })
+	U.Corner(UDim.new(1, 0)).Parent = fill
+	return function(frac, color)
+		frac = math.clamp(tonumber(frac) or 0, 0, 1)
+		fill.Size = UDim2.fromScale(frac, 1)
+		fill.Visible = frac > 0
+		if color then fill.BackgroundColor3 = color end
+	end, track
+end
+function U.HealthColor(f)
+	if f > 0.5 then return T.Good end
+	if f > 0.25 then return T.Warn end
+	return T.Bad
+end
+-- a big number tile
+function U.Stat(parent, label, order, size)
+	local c = U.Card(parent, order, { Size = size or UDim2.new(1, 0, 0, 92), AutomaticSize = Enum.AutomaticSize.None })
+	U.Pad(14, 16, 12, 16).Parent = c
+	U.Text({ Parent = c, Text = string.upper(label), Font = T.Bold, TextSize = 11, TextColor3 = T.Muted, Size = UDim2.new(1, 0, 0, 14) })
+	local v = U.Text({ Parent = c, Text = "–", Font = T.Black, TextSize = 26, TextColor3 = T.Text, Position = UDim2.fromOffset(0, 20), Size = UDim2.new(1, 0, 0, 30) })
+	local sub = U.Text({ Parent = c, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(0, 52), Size = UDim2.new(1, 0, 0, 14) })
+	local setBar, bar = U.Progress(c, { Position = UDim2.new(0, 0, 1, -4), Size = UDim2.new(1, 0, 0, 4), Visible = false })
+	return { Card = c, Value = v, Sub = sub, SetBar = setBar, Bar = bar }
+end
+-- key / value row
+function U.KV(parent, key, value, order, valueColor)
+	local row = U.Frame({ Parent = parent, Size = UDim2.new(1, 0, 0, 26), LayoutOrder = order })
+	U.Text({ Parent = row, Text = key, Font = T.Regular, TextSize = 13, TextColor3 = T.Sub, Size = UDim2.new(0.5, -6, 1, 0) })
+	return U.Text({
+		Parent = row, Text = value or "", Font = T.Font, TextSize = 13, TextColor3 = valueColor or T.Text, RichText = true,
+		TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(0.5, -6, 1, 0),
+	}), row
+end
+-- a settings row: title + description on the left, a control slot on the right
+function U.OptionRow(parent, title, desc, order, slotWidth)
+	local row = U.Frame({ Parent = parent, Size = UDim2.new(1, 0, 0, desc and 44 or 32), LayoutOrder = order })
+	local sw = slotWidth or 60
+	U.Text({ Parent = row, Text = title, Font = T.Font, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(0, desc and 4 or 0), Size = UDim2.new(1, -sw - 12, 0, desc and 18 or 32) })
+	if desc then
+		U.Text({ Parent = row, Text = desc, Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(0, 23), Size = UDim2.new(1, -sw - 12, 0, 16) })
+	end
+	local slot = U.Frame({ Parent = row, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.new(0, sw, 0, 30) })
+	U.List(Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center).Parent = slot
+	return row, slot
+end
+function U.Empty(parent, title, body, order, height)
+	local f = U.Frame({ Parent = parent, Size = UDim2.new(1, 0, 0, height or 96), LayoutOrder = order })
+	local ring = U.Frame({ Parent = f, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 8), Size = UDim2.fromOffset(30, 30), BackgroundColor3 = T.White, BackgroundTransparency = 0.95 })
+	U.Corner(UDim.new(1, 0)).Parent = ring
+	U.Stroke(0.85, T.Muted, 1.5).Parent = ring
+	local dot = U.Frame({ Parent = ring, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(8, 8), BackgroundColor3 = T.Muted, BackgroundTransparency = 0 })
+	U.Corner(UDim.new(1, 0)).Parent = dot
+	local t = U.Text({ Parent = f, Text = title, Font = T.Bold, TextSize = 13, TextColor3 = T.Text, TextXAlignment = Enum.TextXAlignment.Center, Position = UDim2.fromOffset(0, 46), Size = UDim2.new(1, 0, 0, 18) })
+	local b = U.Text({ Parent = f, Text = body or "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextXAlignment = Enum.TextXAlignment.Center, Position = UDim2.fromOffset(0, 66), Size = UDim2.new(1, 0, 0, 16) })
+	return f, t, b
+end
+function U.Logo(parent, size, props)
+	props = props or {}
+	props.Parent = parent
+	props.BackgroundColor3 = T.White
+	props.BackgroundTransparency = 0
+	props.Size = UDim2.fromOffset(size, size)
+	local f = U.Frame(props)
+	U.Corner(math.floor(size * 0.3)).Parent = f
+	local g = U.New("UIGradient", { Rotation = 135, Parent = f })
+	Theme.Bind(g, "Color", T.Logo)
+	U.Text({ Parent = f, Text = "11", Font = T.Black, TextSize = math.floor(size * 0.46), TextColor3 = T.White, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.fromScale(1, 1), TextTruncate = Enum.TextTruncate.None })
+	return f
+end
+-- a rounded tile with a hash colour and a short label (towers in tables, loadout cards)
+function U.Avatar(parent, text, color, size, props)
+	props = props or {}
+	props.Parent = parent
+	props.BackgroundColor3 = color
+	props.BackgroundTransparency = 0.8
+	props.Size = UDim2.fromOffset(size, size)
+	local f = U.Frame(props)
+	U.Corner(math.floor(size * 0.28)).Parent = f
+	U.Stroke(0.6, color, 1).Parent = f
+	local l = U.Text({ Parent = f, Text = text, Font = T.Black, TextSize = math.floor(size * 0.4), TextColor3 = color:Lerp(T.White, 0.35), TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.fromScale(1, 1), TextTruncate = Enum.TextTruncate.None })
+	return f, l
+end
+function U.Initials(name)
+	name = tostring(name or "?")
+	local a, b = string.match(name, "^(%w)%w*%s+(%w)")
+	if a then return string.upper(a .. b) end
+	return string.upper(string.sub(name, 1, 1)) .. string.lower(string.sub(name, 2, 2))
+end
+
+--// ----------------------------------------------------------
+--// ICONS  (drawn from frames, so they look the same on every client)
+--// ----------------------------------------------------------
+App.ICONS = {}
+local function iconPart(box, x, y, w, h, r, ring)
+	local f = U.Frame({ Parent = box, BackgroundColor3 = T.Sub, BackgroundTransparency = ring and 1 or 0, Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h) })
+	if r then U.Corner(r).Parent = f end
+	local st
+	if ring then
+		st = U.Stroke(0, T.Sub, ring)
+		st.Parent = f
+	end
+	return { F = f, S = st }
+end
+function App.ICONS.overview(b) return { iconPart(b, 0, 0, 7, 7, 2), iconPart(b, 9, 0, 7, 7, 2), iconPart(b, 0, 9, 7, 7, 2), iconPart(b, 9, 9, 7, 7, 2) } end
+function App.ICONS.towers(b) return { iconPart(b, 1, 8, 4, 8, 1), iconPart(b, 6, 2, 4, 14, 1), iconPart(b, 11, 5, 4, 11, 1) } end
+function App.ICONS.loadout(b) return { iconPart(b, 0, 1, 3, 3, 1), iconPart(b, 5, 1, 11, 3, 1), iconPart(b, 0, 6.5, 3, 3, 1), iconPart(b, 5, 6.5, 11, 3, 1), iconPart(b, 0, 12, 3, 3, 1), iconPart(b, 5, 12, 11, 3, 1) } end
+function App.ICONS.replace(b) return { iconPart(b, 1.5, 1.5, 13, 13, UDim.new(1, 0), 2), iconPart(b, 10, 0, 6, 6, UDim.new(1, 0)) } end
+function App.ICONS.abilities(b) return { iconPart(b, 0.5, 0.5, 15, 15, UDim.new(1, 0), 1.5), iconPart(b, 4.5, 4.5, 7, 7, UDim.new(1, 0)) } end
+function App.ICONS.match(b) return { iconPart(b, 2, 1, 2, 14, 1), iconPart(b, 4, 1, 10, 7, 2) } end
+function App.ICONS.players(b) return { iconPart(b, 4.5, 0, 7, 7, UDim.new(1, 0)), iconPart(b, 1.5, 9, 13, 7, 3) } end
+function App.ICONS.settings(b)
+	return { iconPart(b, 0, 2.5, 16, 2, 1), iconPart(b, 0, 7, 16, 2, 1), iconPart(b, 0, 11.5, 16, 2, 1),
+		iconPart(b, 2, 1, 5, 5, UDim.new(1, 0)), iconPart(b, 9, 5.5, 5, 5, UDim.new(1, 0)), iconPart(b, 5, 10, 5, 5, UDim.new(1, 0)) }
+end
+function App.ICONS.about(b)
+	local parts = { iconPart(b, 0.5, 0.5, 15, 15, UDim.new(1, 0), 1.5), iconPart(b, 7, 3.5, 2, 2, 1), iconPart(b, 7, 7, 2, 6, 1) }
+	return parts
+end
+function App.Icon(kind, parent, props)
+	props = props or {}
+	props.Parent = parent
+	props.Size = UDim2.fromOffset(16, 16)
+	local box = U.Frame(props)
+	local parts = App.ICONS[kind] and App.ICONS[kind](box) or {}
+	local function set(c)
+		for _, p in ipairs(parts) do
+			if p.S then p.S.Color = c else p.F.BackgroundColor3 = c end
+		end
+	end
+	return box, set
+end
 
 --// ----------------------------------------------------------
 --// WINDOW SHELL
 --// ----------------------------------------------------------
-App.Holder = U.New("Frame", {
-	Parent = App.Root, BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-	Size = UDim2.fromOffset(App.W, App.H),
-})
-if type(Cfg.WinPos) == "table" and #Cfg.WinPos == 4 then
+function App.WinSize() local s = App.SIZES[Cfg.Zoomed and 2 or 1] return s[1], s[2] end
+App.Holder = U.Frame({ Parent = App.Root, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(App.WinSize()) })
+if type(Cfg.WinPos) == "table" and #Cfg.WinPos == 4 and type(Cfg.WinPos[1]) == "number" then
 	App.Holder.Position = UDim2.new(Cfg.WinPos[1], Cfg.WinPos[2], Cfg.WinPos[3], Cfg.WinPos[4])
 end
 App.Scale = U.New("UIScale", { Parent = App.Holder })
 App.Shadow = U.New("ImageLabel", {
 	Parent = App.Holder, BackgroundTransparency = 1, Image = "rbxassetid://6014261993", ImageColor3 = Color3.new(0, 0, 0),
-	ImageTransparency = 0.35, ScaleType = Enum.ScaleType.Slice, SliceCenter = Rect.new(49, 49, 450, 450),
-	AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 8), Size = UDim2.new(1, 70, 1, 70),
+	ImageTransparency = 0.3, ScaleType = Enum.ScaleType.Slice, SliceCenter = Rect.new(49, 49, 450, 450),
+	AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 10), Size = UDim2.new(1, 80, 1, 80),
 })
-App.Win = U.New("Frame", { Parent = App.Holder, BackgroundColor3 = T.Win, BackgroundTransparency = 0.03, Size = UDim2.fromScale(1, 1) }, { U.Corner(12) })
-U.Stroke(0.86, T.White, 1).Parent = App.Win
+App.Win = U.Frame({ Parent = App.Holder, BackgroundColor3 = T.Bg, BackgroundTransparency = 0.02, Size = UDim2.fromScale(1, 1) })
+U.Corner(14).Parent = App.Win
+U.Stroke(0.88).Parent = App.Win
 
--- sidebar (vibrancy-ish: lighter, slightly translucent)
-App.Side = U.New("Frame", { Parent = App.Win, BackgroundColor3 = T.Side, BackgroundTransparency = 0.04, Size = UDim2.new(0, App.SIDE, 1, 0) }, { U.Corner(12) })
-U.New("Frame", { Parent = App.Side, BorderSizePixel = 0, BackgroundColor3 = T.Side, BackgroundTransparency = 0.04, AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, 12, 1, 0) })
-U.Line(App.Win, true, { Position = UDim2.fromOffset(App.SIDE, 0), BackgroundTransparency = 0.88 })
-App.SideHead = U.Text({ Class = "TextButton", Parent = App.Side, Text = "", Size = UDim2.new(1, 0, 0, 48) })
+-- sidebar
+App.Side = U.Frame({ Parent = App.Win, BackgroundColor3 = T.Side, BackgroundTransparency = 0, Size = UDim2.new(0, App.SIDE, 1, 0) })
+U.Corner(14).Parent = App.Side
+U.Frame({ Parent = App.Side, BackgroundColor3 = T.Side, BackgroundTransparency = 0, AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, 14, 1, 0) })
+U.Line(App.Win, true, { Position = UDim2.fromOffset(App.SIDE, 0), BackgroundTransparency = 0.92 })
+App.SideHead = U.Text({ Class = "TextButton", Parent = App.Side, Text = "", Size = UDim2.new(1, 0, 0, 100) })
 
 -- content column
-App.Content = U.New("Frame", { Parent = App.Win, BackgroundTransparency = 1, Position = UDim2.fromOffset(App.SIDE + 1, 0), Size = UDim2.new(1, -App.SIDE - 1, 1, 0) })
-App.Status = U.New("Frame", { Parent = App.Content, BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 28) })
-U.Line(App.Status, false, { BackgroundTransparency = 0.9 })
-App.StatusL = U.Text({ Parent = App.Status, Text = "", Font = T.Regular, TextSize = 11, TextColor3 = T.Sec, RichText = true, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(0.6, -14, 1, 0) })
+App.Content = U.Frame({ Parent = App.Win, Position = UDim2.fromOffset(App.SIDE + 1, 0), Size = UDim2.new(1, -App.SIDE - 1, 1, 0), ClipsDescendants = true })
+App.Status = U.Frame({ Parent = App.Content, AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, App.BAR) })
+U.Line(App.Status, false, { BackgroundTransparency = 0.93 })
+App.StatusL = U.Text({ Parent = App.Status, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, RichText = true, Position = UDim2.fromOffset(20, 0), Size = UDim2.new(0.4, -20, 1, 0) })
 App.StatusR = U.Text({
-	Parent = App.Status, Text = "", Font = T.Regular, TextSize = 11, TextColor3 = T.Sec, RichText = true, TextXAlignment = Enum.TextXAlignment.Right,
-	AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 0), Size = UDim2.new(0.4, -14, 1, 0),
+	Parent = App.Status, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, RichText = true, TextXAlignment = Enum.TextXAlignment.Right,
+	AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -18, 0, 0), Size = UDim2.new(0.6, -18, 1, 0),
 })
 
--- dragging (sidebar header + every page's toolbar)
+-- dragging (sidebar top + every page header). The window can't be left off screen.
+function App.ClampWindow()
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+	local vp = cam.ViewportSize
+	local s = App.Scale.Scale
+	local w, h = App.Holder.Size.X.Offset * s, App.Holder.Size.Y.Offset * s
+	local p = App.Holder.Position
+	local cx = p.X.Scale * vp.X + p.X.Offset
+	local cy = p.Y.Scale * vp.Y + p.Y.Offset
+	cx = math.clamp(cx, 90 - w / 2, vp.X - 90 + w / 2)
+	cy = math.clamp(cy, h / 2, math.max(h / 2, vp.Y - 60 + h / 2))
+	App.Holder.Position = UDim2.new(0.5, cx - vp.X * 0.5, 0.5, cy - vp.Y * 0.5)
+end
 function App.SavePos()
 	local p = App.Holder.Position
 	Cfg.WinPos = { p.X.Scale, p.X.Offset, p.Y.Scale, p.Y.Offset }
@@ -2533,6 +2879,7 @@ function U.Drag(handle)
 				if input.UserInputState == Enum.UserInputState.End then
 					App.DragFrom = nil
 					c:Disconnect()
+					App.ClampWindow()
 					App.SavePos()
 				end
 			end)
@@ -2548,31 +2895,34 @@ On(S.UserInputService.InputChanged, function(input)
 end)
 U.Drag(App.SideHead)
 
--- fit to small screens
+-- fit to the screen, times the interface size you picked in Settings
 function App.Fit()
 	local cam = workspace.CurrentCamera
 	if not cam then return end
 	local vp = cam.ViewportSize
-	local w, h = App.Holder.Size.X.Offset, App.Holder.Size.Y.Offset
-	App.BaseScale = math.clamp(math.min((vp.X - 40) / w, (vp.Y - 40) / h), 0.5, 1)
+	local w, h = App.WinSize()
+	local want = tonumber(Cfg.UIScale) or 1
+	App.BaseScale = math.clamp(math.min(want, (vp.X - 40) / w, (vp.Y - 40) / h), 0.45, 1.5)
 	App.Scale.Scale = App.BaseScale
+	App.ClampWindow()
+	if App.ClampHud then App.ClampHud() end
 end
 App.Fit()
 if workspace.CurrentCamera then On(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"), App.Fit) end
 
 --// ----------------------------------------------------------
---// TRAFFIC LIGHTS
+--// TRAFFIC LIGHTS + BRAND
 --// ----------------------------------------------------------
 App.TL = {}
 App.QuitArmed = 0
-for i, spec in ipairs({ { T.Red, "x", Color3.fromRGB(90, 10, 5) }, { T.Yellow, "-", Color3.fromRGB(100, 60, 0) }, { T.Green, "+", Color3.fromRGB(0, 80, 10) } }) do
+for i, spec in ipairs({ { rgb(255, 95, 87), "×", rgb(90, 10, 5) }, { rgb(254, 188, 46), "–", rgb(100, 60, 0) }, { rgb(40, 200, 64), "+", rgb(0, 80, 10) } }) do
 	local b = U.Text({
 		Class = "TextButton", Parent = App.SideHead, Text = "", Font = T.Black, TextSize = 11, TextColor3 = spec[3],
 		TextXAlignment = Enum.TextXAlignment.Center, BackgroundColor3 = spec[1], BackgroundTransparency = 0,
-		Position = UDim2.fromOffset(16 + (i - 1) * 20, 18), Size = UDim2.fromOffset(12, 12),
+		Position = UDim2.fromOffset(18 + (i - 1) * 20, 18), Size = UDim2.fromOffset(12, 12), TextTruncate = Enum.TextTruncate.None,
 	})
 	U.Corner(UDim.new(1, 0)).Parent = b
-	U.Stroke(0.75, Color3.new(0, 0, 0), 1).Parent = b
+	U.Stroke(0.8, Color3.new(0, 0, 0), 1).Parent = b
 	b:SetAttribute("Glyph", spec[2])
 	b.MouseEnter:Connect(function() for _, x in ipairs(App.TL) do x.Text = x:GetAttribute("Glyph") end end)
 	b.MouseLeave:Connect(function() for _, x in ipairs(App.TL) do x.Text = "" end end)
@@ -2581,186 +2931,502 @@ end
 App.TL[1].MouseButton1Click:Connect(function()
 	if os.clock() - App.QuitArmed < 2.5 then G.Eleven.Unload() return end
 	App.QuitArmed = os.clock()
-	App.Flash("Click the red button again to quit Eleven  (or press " .. Cfg.UnloadKey .. ")", T.Red)
+	App.Flash("Click the red button again to quit Eleven (or press " .. Cfg.UnloadKey .. ")", T.Bad)
 end)
 App.TL[2].MouseButton1Click:Connect(function() App.Minimize() end)
-App.TL[3].MouseButton1Click:Connect(function()
-	App.Zoomed = not App.Zoomed
-	local w, h = App.Zoomed and 1060 or App.W, App.Zoomed and 660 or App.H
-	U.Tween(App.Holder, 0.35, { Size = UDim2.fromOffset(w, h) })
+App.TL[3].MouseButton1Click:Connect(function() App.SetZoom(not Cfg.Zoomed) end)
+function App.SetZoom(z)
+	Cfg.Zoomed = z and true or false
+	Store.Save()
+	U.Tween(App.Holder, 0.35, { Size = UDim2.fromOffset(App.WinSize()) })
 	task.delay(0.36, App.Fit)
-end)
-
---// ----------------------------------------------------------
---// SIDEBAR NAV
---// ----------------------------------------------------------
-U.Text({ Parent = App.Side, Text = "ELEVEN", Font = T.Bold, TextSize = 11, TextColor3 = T.Ter, Position = UDim2.fromOffset(18, 56), Size = UDim2.fromOffset(120, 14) })
-App.NavList = U.New("Frame", { Parent = App.Side, BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 74), Size = UDim2.new(1, -20, 0, 200) })
-U.List(Enum.FillDirection.Vertical, 2).Parent = App.NavList
-App.NAV = {
-	{ "Towers", "#", T.Accent },
-	{ "Loadout", "≡", Color3.fromRGB(255, 159, 10) },
-	{ "Auto-replace", "↻", Color3.fromRGB(48, 209, 88) },
-	{ "Abilities", "A", Color3.fromRGB(255, 69, 58) },
-	{ "Match", "W", Color3.fromRGB(191, 90, 242) },
-	{ "Players", "P", Color3.fromRGB(90, 200, 250) },
-	{ "Settings", "•••", Color3.fromRGB(142, 142, 147) },
-	{ "About", "i", Color3.fromRGB(100, 160, 230) },
-}
-for i, spec in ipairs(App.NAV) do
-	local name = spec[1]
-	local b = U.Text({ Class = "TextButton", Parent = App.NavList, Text = "", BackgroundColor3 = T.Accent, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = i })
-	U.Corner(6).Parent = b
-	local tile = U.New("Frame", { Parent = b, BackgroundColor3 = spec[3], Position = UDim2.fromOffset(8, 5), Size = UDim2.fromOffset(20, 20) }, { U.Corner(5) })
-	U.New("UIGradient", { Rotation = 90, Transparency = NumberSequence.new(0, 0.2), Parent = tile })
-	U.Text({ Parent = tile, Text = spec[2], Font = T.Black, TextSize = 10, TextColor3 = T.White, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.fromScale(1, 1), TextTruncate = Enum.TextTruncate.None })
-	local label = U.Text({ Parent = b, Text = name, Font = T.Font, TextSize = 13, TextColor3 = T.Label, Position = UDim2.fromOffset(36, 0), Size = UDim2.new(1, -80, 1, 0) })
-	local badge = U.Text({
-		Parent = b, Text = "", Font = T.Font, TextSize = 11, TextColor3 = T.Sec, TextXAlignment = Enum.TextXAlignment.Right,
-		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 0), Size = UDim2.new(0, 40, 1, 0),
-	})
-	b.MouseEnter:Connect(function() if Cfg.Page ~= name then U.Tween(b, 0.12, { BackgroundTransparency = 0.94 }) end end)
-	b.MouseLeave:Connect(function() if Cfg.Page ~= name then U.Tween(b, 0.18, { BackgroundTransparency = 1 }) end end)
-	b.MouseButton1Click:Connect(function() App.Go(name) end)
-	App.Nav[name] = { Btn = b, Label = label, Badge = badge, Tile = tile }
-	b.BackgroundColor3 = T.White
+	task.delay(0.4, function() Reg.Dirty = true end)
 end
 
--- spy status card at the bottom of the sidebar
-App.SpyCard = U.New("Frame", {
-	Parent = App.Side, BackgroundColor3 = T.White, BackgroundTransparency = 0.955, AnchorPoint = Vector2.new(0, 1),
-	Position = UDim2.new(0, 12, 1, -12), Size = UDim2.new(1, -24, 0, 54),
-}, { U.Corner(9) })
-U.Stroke(0.93, T.White, 1).Parent = App.SpyCard
-U.Text({ Parent = App.SpyCard, Text = "Tower List", Font = T.Bold, TextSize = 12, TextColor3 = T.Label, Position = UDim2.fromOffset(12, 9), Size = UDim2.new(1, -24, 0, 15) })
-App.SpyDot = U.New("Frame", { Parent = App.SpyCard, BackgroundColor3 = T.Ter, Position = UDim2.fromOffset(12, 32), Size = UDim2.fromOffset(7, 7) }, { U.Corner(UDim.new(1, 0)) })
-App.SpyText = U.Text({ Parent = App.SpyCard, Text = "", Font = T.Regular, TextSize = 11, TextColor3 = T.Sec, Position = UDim2.fromOffset(25, 27), Size = UDim2.new(1, -36, 0, 16) })
+do
+	local logo = U.Logo(App.SideHead, 36, { Position = UDim2.fromOffset(16, 50) })
+	logo.Name = "Logo"
+	U.Text({ Parent = App.SideHead, Text = "Eleven", Font = T.Black, TextSize = 17, TextColor3 = T.Text, Position = UDim2.fromOffset(62, 50), Size = UDim2.fromOffset(80, 20), AutomaticSize = Enum.AutomaticSize.X })
+	local ver = U.Text({
+		Parent = App.SideHead, Text = VERSION, Font = T.Bold, TextSize = 10, TextColor3 = T.Accent, TextXAlignment = Enum.TextXAlignment.Center,
+		BackgroundColor3 = T.Accent, BackgroundTransparency = 0.82, Position = UDim2.fromOffset(126, 52), Size = UDim2.fromOffset(0, 17),
+		AutomaticSize = Enum.AutomaticSize.X, TextTruncate = Enum.TextTruncate.None,
+	})
+	U.Corner(UDim.new(1, 0)).Parent = ver
+	U.Pad(0, 6, 0, 6).Parent = ver
+	Theme.Bind(ver, "TextColor3", function() return T.AccentHi end)
+	Theme.Bind(ver, "BackgroundColor3", function() return T.Accent end)
+	U.Text({ Parent = App.SideHead, Text = "Tower Defense X", Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, Position = UDim2.fromOffset(62, 70), Size = UDim2.fromOffset(150, 16) })
+end
+
+--// ----------------------------------------------------------
+--// SIDEBAR NAV  (items placed by hand so the selection highlight can glide between them)
+--// ----------------------------------------------------------
+App.NAV = {
+	{ "Overview", "overview", "General" }, { "Towers", "towers" }, { "Loadout", "loadout" },
+	{ "Auto-replace", "replace", "Automation" }, { "Abilities", "abilities" },
+	{ "Match", "match", "Match" }, { "Players", "players" },
+	{ "Settings", "settings", "Eleven" }, { "About", "about" },
+}
+App.NavList = U.Frame({ Parent = App.Side, Position = UDim2.fromOffset(10, 104), Size = UDim2.new(1, -20, 1, -180), ClipsDescendants = true })
+App.NavSel = U.Frame({ Parent = App.NavList, BackgroundColor3 = T.Accent, BackgroundTransparency = 0.84, Size = UDim2.new(1, 0, 0, 30), ZIndex = 1 })
+U.Corner(8).Parent = App.NavSel
+Theme.Bind(App.NavSel, "BackgroundColor3", function() return T.Accent end)
+do
+	local bar = U.Frame({ Parent = App.NavSel, BackgroundColor3 = T.Accent, BackgroundTransparency = 0, Position = UDim2.new(0, 0, 0.5, -7), Size = UDim2.fromOffset(3, 14) })
+	U.Corner(UDim.new(1, 0)).Parent = bar
+	Theme.Bind(bar, "BackgroundColor3", function() return T.Accent end)
+	local y = 0
+	for i, spec in ipairs(App.NAV) do
+		local name, icon, group = spec[1], spec[2], spec[3]
+		if group then
+			if i > 1 then y += 8 end
+			U.Text({ Parent = App.NavList, Text = string.upper(group), Font = T.Bold, TextSize = 10, TextColor3 = T.Muted, Position = UDim2.fromOffset(10, y), Size = UDim2.new(1, -20, 0, 16), ZIndex = 2 })
+			y += 18
+		end
+		local b = U.Text({ Class = "TextButton", Parent = App.NavList, Text = "", BackgroundColor3 = T.White, BackgroundTransparency = 1, Position = UDim2.fromOffset(0, y), Size = UDim2.new(1, 0, 0, 30), ZIndex = 2 })
+		U.Corner(8).Parent = b
+		local _, setIcon = App.Icon(icon, b, { Position = UDim2.new(0, 11, 0.5, -8), ZIndex = 3 })
+		local label = U.Text({ Parent = b, Text = name, Font = T.Font, TextSize = 13, TextColor3 = T.Sub, Position = UDim2.fromOffset(36, 0), Size = UDim2.new(1, -84, 1, 0), ZIndex = 3 })
+		local badge = U.Text({
+			Parent = b, Text = "", Font = T.Bold, TextSize = 11, TextColor3 = T.Sub, TextXAlignment = Enum.TextXAlignment.Center,
+			BackgroundColor3 = T.White, BackgroundTransparency = 0.92, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0),
+			Size = UDim2.fromOffset(0, 18), AutomaticSize = Enum.AutomaticSize.X, Visible = false, ZIndex = 3, TextTruncate = Enum.TextTruncate.None,
+		})
+		U.Corner(UDim.new(1, 0)).Parent = badge
+		U.Pad(0, 6, 0, 6).Parent = badge
+		local dot = U.Frame({ Parent = b, BackgroundColor3 = T.Muted, BackgroundTransparency = 0, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(7, 7), Visible = false, ZIndex = 3 })
+		U.Corner(UDim.new(1, 0)).Parent = dot
+		local item = { Btn = b, Label = label, Badge = badge, Dot = dot, SetIcon = setIcon, Y = y }
+		App.Nav[name] = item
+		b.MouseEnter:Connect(function() item.Hover = true App.PaintNav() end)
+		b.MouseLeave:Connect(function() item.Hover = false App.PaintNav() end)
+		b.MouseButton1Click:Connect(function() App.Go(name) end)
+		y += 32
+	end
+	App.NavHeight = y
+end
+function App.PaintNav()
+	for n, item in pairs(App.Nav) do
+		local sel = n == Cfg.Page
+		item.Btn.BackgroundTransparency = (not sel and item.Hover) and 0.95 or 1
+		item.Label.TextColor3 = sel and T.Text or (item.Hover and T.Text or T.Sub)
+		item.Label.Font = sel and T.Bold or T.Font
+		item.SetIcon(sel and T.AccentHi or (item.Hover and T.Text or T.Muted))
+	end
+end
+Theme.Paint(App.NavList, App.PaintNav)
+-- badge text / colour, or a status dot
+function App.NavBadge(name, text, color)
+	local item = App.Nav[name]
+	if not item then return end
+	item.Badge.Visible = text ~= nil and text ~= ""
+	if text and item.Badge.Text ~= text then item.Badge.Text = text end
+	item.Badge.TextColor3 = color or T.Sub
+	item.Badge.BackgroundColor3 = color or T.White
+	item.Badge.BackgroundTransparency = color and 0.84 or 0.92
+end
+function App.NavDot(name, color)
+	local item = App.Nav[name]
+	if not item then return end
+	item.Dot.Visible = color ~= nil and not item.Badge.Visible
+	if color then item.Dot.BackgroundColor3 = color end
+end
+
+-- live status card at the bottom of the sidebar
+App.SideCard = U.Card(App.Side, nil, { AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 12, 1, -12), Size = UDim2.new(1, -24, 0, 62), AutomaticSize = Enum.AutomaticSize.None })
+U.Pad(10, 12, 10, 12).Parent = App.SideCard
+U.List(Enum.FillDirection.Vertical, 6).Parent = App.SideCard
+function App.SideRow(order, title)
+	local r = U.Frame({ Parent = App.SideCard, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = order })
+	local dot = U.Frame({ Parent = r, BackgroundColor3 = T.Muted, BackgroundTransparency = 0, Position = UDim2.new(0, 0, 0.5, -3), Size = UDim2.fromOffset(6, 6) })
+	U.Corner(UDim.new(1, 0)).Parent = dot
+	U.Text({ Parent = r, Text = title, Font = T.Font, TextSize = 12, TextColor3 = T.Text, Position = UDim2.fromOffset(13, 0), Size = UDim2.new(0.55, -13, 1, 0) })
+	local v = U.Text({ Parent = r, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.new(0.45, 0, 1, 0) })
+	return { Dot = dot, Value = v }
+end
+App.SideList = App.SideRow(1, "Tower list")
+App.SideHook = App.SideRow(2, "Remote hook")
 
 --// ----------------------------------------------------------
 --// PAGES
 --// ----------------------------------------------------------
-function App.NewPage(name, title)
-	local p = {}
-	p.Frame = U.New("Frame", { Parent = App.Content, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, -28), Visible = false })
-	p.Bar = U.Text({ Class = "TextButton", Parent = p.Frame, Text = "", Size = UDim2.new(1, 0, 0, 52) })
+function App.NewPage(name, title, sub)
+	local p = { Name = name }
+	p.Frame = U.Frame({ Parent = App.Content, Size = UDim2.new(1, 0, 1, -App.BAR), Visible = false })
+	p.Bar = U.Text({ Class = "TextButton", Parent = p.Frame, Text = "", Size = UDim2.new(1, 0, 0, 64) })
 	U.Drag(p.Bar)
-	p.Title = U.Text({ Parent = p.Bar, Text = title, Font = T.Bold, TextSize = 15, TextColor3 = T.Label, Position = UDim2.fromOffset(18, 9), Size = UDim2.fromOffset(260, 20) })
-	p.Sub = U.Text({ Parent = p.Bar, Text = "", Font = T.Regular, TextSize = 11, TextColor3 = T.Sec, Position = UDim2.fromOffset(18, 29), Size = UDim2.new(0.45, 0, 0, 14) })
-	p.Tools = U.New("Frame", {
-		Parent = p.Bar, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.new(0.6, 0, 0, 26),
-	})
+	p.Title = U.Text({ Parent = p.Bar, Text = title, Font = T.Black, TextSize = 19, TextColor3 = T.Text, Position = UDim2.fromOffset(22, 12), Size = UDim2.new(0.5, -22, 0, 24) })
+	p.Sub = U.Text({ Parent = p.Bar, Text = sub or "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(22, 37), Size = UDim2.new(0.55, -22, 0, 15) })
+	p.Tools = U.Frame({ Parent = p.Bar, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -20, 0.5, 0), Size = UDim2.new(0.5, 0, 0, 30) })
 	U.List(Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center).Parent = p.Tools
-	U.Line(p.Frame, false, { Position = UDim2.fromOffset(0, 52) })
-	p.Body = U.New("Frame", { Parent = p.Frame, BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 53), Size = UDim2.new(1, 0, 1, -53) })
+	U.Line(p.Frame, false, { Position = UDim2.fromOffset(0, 64) })
+	p.Body = U.Frame({ Parent = p.Frame, Position = UDim2.fromOffset(0, 65), Size = UDim2.new(1, 0, 1, -65) })
 	App.Pages[name] = p
 	return p
 end
-function U.Scroll(parent, props)
-	props = props or {}
-	props.Parent = parent
-	props.BackgroundTransparency = 1
-	props.BorderSizePixel = 0
-	props.CanvasSize = UDim2.new()
-	props.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	props.ScrollBarThickness = 4
-	props.ScrollBarImageColor3 = T.Sec
-	props.ScrollBarImageTransparency = 0.4
-	props.Size = props.Size or UDim2.fromScale(1, 1)
-	return U.New("ScrollingFrame", props)
+function App.ScrollPage(name, title, sub)
+	local p = App.NewPage(name, title, sub)
+	p.Scroll = U.Scroll(p.Body)
+	U.Pad(18, 22, 22, 22).Parent = p.Scroll
+	U.List(Enum.FillDirection.Vertical, 14).Parent = p.Scroll
+	return p
 end
 function App.Go(name)
-	if not App.Pages[name] then name = "Towers" end
+	if not App.Pages[name] then name = "Overview" end
+	local changed = Cfg.Page ~= name
 	Cfg.Page = name
-	Store.Save()
-	for n, p in pairs(App.Pages) do p.Frame.Visible = n == name end
-	for n, nav in pairs(App.Nav) do
-		local sel = n == name
-		nav.Btn.BackgroundColor3 = sel and T.Accent or T.White
-		nav.Btn.BackgroundTransparency = sel and 0.2 or 1
-		nav.Label.TextColor3 = sel and T.White or T.Label
-		nav.Badge.TextColor3 = sel and T.White or T.Sec
+	if changed then Store.Save() end
+	for n, p in pairs(App.Pages) do
+		local show = n == name
+		if show and (changed or not p.Frame.Visible) then
+			p.Frame.Position = UDim2.fromOffset(0, 10)
+			U.Tween(p.Frame, 0.28, { Position = UDim2.fromOffset(0, 0) })
+		end
+		p.Frame.Visible = show
 	end
+	local item = App.Nav[name]
+	if item then
+		if changed then U.Tween(App.NavSel, 0.3, { Position = UDim2.fromOffset(0, item.Y) }) else App.NavSel.Position = UDim2.fromOffset(0, item.Y) end
+	end
+	App.PaintNav()
+	if App.PageUpdate[name] then U.Safe("page " .. name, App.PageUpdate[name]) end
+end
+App.PageUpdate = {}
+App.Switches, App.SwitchAfter = {}, {}
+-- an on/off option row bound to a saved setting
+function App.OptionSwitch(parent, title, desc, key, order, after)
+	local _, slot = U.OptionRow(parent, title, desc, order, 44)
+	App.SwitchAfter[key] = after
+	local set = U.Switch(slot, Cfg[key], function(v) App.SetOption(key, v, true) end)
+	App.Switches[key] = App.Switches[key] or {}
+	table.insert(App.Switches[key], set)
+end
+-- change a saved on/off option from anywhere (a switch, the status card, the overview) and keep every switch in step
+function App.SetOption(key, v, fromSwitch)
+	Cfg[key] = v
+	Store.Save()
+	Reg.Dirty = true
+	for _, set in ipairs(App.Switches[key] or {}) do pcall(set, v) end
+	local after = App.SwitchAfter[key]
+	if after then U.Safe("option " .. key, after, v) end
+end
+function App.BindSwitch(key, set)
+	App.Switches[key] = App.Switches[key] or {}
+	table.insert(App.Switches[key], set)
+end
+-- what auto-replace / auto-ability do when switched
+App.SwitchAfter.AutoReplace = function(v)
+	if v then
+		if not Hash.InstallSpy() then App.Flash("No remote hook on this executor - only towers seen at low health get replaced", T.Warn) end
+		App.Flash(AR.Tpl and "Auto-replace is on" or "Auto-replace is on. Place one tower by hand so it learns how.", T.Good)
+	else
+		for _, q in ipairs(AR.Queue) do q.Cancelled = true end
+		AR.Queue = {}
+		App.Flash("Auto-replace is off", T.Sub)
+	end
+end
+App.SwitchAfter.AutoAbility = function(v) App.Flash(v and "Auto-ability is on" or "Auto-ability is off", v and T.Good or T.Sub) end
+
+--// ==========================================================
+--// PAGE: OVERVIEW
+--// ==========================================================
+App.PO = App.ScrollPage("Overview", "Overview", "Your match at a glance")
+do
+	local sc = App.PO.Scroll
+	local tiles = U.Frame({ Parent = sc, Size = UDim2.new(1, 0, 0, 92), LayoutOrder = 1 })
+	U.New("UIGridLayout", { Parent = tiles, CellSize = UDim2.new(0.25, -9, 0, 92), CellPadding = UDim2.fromOffset(12, 12), SortOrder = Enum.SortOrder.LayoutOrder })
+	App.OWave = U.Stat(tiles, "Wave", 1)
+	App.OCash = U.Stat(tiles, "Cash", 2)
+	App.OBase = U.Stat(tiles, "Base health", 3)
+	App.OTowers = U.Stat(tiles, "Your towers", 4)
+
+	-- automation cards
+	local row = U.Frame({ Parent = sc, Size = UDim2.new(1, 0, 0, 178), LayoutOrder = 2 })
+	U.List(Enum.FillDirection.Horizontal, 12).Parent = row
+	local function autoCard(order, icon, title, key, page)
+		local c = U.Card(row, order, { Size = UDim2.new(0.5, -6, 1, 0), AutomaticSize = Enum.AutomaticSize.None })
+		U.Pad(16).Parent = c
+		local tile = U.Frame({ Parent = c, BackgroundColor3 = T.Accent, BackgroundTransparency = 0.82, Size = UDim2.fromOffset(32, 32) })
+		U.Corner(9).Parent = tile
+		Theme.Bind(tile, "BackgroundColor3", function() return T.Accent end)
+		local _, setIcon = App.Icon(icon, tile, { Position = UDim2.fromOffset(8, 8) })
+		Theme.Paint(tile, function() setIcon(T.AccentHi) end)
+		U.Text({ Parent = c, Text = title, Font = T.Bold, TextSize = 15, TextColor3 = T.Text, Position = UDim2.fromOffset(44, -1), Size = UDim2.new(1, -100, 0, 18) })
+		local state = U.Text({ Parent = c, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(44, 18), Size = UDim2.new(1, -100, 0, 15) })
+		local holder = U.Frame({ Parent = c, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 5), Size = UDim2.fromOffset(40, 22) })
+		App.BindSwitch(key, (U.Switch(holder, Cfg[key], function(v) App.SetOption(key, v, true) end)))
+		local lines = U.Frame({ Parent = c, Position = UDim2.fromOffset(0, 46), Size = UDim2.new(1, 0, 1, -82) })
+		U.List(Enum.FillDirection.Vertical, 4).Parent = lines
+		local rows = {}
+		for i = 1, 3 do
+			local r = U.Frame({ Parent = lines, Size = UDim2.new(1, 0, 0, 20), LayoutOrder = i, Visible = false })
+			local t = U.Text({ Parent = r, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Text, Size = UDim2.new(1, -96, 1, 0) })
+			local pill = U.Pill(r, "", T.Sub)
+			pill.AnchorPoint = Vector2.new(1, 0.5)
+			pill.Position = UDim2.new(1, 0, 0.5, 0)
+			rows[i] = { Row = r, Text = t, Pill = pill }
+		end
+		local foot = U.Text({ Parent = c, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0), Size = UDim2.new(1, -110, 0, 24) })
+		local open = U.Button(c, "Open", "ghost", function() App.Go(page) end, 70)
+		open.AnchorPoint = Vector2.new(1, 1)
+		open.Position = UDim2.new(1, 4, 1, 3)
+		return { State = state, Rows = rows, Foot = foot }
+	end
+	App.OAR = autoCard(1, "replace", "Auto-replace", "AutoReplace", "Auto-replace")
+	App.OAB = autoCard(2, "abilities", "Auto-ability", "AutoAbility", "Abilities")
+
+	-- recent activity
+	local act = U.Panel(sc, 3, 6)
+	local _, slot = U.Section(act, "Recent activity", 1, true)
+	U.Button(slot, "Clear", "ghost", function() table.clear(Con.Activity) Con.Rev += 1 end, 60)
+	App.OActList = U.Frame({ Parent = act, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
+	U.List(Enum.FillDirection.Vertical, 2).Parent = App.OActList
+	App.OActRows = {}
+
+	-- how Eleven is connected to the game
+	local sys = U.Panel(sc, 4, 10)
+	U.Section(sys, "Connection", 1)
+	local chips = U.Frame({ Parent = sys, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
+	local lay = U.List(Enum.FillDirection.Horizontal, 8)
+	pcall(function() lay.Wraps = true end)
+	lay.Parent = chips
+	App.OChips = {
+		List = U.Chip(chips, "Tower list", T.Muted, 1), Hook = U.Chip(chips, "Remote hook", T.Muted, 2),
+		Format = U.Chip(chips, "Placement", T.Muted, 3), Game = U.Chip(chips, "Game data", T.Muted, 4),
+	}
+end
+App.ACT_COLORS = { replaced = "Good", died = "Bad", sold = "Sub", upgraded = "Accent", ability = "Info", warn = "Warn", info = "Muted" }
+function App.RenderActivity()
+	for _, r in ipairs(App.OActRows) do r:Destroy() end
+	App.OActRows = {}
+	if #Con.Activity == 0 then
+		local f = U.Empty(App.OActList, "Nothing yet", "Replacements, deaths, upgrades and abilities show up here.", 1, 92)
+		table.insert(App.OActRows, f)
+		return
+	end
+	for i = 1, math.min(8, #Con.Activity) do
+		local a = Con.Activity[i]
+		local r = U.Frame({ Parent = App.OActList, Size = UDim2.new(1, 0, 0, 24), LayoutOrder = i })
+		U.Text({ Parent = r, Text = a.Clock, Font = T.Mono, TextSize = 11, TextColor3 = T.Muted, Size = UDim2.new(0, 44, 1, 0) })
+		local col = T[App.ACT_COLORS[a.Kind] or "Muted"] or T.Muted
+		local dot = U.Frame({ Parent = r, BackgroundColor3 = col, BackgroundTransparency = 0, Position = UDim2.new(0, 50, 0.5, -3), Size = UDim2.fromOffset(6, 6) })
+		U.Corner(UDim.new(1, 0)).Parent = dot
+		U.Text({ Parent = r, Text = a.Text, Font = T.Regular, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(66, 0), Size = UDim2.new(1, -66, 1, 0) })
+		table.insert(App.OActRows, r)
+	end
+end
+App.RenderActivity()
+-- one line about what auto-replace is busy with
+function App.ARWork()
+	local work = {}
+	for _, q in ipairs(AR.Queue) do
+		table.insert(work, { Name = q.Name, Why = q == AR.Placing and "placing" or (q.Why or "waiting"), Busy = q == AR.Placing })
+	end
+	for job in pairs(AR.UpJobs) do table.insert(work, { Name = job.Name, Why = job.Why == "upgrading" and "upgrading" or job.Why, Busy = job.Why == "upgrading", Up = true }) end
+	return work
+end
+function App.MineCount()
+	local mine, hashed = 0, 0
+	for _, e in ipairs(Reg.List) do
+		if e.Mine and not e.Blocked then
+			mine += 1
+			if e.Hash ~= nil then hashed += 1 end
+		end
+	end
+	return mine, hashed
+end
+function App.NextAbility()
+	local soon, any, ready = math.huge, false, 0
+	local groups = AB.Collect()
+	for _, g in ipairs(groups) do
+		if g.Auto and AB.Allowed(g.Key) then
+			any = true
+			for _, ab in ipairs(g.Items) do
+				if AB.Ready(ab) then ready += 1 else soon = math.min(soon, AB.Cooldown(ab)) end
+			end
+		end
+	end
+	return any, ready, soon, groups
+end
+App.PageUpdate.Overview = function()
+	local d = App.Data
+	App.OWave.Value.Text = d.Wave ~= nil and tostring(d.Wave) or "–"
+	local u = Tele.WaveUsed
+	App.OWave.Sub.Text = u and (u.Kind == "screen" and "from the screen" or "from game data") or "not found yet"
+	App.OCash.Value.Text = d.Cash ~= nil and ("$" .. U.Short(d.Cash)) or "–"
+	App.OCash.Sub.Text = AR.GameCash() and "exact, from the game" or (d.Cash ~= nil and "read from the screen" or "not found yet")
+	if d.Hp then
+		local f = (d.Max and d.Max > 0) and d.Hp / d.Max or nil
+		App.OBase.Value.Text = f and (math.floor(f * 100 + 0.5) .. "%") or U.Short(d.Hp)
+		App.OBase.Sub.Text = d.Max and (U.Short(d.Hp) .. " / " .. U.Short(d.Max)) or "health"
+		App.OBase.Bar.Visible = f ~= nil
+		if f then App.OBase.SetBar(f, U.HealthColor(f)) end
+	else
+		App.OBase.Value.Text = "–"
+		App.OBase.Sub.Text = "not found yet"
+		App.OBase.Bar.Visible = false
+	end
+	local mine, hashed = App.MineCount()
+	App.OTowers.Value.Text = tostring(mine)
+	App.OTowers.Sub.Text = mine > 0 and (hashed .. " with a hash") or "place a tower"
+	-- auto-replace card
+	local work = App.ARWork()
+	if not Cfg.AutoReplace then
+		App.OAR.State.Text = "Off  ·  dead towers stay gone"
+	elseif #work > 0 then
+		App.OAR.State.Text = U.Plural(#work, "tower") .. " in progress"
+	else
+		App.OAR.State.Text = "Watching " .. U.Plural(mine, "tower")
+	end
+	for i, r in ipairs(App.OAR.Rows) do
+		local w = work[i]
+		r.Row.Visible = w ~= nil
+		if w then
+			r.Text.Text = w.Name
+			U.SetPill(r.Pill, w.Busy and (w.Up and "upgrading" or "placing") or (string.find(w.Why, "cash", 1, true) and "needs cash" or "waiting"), w.Busy and T.Accent or T.Warn)
+		end
+	end
+	if #work == 0 and Cfg.AutoReplace then
+		local r = App.OAR.Rows[1]
+		r.Row.Visible = true
+		r.Text.Text = AR.Tpl and "Ready to replace any tower that dies" or "Place one tower by hand so it learns how"
+		U.SetPill(r.Pill, AR.Tpl and "ready" or "setup", AR.Tpl and T.Good or T.Warn)
+	end
+	App.OAR.Foot.Text = string.format("%d replaced  ·  %d upgrades  ·  %d died", AR.Stats.Replaced, AR.Stats.Upgrades, AR.Stats.Died)
+	-- auto-ability card
+	local any, ready, soon, groups = App.NextAbility()
+	if not Cfg.AutoAbility then
+		App.OAB.State.Text = "Off  ·  you use abilities yourself"
+	elseif not any then
+		App.OAB.State.Text = "No abilities it can use on your towers"
+	else
+		App.OAB.State.Text = ready > 0 and (ready .. " ready now") or ((soon < math.huge and soon > 0) and ("Next ready in " .. math.ceil(soon) .. "s") or "Waiting")
+	end
+	local shown = 0
+	for _, g in ipairs(groups) do
+		if shown >= 3 then break end
+		shown += 1
+		local r = App.OAB.Rows[shown]
+		r.Row.Visible = true
+		r.Text.Text = g.Name .. "  ·  " .. g.Tower
+		local st, col = App.AbilityState(g)
+		U.SetPill(r.Pill, st, col)
+	end
+	for i = shown + 1, 3 do App.OAB.Rows[i].Row.Visible = false end
+	App.OAB.Foot.Text = AB.Used .. " used this session"
+	-- activity + connection
+	if App.ActRev ~= Con.Rev then
+		App.ActRev = Con.Rev
+		App.RenderActivity()
+	end
+	local nC = AR.Count(D.Containers)
+	local hasList = Hash.HasList()
+	App.OChips.List:Set(hasList and ("Tower list  ·  live (" .. Hash.Stats.Live .. ")") or (nC > 0 and "Tower list  ·  folders only" or "Tower list  ·  not found"), (hasList and Hash.Stats.Live > 0) and T.Good or (nC > 0 and T.Warn or T.Bad))
+	App.OChips.Hook:Set(AR.Hooked() and "Remote hook  ·  armed" or "Remote hook  ·  unavailable", AR.Hooked() and T.Good or T.Warn)
+	App.OChips.Format:Set(AR.Tpl and ("Placement  ·  " .. (AR.TplSaved and "remembered" or "learned")) or "Placement  ·  place one tower by hand", AR.Tpl and T.Good or T.Warn)
+	App.OChips.Game:Set(AR.GameMods and "Game data  ·  connected" or "Game data  ·  not found", AR.GameMods and T.Good or T.Muted)
+end
+-- "Ready" / "8s" / "Needs aiming" for an ability group
+function App.AbilityState(g)
+	if not g.Auto then return "needs aiming", T.Muted end
+	if not AB.Allowed(g.Key) then return "off", T.Muted end
+	local ready, soonest = 0, math.huge
+	for _, ab in ipairs(g.Items) do
+		if AB.Ready(ab) then ready += 1 else soonest = math.min(soonest, AB.Cooldown(ab)) end
+	end
+	if ready > 0 then return "ready", T.Good end
+	if soonest < math.huge and soonest > 0 then return math.ceil(soonest) .. "s", T.Warn end
+	return "not usable", T.Muted
 end
 
 --// ==========================================================
---// PAGE: TOWERS  (table + inspector split view)
+--// PAGE: TOWERS  (table + inspector)
 --// ==========================================================
-App.PT = App.NewPage("Towers", "Towers")
-App.Search = U.Field(App.PT.Tools, "Search name or #hash", 190)
-App.Search.LayoutOrder = 2
+App.PT = App.NewPage("Towers", "Towers", "")
+App.SetSort = U.Segmented(App.PT.Tools, { "Hash", "Name", "Level", "Stats" }, Cfg.Sort, function(v) Cfg.Sort = v Store.Save() Reg.Dirty = true end, 236, 1)
+App.Search = U.Field(App.PT.Tools, "Search name or #hash", 180, 2)
 App.Search:GetPropertyChangedSignal("Text"):Connect(function()
 	App.Query = string.lower(App.Search.Text)
 	Reg.Dirty = true
 end)
-
-App.ListArea = U.New("Frame", { Parent = App.PT.Body, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) })
-App.Header = U.New("Frame", { Parent = App.ListArea, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 26) })
-U.Line(App.ListArea, false, { Position = UDim2.fromOffset(0, 26), BackgroundTransparency = 0.92 })
+App.ListArea = U.Frame({ Parent = App.PT.Body, Size = UDim2.fromScale(1, 1) })
+App.Header = U.Frame({ Parent = App.ListArea, Position = UDim2.fromOffset(0, 8), Size = UDim2.new(1, 0, 0, 24) })
 function App.Cell(parent, text, props)
 	props = props or {}
 	props.Parent = parent
 	props.Text = text
 	props.Font = props.Font or T.Regular
 	props.TextSize = props.TextSize or 13
-	props.TextColor3 = props.TextColor3 or T.Label
+	props.TextColor3 = props.TextColor3 or T.Text
 	props.Size = props.Size or UDim2.new(0, 60, 1, 0)
 	return U.Text(props)
 end
 App.HeadCells = {}
-for _, k in ipairs({ "Hash", "Name", "Level", "Owner", "Src" }) do
-	App.HeadCells[k] = App.Cell(App.Header, k == "Src" and "Stats" or k, { Font = T.Bold, TextSize = 11, TextColor3 = T.Sec })
+for k, label in pairs({ Hash = "TOWER", Name = "", Level = "LEVEL", Health = "HEALTH", Src = "STATS", Act = "" }) do
+	App.HeadCells[k] = App.Cell(App.Header, label, { Font = T.Bold, TextSize = 11, TextColor3 = T.Muted })
 end
-App.HeadCells.Act = App.Cell(App.Header, "", {})
-App.Rows.List = U.Scroll(App.ListArea, { Position = UDim2.fromOffset(0, 27), Size = UDim2.new(1, 0, 1, -27) })
-U.List(Enum.FillDirection.Vertical, 0, Enum.HorizontalAlignment.Center).Parent = App.Rows.List
-U.Pad(4, 0, 6, 0).Parent = App.Rows.List
-App.Empty = U.Text({
-	Parent = App.ListArea, TextWrapped = true, Font = T.Regular, TextSize = 13, TextColor3 = T.Sec, TextXAlignment = Enum.TextXAlignment.Center,
-	TextYAlignment = Enum.TextYAlignment.Center, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(1, -80, 0, 120),
-	Text = "No towers yet\n\nPlace a tower - Eleven reads the game's own tower list.\nNothing after placing? Settings > Find Tower List.",
-})
+U.Line(App.ListArea, false, { Position = UDim2.fromOffset(16, 34), Size = UDim2.new(1, -32, 0, 1) })
+App.Rows.List = U.Scroll(App.ListArea, { Position = UDim2.fromOffset(0, 36), Size = UDim2.new(1, 0, 1, -36) })
+U.List(Enum.FillDirection.Vertical, 2, Enum.HorizontalAlignment.Center).Parent = App.Rows.List
+U.Pad(6, 0, 10, 0).Parent = App.Rows.List
+App.EmptyBox, App.EmptyTitle, App.EmptyBody = U.Empty(App.ListArea, "No towers yet", "Place a tower - Eleven reads the game's own tower list.", nil, 110)
+App.EmptyBox.AnchorPoint = Vector2.new(0.5, 0.5)
+App.EmptyBox.Position = UDim2.fromScale(0.5, 0.45)
+App.EmptyBox.Size = UDim2.new(1, -60, 0, 110)
 
--- column layout; compact when the inspector is open
+-- column layout; compact while the inspector is open
 function App.PlaceCols(c, compact)
-	c.Hash.Position = UDim2.fromOffset(16, 0)
-	c.Hash.Size = UDim2.new(0, 66, 1, 0)
-	c.Name.Position = UDim2.fromOffset(88, 0)
-	c.Owner.Visible = false
+	c.Hash.Position = UDim2.fromOffset(18, 0)
+	c.Hash.Size = UDim2.new(0, 70, 1, 0)
+	c.Name.Position = UDim2.fromOffset(92, 0)
+	c.Health.Visible = not compact
 	c.Src.Visible = not compact
 	if compact then
-		c.Level.Position = UDim2.new(1, -70, 0, 0)
-		c.Level.Size = UDim2.new(0, 60, 1, 0)
-		c.Name.Size = UDim2.new(1, -88 - 76, 1, 0)
+		c.Level.Position = UDim2.new(1, -86, 0, 0)
+		c.Level.Size = UDim2.new(0, 70, 1, 0)
+		c.Name.Size = UDim2.new(1, -92 - 94, 1, 0)
 		c.Act.Visible = false
 	else
-		c.Act.Position = UDim2.new(1, -64, 0, 0)
-		c.Act.Size = UDim2.new(0, 54, 1, 0)
-		c.Src.Position = UDim2.new(1, -176, 0, 0)
-		c.Src.Size = UDim2.new(0, 106, 1, 0)
-		c.Level.Position = UDim2.new(1, -246, 0, 0)
-		c.Level.Size = UDim2.new(0, 60, 1, 0)
-		c.Name.Size = UDim2.new(1, -88 - 252, 1, 0)
+		c.Act.Position = UDim2.new(1, -72, 0, 0)
+		c.Act.Size = UDim2.new(0, 58, 1, 0)
+		c.Src.Position = UDim2.new(1, -196, 0, 0)
+		c.Src.Size = UDim2.new(0, 116, 1, 0)
+		c.Health.Position = UDim2.new(1, -312, 0, 0)
+		c.Health.Size = UDim2.new(0, 104, 1, 0)
+		c.Level.Position = UDim2.new(1, -392, 0, 0)
+		c.Level.Size = UDim2.new(0, 72, 1, 0)
+		c.Name.Size = UDim2.new(1, -92 - 400, 1, 0)
 		c.Act.Visible = true
 	end
 end
-
 function App.NewRow()
 	local r = {}
-	r.Btn = U.Text({ Class = "TextButton", Text = "", BackgroundColor3 = T.White, BackgroundTransparency = 1, Size = UDim2.new(1, -12, 0, 34) })
-	U.Corner(6).Parent = r.Btn
-	r.Hash = U.New("Frame", { Parent = r.Btn, BackgroundTransparency = 1 })
-	r.Dot = U.New("Frame", { Parent = r.Hash, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.fromOffset(9, 9) }, { U.Corner(UDim.new(1, 0)) })
+	r.Btn = U.Text({ Class = "TextButton", Text = "", BackgroundColor3 = T.White, BackgroundTransparency = 1, Size = UDim2.new(1, -16, 0, 40) })
+	U.Corner(9).Parent = r.Btn
+	r.Hash = U.Frame({ Parent = r.Btn })
+	r.Dot = U.Frame({ Parent = r.Hash, BackgroundTransparency = 0, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.fromOffset(8, 8) })
+	U.Corner(UDim.new(1, 0)).Parent = r.Dot
 	r.HashT = U.Text({ Parent = r.Hash, Font = T.Bold, TextSize = 13, Position = UDim2.fromOffset(15, 0), Size = UDim2.new(1, -15, 1, 0) })
-	r.Name = App.Cell(r.Btn, "", { Font = T.Font })
-	r.Level = App.Cell(r.Btn, "", { TextColor3 = T.Sec })
-	r.Owner = App.Cell(r.Btn, "", {})
-	r.Src = App.Cell(r.Btn, "", { TextSize = 12, TextColor3 = T.Ter })
-	r.Act = U.Text({
-		Class = "TextButton", Parent = r.Btn, Text = "View", Font = T.Font, TextSize = 12, TextColor3 = T.Sec,
-		TextXAlignment = Enum.TextXAlignment.Center, BackgroundColor3 = T.Control, BackgroundTransparency = 1,
+	r.Name = App.Cell(r.Btn, "", { Font = T.Font, TextSize = 14 })
+	r.Level = U.Frame({ Parent = r.Btn })
+	r.LevelT = U.Text({
+		Parent = r.Level, Text = "", Font = T.Bold, TextSize = 12, TextColor3 = T.Text, TextXAlignment = Enum.TextXAlignment.Center,
+		BackgroundColor3 = T.White, BackgroundTransparency = 0.92, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0),
+		Size = UDim2.fromOffset(0, 22), AutomaticSize = Enum.AutomaticSize.X, TextTruncate = Enum.TextTruncate.None,
 	})
-	U.Corner(5).Parent = r.Act
-	r.Cells = { Hash = r.Hash, Name = r.Name, Level = r.Level, Owner = r.Owner, Src = r.Src, Act = r.Act }
+	U.Corner(6).Parent = r.LevelT
+	U.Pad(0, 8, 0, 8).Parent = r.LevelT
+	r.Health = U.Frame({ Parent = r.Btn })
+	r.SetHp, r.HpBar = U.Progress(r.Health, { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.new(1, -42, 0, 5) })
+	r.HpT = U.Text({ Parent = r.Health, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, 38, 1, 0) })
+	r.Src = App.Cell(r.Btn, "", { TextSize = 12, TextColor3 = T.Sub })
+	r.Act = U.Text({
+		Class = "TextButton", Parent = r.Btn, Text = "View", Font = T.Font, TextSize = 12, TextColor3 = T.Text,
+		TextXAlignment = Enum.TextXAlignment.Center, BackgroundColor3 = T.Raised, BackgroundTransparency = 1,
+	})
+	U.Corner(7).Parent = r.Act
+	r.Cells = { Hash = r.Hash, Name = r.Name, Level = r.Level, Health = r.Health, Src = r.Src, Act = r.Act }
 	r.Btn.MouseEnter:Connect(function()
 		App.HoverRow = r
 		App.Hover = r.Model
@@ -2774,8 +3440,6 @@ function App.NewRow()
 		Reg.Dirty = true
 	end)
 	r.Btn.MouseButton1Click:Connect(function() if r.Model then App.Inspect(r.Model) end end)
-	r.Act.MouseEnter:Connect(function() r.Act.TextColor3 = T.Accent end)
-	r.Act.MouseLeave:Connect(function() r.Act.TextColor3 = T.Sec end)
 	r.Act.MouseButton1Click:Connect(function()
 		if r.Model then
 			App.Inspect(r.Model)
@@ -2789,29 +3453,38 @@ function App.PaintRow(r)
 	local hover = App.HoverRow == r
 	if sel then
 		r.Btn.BackgroundColor3 = T.Accent
-		r.Btn.BackgroundTransparency = 0.2
+		r.Btn.BackgroundTransparency = 0.8
 	else
 		r.Btn.BackgroundColor3 = T.White
-		r.Btn.BackgroundTransparency = hover and 0.93 or (r.Odd and 0.975 or 1)
+		r.Btn.BackgroundTransparency = hover and 0.95 or 1
 	end
-	r.Act.BackgroundTransparency = hover and 0.3 or 1
-	r.Act.TextTransparency = (hover or sel) and 0 or 1
-	r.Src.TextColor3 = sel and T.White or T.Ter
-	r.Level.TextColor3 = sel and T.White or T.Sec
+	r.Act.BackgroundTransparency = hover and 0 or 1
+	r.Act.TextTransparency = hover and 0 or 1
+end
+function App.LevelText(lv)
+	if lv == nil then return "–" end
+	return (string.gsub(tostring(lv), "%s*|%s*", " · "))
 end
 function App.FillRow(r, e, i, compact)
-	r.Model, r.Entry, r.Odd = e.M, e, i % 2 == 1
+	r.Model, r.Entry = e.M, e
 	r.Btn.LayoutOrder = i
 	r.Dot.BackgroundColor3 = e.Color
 	local hs = e.Hash ~= nil and ("#" .. tostring(e.Hash)) or "—"
 	if #hs > 9 then hs = string.sub(hs, 1, 8) .. "…" end
 	r.HashT.Text = hs
-	r.HashT.TextColor3 = (r.Model == App.Sel) and T.White or (e.Hash ~= nil and e.Color or T.Ter)
+	r.HashT.TextColor3 = e.Hash ~= nil and e.Color or T.Muted
 	r.Name.Text = e.Name
-	r.Level.Text = e.Level and ("Lv " .. e.Level) or "–"
-	r.Owner.Text = e.Mine and "You" or (e.Owner and e.Owner.Name or "–")
-	r.Owner.TextColor3 = e.Mine and ((r.Model == App.Sel) and T.White or T.Accent) or T.Label
-	r.Owner.Font = e.Mine and T.Bold or T.Regular
+	r.LevelT.Text = App.LevelText(e.Level)
+	local okH, hp, max = pcall(Hash.Health, e.Obj, e.M)
+	if okH and hp and max and max > 0 then
+		local f = math.clamp(hp / max, 0, 1)
+		r.HpBar.Visible = true
+		r.SetHp(f, U.HealthColor(f))
+		r.HpT.Text = math.floor(f * 100 + 0.5) .. "%"
+	else
+		r.HpBar.Visible = false
+		r.HpT.Text = "–"
+	end
 	r.Src.Text = AB.StatText(e.Obj)
 	App.PlaceCols(r.Cells, compact)
 	App.PaintRow(r)
@@ -2819,25 +3492,27 @@ end
 App.PlaceCols(App.HeadCells, false)
 
 -- inspector pane
-App.InspPane = U.New("Frame", {
-	Parent = App.PT.Body, BackgroundColor3 = T.Pane, BackgroundTransparency = 0.02, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0),
-	Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, App.INSP, 1, 0), Visible = false,
-})
-U.Line(App.InspPane, true, { BackgroundTransparency = 0.88 })
+App.InspPane = U.Frame({ Parent = App.PT.Body, BackgroundColor3 = T.Side, BackgroundTransparency = 0, AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, App.INSP, 1, 0), Visible = false })
+U.Line(App.InspPane, true, { BackgroundTransparency = 0.92 })
 App.InspScroll = U.Scroll(App.InspPane, { Position = UDim2.fromOffset(1, 0), Size = UDim2.new(1, -1, 1, 0) })
-U.Pad(14, 14, 16, 14).Parent = App.InspScroll
+U.Pad(16, 16, 18, 16).Parent = App.InspScroll
 U.List(Enum.FillDirection.Vertical, 12).Parent = App.InspScroll
 App.InspX = U.Text({
-	Class = "TextButton", Parent = App.InspPane, Text = "x", Font = T.Bold, TextSize = 13, TextColor3 = T.Sec, TextXAlignment = Enum.TextXAlignment.Center,
-	BackgroundColor3 = T.Control, BackgroundTransparency = 0.4, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 10), Size = UDim2.fromOffset(20, 20), ZIndex = 3,
+	Class = "TextButton", Parent = App.InspPane, Text = "×", Font = T.Bold, TextSize = 16, TextColor3 = T.Sub, TextXAlignment = Enum.TextXAlignment.Center,
+	BackgroundColor3 = T.Raised, BackgroundTransparency = 0, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 12), Size = UDim2.fromOffset(24, 24), ZIndex = 3, TextTruncate = Enum.TextTruncate.None,
 })
 U.Corner(UDim.new(1, 0)).Parent = App.InspX
 App.InspX.MouseButton1Click:Connect(function() App.CloseInspector() end)
 
 function App.SetSplit(open)
+	local was = App.InspPane.Visible
 	App.InspPane.Visible = open
 	App.ListArea.Size = open and UDim2.new(1, -App.INSP, 1, 0) or UDim2.fromScale(1, 1)
 	App.PlaceCols(App.HeadCells, open)
+	if open and not was then
+		App.InspPane.Position = UDim2.new(1, 40, 0, 0)
+		U.Tween(App.InspPane, 0.3, { Position = UDim2.fromScale(1, 0) })
+	end
 end
 function App.FindEntry(m)
 	for _, x in ipairs(Reg.List) do if x.M == m then return x end end
@@ -2857,86 +3532,92 @@ function App.Inspect(m)
 	Reg.Dirty = true
 end
 function App.RenderInspector(e)
-	local sig = table.concat({ tostring(e.Hash), e.Name, tostring(e.Level), tostring(e.Mine), e.Src, tostring(e.Blocked) }, "|")
+	local sig = table.concat({ tostring(e.Hash), e.Name, tostring(e.Level), tostring(e.Mine), e.Src, tostring(e.Blocked), tostring(App.InspDetails) }, "|")
 	if sig == App.SelSig then return end
 	App.SelSig = sig
 	local m = e.M
 	for _, c in ipairs(App.InspScroll:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
 	-- header
-	local head = U.New("Frame", { Parent = App.InspScroll, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 84), LayoutOrder = 1 })
-	local tile = U.New("Frame", { Parent = head, BackgroundColor3 = e.Color, Size = UDim2.fromOffset(44, 44) }, { U.Corner(11) })
-	U.New("UIGradient", { Rotation = 120, Transparency = NumberSequence.new(0, 0.3), Parent = tile })
-	U.Text({ Parent = tile, Text = e.Hash ~= nil and "#" or "?", Font = T.Black, TextSize = 20, TextColor3 = T.Ink, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.fromScale(1, 1) })
-	U.Text({
-		Parent = head, Text = e.Hash ~= nil and ("#" .. tostring(e.Hash)) or "No hash", Font = T.Black, TextSize = 24,
-		TextColor3 = e.Hash ~= nil and e.Color or T.Sec, Position = UDim2.fromOffset(56, 0), Size = UDim2.new(1, -86, 0, 28),
-	})
-	U.Text({ Parent = head, Text = e.Name, Font = T.Bold, TextSize = 14, TextColor3 = T.Label, Position = UDim2.fromOffset(56, 27), Size = UDim2.new(1, -60, 0, 18) })
-	U.Text({
-		Parent = head, Text = (e.Level and ("Level " .. e.Level) or "Level unknown") .. "  ·  " .. (e.Mine and "Yours" or (e.Owner and e.Owner.Name or "Owner unknown")),
-		Font = T.Regular, TextSize = 12, TextColor3 = T.Sec, Position = UDim2.fromOffset(0, 58), Size = UDim2.new(1, 0, 0, 16),
-	})
-	-- info
+	local head = U.Frame({ Parent = App.InspScroll, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 })
+	U.List(Enum.FillDirection.Vertical, 10).Parent = head
+	local top = U.Frame({ Parent = head, Size = UDim2.new(1, 0, 0, 48), LayoutOrder = 1 })
+	U.Avatar(top, e.Hash ~= nil and "#" or "?", e.Color, 48)
+	U.Text({ Parent = top, Text = e.Hash ~= nil and ("#" .. tostring(e.Hash)) or "No hash", Font = T.Black, TextSize = 22, TextColor3 = e.Hash ~= nil and e.Color or T.Sub, Position = UDim2.fromOffset(60, 0), Size = UDim2.new(1, -96, 0, 26) })
+	U.Text({ Parent = top, Text = e.Name, Font = T.Bold, TextSize = 14, TextColor3 = T.Text, Position = UDim2.fromOffset(60, 27), Size = UDim2.new(1, -96, 0, 18) })
+	local chips = U.Frame({ Parent = head, Size = UDim2.new(1, 0, 0, 24), LayoutOrder = 2 })
+	U.List(Enum.FillDirection.Horizontal, 6).Parent = chips
+	U.Chip(chips, "Level " .. App.LevelText(e.Level), T.Accent, 1)
+	U.Chip(chips, e.Mine and "Yours" or (e.Owner and e.Owner.Name or "Owner unknown"), e.Mine and T.Good or T.Sub, 2)
+	-- actions
+	local acts = U.Frame({ Parent = App.InspScroll, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
+	U.New("UIGridLayout", { CellSize = UDim2.new(0.5, -4, 0, 30), CellPadding = UDim2.fromOffset(8, 8), SortOrder = Enum.SortOrder.LayoutOrder, Parent = acts })
+	U.Button(acts, App.Focused == m and "Camera back" or "Focus camera", "primary", function()
+		if App.Focused and App.Focused == App.Sel then App.Unfocus() else App.Focus(App.Sel) end
+		App.SelSig = nil
+	end, nil, 1)
+	U.Button(acts, "Copy hash", nil, function()
+		if App.SelEntry and App.SelEntry.Hash ~= nil then U.Copy(tostring(App.SelEntry.Hash)) else App.Flash("This tower has no hash yet", T.Warn) end
+	end, nil, 2)
+	U.Button(acts, "Copy path", nil, function() if App.Sel then U.Copy(App.Sel:GetFullName()) end end, nil, 3)
+	U.Button(acts, "Track folder", nil, function() App.TrackFolder(App.Sel) end, nil, 4)
 	-- live stats (updated twice a second by App.UpdateInspStats)
-	local st = U.Group(App.InspScroll, "Stats", 2)
-	App.InspDmg = U.KV(st, "Damage dealt", "")
-	App.InspCash = U.KV(st, "Cash earned", "")
-	App.InspHeal = U.KV(st, "Healing done", "")
+	local st = U.Panel(App.InspScroll, 3, 2, 14)
+	U.Section(st, "Live", 0)
+	App.InspDmg = U.KV(st, "Damage dealt", "", 1)
+	App.InspCash = U.KV(st, "Cash earned", "", 2)
+	App.InspHeal = U.KV(st, "Healing done", "", 3)
+	App.InspHp = U.KV(st, "Health", "", 4)
 	App.InspAbil = {}
-	for _, a in ipairs(AB.List(e.Obj)) do
-		table.insert(App.InspAbil, { Label = U.KV(st, a.Name, ""), Ab = a.Ab, Auto = a.Auto })
+	for i, a in ipairs(AB.List(e.Obj)) do
+		local v = U.KV(st, a.Name, "", 10 + i)
+		table.insert(App.InspAbil, { Label = v, Ab = a.Ab, Auto = a.Auto })
 	end
 	App.UpdateInspStats(e)
-	local info = U.Group(App.InspScroll, "Info", 3)
-	U.KV(info, "Hash", e.Hash ~= nil and tostring(e.Hash) or "–")
-	U.KV(info, "Found by", e.Src)
-	U.KV(info, "Level", e.Level or "–")
-	U.KV(info, "Owner", e.Mine and "You" or (e.Owner and e.Owner.Name or "–"), e.Mine and T.Accent or nil)
-	U.KV(info, "Folder", m.Parent and m.Parent.Name or "–")
-	-- actions
-	local acts = U.New("Frame", { Parent = App.InspScroll, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 4 })
-	U.New("UIGridLayout", { CellSize = UDim2.new(0.5, -4, 0, 26), CellPadding = UDim2.fromOffset(8, 8), SortOrder = Enum.SortOrder.LayoutOrder, Parent = acts })
-	U.Push(acts, "Focus", "accent", function()
-		if App.Focused and App.Focused == App.Sel then App.Unfocus() else App.Focus(App.Sel) end
-	end)
-	U.Push(acts, "Copy Hash", nil, function()
-		if App.SelEntry and App.SelEntry.Hash ~= nil then U.Copy(tostring(App.SelEntry.Hash)) else App.Flash("This tower has no hash yet", T.Yellow) end
-	end)
-	U.Push(acts, "Copy Path", nil, function() if App.Sel then U.Copy(App.Sel:GetFullName()) end end)
-	U.Push(acts, "Track Folder", nil, function() App.TrackFolder(App.Sel) end)
-	-- attributes / values / client object
-	local attrs = U.Group(App.InspScroll, "Attributes", 5)
-	local any = false
-	for k, v in pairs(m:GetAttributes()) do
-		any = true
-		U.KV(attrs, k, U.Esc(U.Fmt(v)), Hash.KeyLike(k) and T.Accent or nil)
-	end
-	for _, c in ipairs(m:GetChildren()) do
-		if c:IsA("ValueBase") then
+	local info = U.Panel(App.InspScroll, 4, 2, 14)
+	U.Section(info, "Info", 0)
+	U.KV(info, "Hash", e.Hash ~= nil and tostring(e.Hash) or "–", 1)
+	U.KV(info, "Found by", e.Src, 2)
+	U.KV(info, "Level", App.LevelText(e.Level), 3)
+	U.KV(info, "Owner", e.Mine and "You" or (e.Owner and e.Owner.Name or "–"), 4, e.Mine and T.Good or nil)
+	U.KV(info, "Folder", m.Parent and m.Parent.Name or "–", 5)
+	-- details (collapsed by default)
+	local tog = U.Button(App.InspScroll, App.InspDetails and "Hide details" or "Show details", "ghost", function()
+		App.InspDetails = not App.InspDetails
+		App.SelSig = nil
+		if App.SelEntry then App.RenderInspector(App.SelEntry) end
+	end, nil, 5)
+	tog.Size = UDim2.new(1, 0, 0, 30)
+	if App.InspDetails then
+		local attrs = U.Panel(App.InspScroll, 6, 2, 14)
+		U.Section(attrs, "Attributes", 0)
+		local any = false
+		for k, v in pairs(m:GetAttributes()) do
 			any = true
-			local ok, v = pcall(function() return c.Value end)
-			U.KV(attrs, c.Name, U.Esc(ok and U.Fmt(v) or "?"), Hash.KeyLike(c.Name) and T.Accent or nil)
+			U.KV(attrs, k, U.Esc(U.Fmt(v)), nil, Hash.KeyLike(k) and T.AccentHi or nil)
 		end
-	end
-	if not any then U.KV(attrs, "None", "") end
-	local obj = e.Obj
-	if obj then
-		local og = U.Group(App.InspScroll, "Client object", 6)
-		local n = 0
-		for k, v in next, obj do
-			n += 1
-			if n > 24 then U.KV(og, "…", "") break end
-			U.KV(og, U.Esc(tostring(k)), U.Esc(U.Fmt(v)))
+		for _, c in ipairs(m:GetChildren()) do
+			if c:IsA("ValueBase") then
+				any = true
+				local ok, v = pcall(function() return c.Value end)
+				U.KV(attrs, c.Name, U.Esc(ok and U.Fmt(v) or "?"), nil, Hash.KeyLike(c.Name) and T.AccentHi or nil)
+			end
 		end
+		if not any then U.KV(attrs, "None", "") end
+		local obj = e.Obj
+		if obj then
+			local og = U.Panel(App.InspScroll, 7, 2, 14)
+			U.Section(og, "Client object", 0)
+			local n = 0
+			for k, v in next, obj do
+				n += 1
+				if n > 24 then U.KV(og, "…", "") break end
+				U.KV(og, U.Esc(tostring(k)), U.Esc(U.Fmt(v)))
+			end
+		end
+		local path = U.Panel(App.InspScroll, 8, 6, 14)
+		U.Section(path, "Path", 0)
+		U.Text({ Parent = path, Text = m:GetFullName(), Font = T.Mono, TextSize = 11, TextColor3 = T.Sub, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 14), LayoutOrder = 1 })
 	end
-	local path = U.Group(App.InspScroll, "Path", 7)
-	local row = U.Row(path, 0)
-	row.AutomaticSize = Enum.AutomaticSize.Y
-	U.Pad(8, 12, 8, 12).Parent = row
-	U.Text({
-		Parent = row, Text = m:GetFullName(), Font = T.Mono, TextSize = 11, TextColor3 = T.Sec, TextWrapped = true,
-		AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 14),
-	})
 end
 function App.UpdateInspStats(e)
 	if not (e and App.InspDmg and App.InspDmg.Parent) then return end
@@ -2944,14 +3625,24 @@ function App.UpdateInspStats(e)
 	App.InspDmg.Text = d and U.Short(d) or "–"
 	App.InspCash.Text = c and ("$" .. U.Short(c)) or "–"
 	App.InspHeal.Text = h and U.Short(h) or "–"
+	local okH, hp, max = pcall(Hash.Health, e.Obj, e.M)
+	if okH and hp then
+		App.InspHp.Text = (max and max > 0) and (U.Short(hp) .. " / " .. U.Short(max)) or U.Short(hp)
+		App.InspHp.TextColor3 = (max and max > 0) and U.HealthColor(hp / max) or T.Text
+	else
+		App.InspHp.Text = "–"
+	end
 	for _, x in ipairs(App.InspAbil or {}) do
 		if not x.Auto then
 			x.Label.Text = "needs aiming"
+			x.Label.TextColor3 = T.Muted
 		elseif AB.Ready(x.Ab) then
 			x.Label.Text = "ready"
+			x.Label.TextColor3 = T.Good
 		else
 			local cd = AB.Cooldown(x.Ab)
 			x.Label.Text = cd > 0 and ("ready in " .. math.ceil(cd) .. "s") or "not usable right now"
+			x.Label.TextColor3 = T.Warn
 		end
 	end
 end
@@ -2967,68 +3658,364 @@ function App.TrackFolder(m)
 	if not m or not m.Parent then return end
 	local c = m.Parent
 	if D.Grouping(c) and c.Parent ~= workspace then c = c.Parent end
-	if c == workspace then App.Flash("That tower sits directly in Workspace - nothing to pin", T.Yellow) return end
+	if c == workspace then App.Flash("That tower sits directly in Workspace - nothing to pin", T.Warn) return end
 	Cfg.Pinned = D.PathArray(c)
 	Store.Save()
 	D.Containers[c] = "pinned"
 	Con.Log("SCAN", "pinned tower folder: " .. c:GetFullName())
-	App.Flash("Now tracking folder \"" .. c.Name .. "\"", T.Green)
+	App.Flash("Now tracking the folder \"" .. c.Name .. "\"", T.Good)
 	Reg.Dirty = true
 end
 
 --// ==========================================================
---// PAGE: SETTINGS
+--// PAGE: LOADOUT
 --// ==========================================================
-function App.ScrollPage(name, sub)
-	local p = App.NewPage(name, name)
-	p.Sub.Text = sub
-	p.Scroll = U.Scroll(p.Body)
-	U.Pad(16, 18, 18, 18).Parent = p.Scroll
-	U.List(Enum.FillDirection.Vertical, 18).Parent = p.Scroll
-	return p
+App.PL = App.ScrollPage("Loadout", "Loadout", "Your towers. Switch off the ones auto-replace should leave alone.")
+U.Button(App.PL.Tools, "All off", nil, function()
+	for _, n in ipairs(AR.Loadout) do AR.SetAllowed(n, false) end
+	App.RenderLoadout()
+end, nil, 3)
+U.Button(App.PL.Tools, "All on", nil, function()
+	for _, n in ipairs(AR.Loadout) do AR.SetAllowed(n, true) end
+	App.RenderLoadout()
+end, nil, 2)
+U.Button(App.PL.Tools, "Refresh", "primary", function()
+	AR.LoadoutSig, AR.MemAt = nil, nil
+	task.spawn(function()
+		AR.ScanLoadout()
+		App.Flash(#AR.Loadout > 0 and ("Loadout: " .. U.Plural(#AR.Loadout, "tower")) or "Couldn't find your loadout - add towers by name", #AR.Loadout > 0 and T.Good or T.Warn)
+	end)
+end, nil, 1)
+do
+	local sc = App.PL.Scroll
+	local top = U.Panel(sc, 1, 10)
+	local srcRow = U.Frame({ Parent = top, Size = UDim2.new(1, 0, 0, 24), LayoutOrder = 1 })
+	U.Text({ Parent = srcRow, Text = "Found from", Font = T.Regular, TextSize = 13, TextColor3 = T.Sub, Size = UDim2.new(0, 90, 1, 0) })
+	App.LoadoutFrom = U.Text({ Parent = srcRow, Text = "", Font = T.Font, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(92, 0), Size = UDim2.new(1, -92, 1, 0) })
+	local addRow = U.Frame({ Parent = top, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 2 })
+	local field = U.Field(addRow, "Missing one? Type its name and press Enter", 200)
+	field.Size = UDim2.new(1, -80, 0, 30)
+	local function addName()
+		local name = string.gsub(field.Text, "^%s*(.-)%s*$", "%1")
+		if name == "" then return end
+		field.Text = ""
+		for _, n in ipairs(Cfg.LoadoutExtra) do if AR.Key(n) == AR.Key(name) then return end end
+		table.insert(Cfg.LoadoutExtra, name)
+		Store.Save()
+		AR.LoadoutSig = nil
+		task.spawn(AR.ScanLoadout)
+		App.Flash("Added " .. name .. " to your loadout", T.Good)
+	end
+	local addB = U.Button(addRow, "Add", nil, addName, 72)
+	addB.AnchorPoint = Vector2.new(1, 0)
+	addB.Position = UDim2.new(1, 0, 0, 0)
+	field.FocusLost:Connect(function(enter) if enter then U.Safe("loadout add", addName) end end)
+	U.Section(sc, "Auto-replace these towers", 2)
+	App.LoadoutGrid = U.Frame({ Parent = sc, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3 })
+	U.New("UIGridLayout", { Parent = App.LoadoutGrid, CellSize = UDim2.new(0.333, -8, 0, 64), CellPadding = UDim2.fromOffset(12, 12), SortOrder = Enum.SortOrder.LayoutOrder })
+	App.LoadoutRows = {}
 end
-App.PL = App.ScrollPage("Loadout", "Your towers. Switch off the ones auto-replace should leave alone.")
-App.PA = App.ScrollPage("Auto-replace", "Puts your towers back when they're gone. Saved automatically.")
-App.PB = App.ScrollPage("Abilities", "Fires your towers' abilities the moment they're ready. Saved automatically.")
-App.PM = App.ScrollPage("Match", "What Eleven reads from the game right now.")
-App.PP = App.ScrollPage("Players", "Everyone in this server and the towers they brought.")
-App.PS = App.ScrollPage("Settings", "Saved automatically.")
-App.PAb = App.ScrollPage("About", "")
-App.Switches, App.SwitchAfter = {}, {}
-function App.SwitchRow(box, title, desc, key, after)
-	local r = U.Row(box, 50)
-	U.Text({ Parent = r, Text = title, Font = T.Font, TextSize = 13, TextColor3 = T.Label, Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -80, 0, 17) })
-	U.Text({ Parent = r, Text = desc, Font = T.Regular, TextSize = 11, TextColor3 = T.Sec, Position = UDim2.fromOffset(12, 26), Size = UDim2.new(1, -80, 0, 14) })
-	local holder = U.New("Frame", { Parent = r, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(38, 22) })
-	App.SwitchAfter[key] = after
-	App.Switches[key] = U.Switch(holder, Cfg[key], function(v) App.SetOption(key, v, true) end)
+function App.RenderLoadout()
+	for _, r in ipairs(App.LoadoutRows) do r:Destroy() end
+	App.LoadoutRows = {}
+	local grid = App.LoadoutGrid
+	if #AR.Loadout == 0 then
+		local c = U.Card(grid, 1, { AutomaticSize = Enum.AutomaticSize.None })
+		U.Text({ Parent = c, Text = "No towers yet - press Refresh in a match, or add them by name", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextWrapped = true, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -28, 1, 0) })
+		table.insert(App.LoadoutRows, c)
+		return
+	end
+	local counts = {}
+	for _, e in ipairs(Reg.List) do if e.Mine and e.Name then counts[AR.Key(e.Name)] = (counts[AR.Key(e.Name)] or 0) + 1 end end
+	for i, name in ipairs(AR.Loadout) do
+		local placed = counts[AR.Key(name)] or 0
+		local custom = false
+		for _, n in ipairs(Cfg.LoadoutExtra) do if AR.Key(n) == AR.Key(name) then custom = true end end
+		local c = U.Card(grid, i, { AutomaticSize = Enum.AutomaticSize.None })
+		local col = T.NameColor(name)
+		local av = U.Avatar(c, U.Initials(name), col, 36, { Position = UDim2.new(0, 14, 0.5, -18) })
+		av.Name = "Avatar"
+		U.Text({ Parent = c, Text = name, Font = T.Bold, TextSize = 14, TextColor3 = T.Text, Position = UDim2.fromOffset(60, 13), Size = UDim2.new(1, -116, 0, 18) })
+		U.Text({
+			Parent = c, Text = (placed > 0 and (placed .. " placed") or "none placed") .. (custom and "  ·  added by you" or ""),
+			Font = T.Regular, TextSize = 12, TextColor3 = placed > 0 and T.Sub or T.Muted, Position = UDim2.fromOffset(60, 32), Size = UDim2.new(1, -116, 0, 16),
+		})
+		local holder = U.Frame({ Parent = c, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(40, 22) })
+		U.Switch(holder, AR.Allowed(name), function(v)
+			AR.SetAllowed(name, v)
+			App.Flash(name .. (v and " will be auto-replaced" or " won't be auto-replaced"), v and T.Good or T.Sub)
+		end)
+		if custom then
+			local x = U.Text({
+				Class = "TextButton", Parent = c, Text = "×", Font = T.Bold, TextSize = 13, TextColor3 = T.Sub, TextXAlignment = Enum.TextXAlignment.Center,
+				BackgroundColor3 = T.Raised, BackgroundTransparency = 0, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -6, 0, 6),
+				Size = UDim2.fromOffset(18, 18), TextTruncate = Enum.TextTruncate.None,
+			})
+			U.Corner(UDim.new(1, 0)).Parent = x
+			x.MouseButton1Click:Connect(function()
+				for j = #Cfg.LoadoutExtra, 1, -1 do if AR.Key(Cfg.LoadoutExtra[j]) == AR.Key(name) then table.remove(Cfg.LoadoutExtra, j) end end
+				Store.Save()
+				AR.LoadoutSig = nil
+				task.spawn(AR.ScanLoadout)
+			end)
+		end
+		table.insert(App.LoadoutRows, c)
+	end
 end
--- change a saved on/off option from anywhere (a switch, the status HUD) and keep its switch in step
-function App.SetOption(key, v, fromSwitch)
-	Cfg[key] = v
-	Store.Save()
-	Reg.Dirty = true
-	if not fromSwitch and App.Switches[key] then App.Switches[key](v) end
-	local after = App.SwitchAfter[key]
-	if after then U.Safe("option " .. key, after, v) end
+App.PageUpdate.Loadout = function()
+	App.LoadoutFrom.Text = AR.LoadoutBusy and "Scanning..." or tostring(AR.LoadoutFrom)
+	local counts = {}
+	for _, e in ipairs(Reg.List) do if e.Mine and e.Name then counts[AR.Key(e.Name)] = (counts[AR.Key(e.Name)] or 0) + 1 end end
+	local parts = {}
+	for _, n in ipairs(AR.Loadout) do table.insert(parts, n .. "=" .. tostring(counts[AR.Key(n)] or 0)) end
+	local sig = table.concat(parts, ",")
+	if sig ~= App.LoadoutCountSig then
+		App.LoadoutCountSig = sig
+		App.RenderLoadout()
+	end
 end
--- a keyboard shortcut you can change: click, then press the new key
-App.KeyBtns = {}
-function App.KeyRow(box, title, key)
-	local r = U.Row(box, 40)
-	U.Text({ Parent = r, Text = title, Font = T.Regular, TextSize = 12, TextColor3 = T.Sec, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -150, 1, 0) })
-	local b = U.Push(r, Cfg[key], nil, function(btn)
-		App.Binding = { Key = key, Btn = btn }
-		btn.Text = "Press a key..."
-	end, 120)
-	b.AnchorPoint = Vector2.new(1, 0.5)
-	b.Position = UDim2.new(1, -12, 0.5, 0)
-	App.KeyBtns[key] = b
-end
+
 --// ==========================================================
---// PAGE: PLAYERS  (everyone in the server and their loadouts)
+--// PAGE: AUTO-REPLACE
 --// ==========================================================
-App.PlayersBox = U.Group(App.PP.Scroll, "In this server", 1)
+App.PA = App.ScrollPage("Auto-replace", "Auto-replace", "Puts your towers back when they die, then upgrades them back.")
+do
+	local sc = App.PA.Scroll
+	local hero = U.Panel(sc, 1, 14)
+	local _, slot = U.OptionRow(hero, "Replace towers that die", "Places the same tower on the same spot again, the moment the game allows it.", 1, 44)
+	App.BindSwitch("AutoReplace", (U.Switch(slot, Cfg.AutoReplace, function(v) App.SetOption("AutoReplace", v, true) end)))
+	local stats = U.Frame({ Parent = hero, Size = UDim2.new(1, 0, 0, 58), LayoutOrder = 2 })
+	U.New("UIGridLayout", { Parent = stats, CellSize = UDim2.new(0.25, -6, 0, 58), CellPadding = UDim2.fromOffset(8, 8), SortOrder = Enum.SortOrder.LayoutOrder })
+	App.ARStat = {}
+	for i, k in ipairs({ "Replaced", "Upgrades", "Died", "Sold" }) do
+		local c = U.Frame({ Parent = stats, BackgroundColor3 = T.Raised, BackgroundTransparency = 0.4, LayoutOrder = i })
+		U.Corner(10).Parent = c
+		App.ARStat[k] = U.Text({ Parent = c, Text = "0", Font = T.Black, TextSize = 20, TextColor3 = T.Text, Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -24, 0, 24) })
+		U.Text({ Parent = c, Text = k == "Upgrades" and "Re-upgrades" or k, Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(12, 32), Size = UDim2.new(1, -24, 0, 16) })
+	end
+
+	local opts = U.Panel(sc, 2, 10)
+	U.Section(opts, "Options", 0)
+	App.OptionSwitch(opts, "Re-upgrade to its old level", "Follows the upgrade path you took on the old tower. Waits for cash as long as it takes.", "ReUpgrade", 1)
+	U.Divider(opts, 2)
+	App.OptionSwitch(opts, "Replace towers I sell", "Off: a tower you sell stays gone. On: it's placed again too.", "ReplaceSold", 3)
+
+	local wait = U.Panel(sc, 3, 8)
+	local _, wslot = U.Section(wait, "Waiting", 0, true)
+	U.Button(wslot, "Clear", "danger", function()
+		local n = #AR.Queue
+		for _, q in ipairs(AR.Queue) do q.Cancelled = true end
+		AR.Queue = {}
+		App.Flash(n > 0 and ("Cleared " .. U.Plural(n, "waiting tower")) or "Nothing is waiting", T.Sub)
+	end, 64)
+	U.Button(wslot, "Retry now", nil, function()
+		for _, q in ipairs(AR.Queue) do q.Next = 0 end
+		App.Flash(#AR.Queue > 0 and ("Retrying " .. U.Plural(#AR.Queue, "waiting tower")) or "Nothing is waiting", T.Sub)
+	end)
+	App.ARList = U.Frame({ Parent = wait, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 })
+	U.List(Enum.FillDirection.Vertical, 4).Parent = App.ARList
+	App.ARRows = {}
+
+	local setup = U.Panel(sc, 4, 4)
+	U.Section(setup, "Setup", 0)
+	App.ARFormat = U.KV(setup, "Placement format", "", 1)
+	App.ARSell = U.KV(setup, "Sell detection", "", 2)
+	App.ARGame = U.KV(setup, "Game checks", "", 3)
+end
+function App.RenderARList(work)
+	for _, r in ipairs(App.ARRows) do r:Destroy() end
+	App.ARRows = {}
+	if #work == 0 then
+		local f = U.Empty(App.ARList, "Nothing waiting", Cfg.AutoReplace and "All your towers are standing." or "Auto-replace is off.", 1, 92)
+		table.insert(App.ARRows, f)
+		return
+	end
+	for i, w in ipairs(work) do
+		local r = U.Frame({ Parent = App.ARList, BackgroundColor3 = T.Raised, BackgroundTransparency = 0.5, Size = UDim2.new(1, 0, 0, 40), LayoutOrder = i })
+		U.Corner(9).Parent = r
+		local col = w.Busy and T.Accent or T.Warn
+		local dot = U.Frame({ Parent = r, BackgroundColor3 = col, BackgroundTransparency = 0, Position = UDim2.new(0, 14, 0.5, -4), Size = UDim2.fromOffset(8, 8) })
+		U.Corner(UDim.new(1, 0)).Parent = dot
+		U.Text({ Parent = r, Text = w.Name, Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(32, 0), Size = UDim2.new(0.4, -32, 1, 0) })
+		U.Text({ Parent = r, Text = w.Why, Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 0), Size = UDim2.new(0.6, -14, 1, 0) })
+		table.insert(App.ARRows, r)
+	end
+end
+App.PageUpdate["Auto-replace"] = function()
+	App.ARStat.Replaced.Text = tostring(AR.Stats.Replaced)
+	App.ARStat.Upgrades.Text = tostring(AR.Stats.Upgrades)
+	App.ARStat.Died.Text = tostring(AR.Stats.Died)
+	App.ARStat.Sold.Text = tostring(AR.Stats.Sold)
+	local work = App.ARWork()
+	local parts = {}
+	for _, w in ipairs(work) do table.insert(parts, w.Name .. ":" .. w.Why) end
+	local sig = table.concat(parts, "|") .. tostring(Cfg.AutoReplace)
+	if sig ~= App.ARSig then
+		App.ARSig = sig
+		App.RenderARList(work)
+	end
+	App.ARFormat.Text = AR.Tpl and (AR.TplSaved and "Remembered from last time" or "Learned") or "Place one tower by hand"
+	App.ARFormat.TextColor3 = AR.Tpl and T.Good or T.Warn
+	App.ARSell.Text = AR.Hooked() and "Watching sell calls" or "Unavailable - low health only"
+	App.ARSell.TextColor3 = AR.Hooked() and T.Good or T.Warn
+	App.ARGame.Text = AR.GameMods and "Using the game's own checks" or "Not found - guessing"
+	App.ARGame.TextColor3 = AR.GameMods and T.Good or T.Muted
+end
+
+--// ==========================================================
+--// PAGE: ABILITIES
+--// ==========================================================
+App.PB = App.ScrollPage("Abilities", "Abilities", "Fires your towers' abilities the moment they're ready.")
+do
+	local sc = App.PB.Scroll
+	local hero = U.Panel(sc, 1, 10)
+	local _, slot = U.OptionRow(hero, "Use abilities automatically", "Uses each ability as soon as it's off cooldown and you can afford it.", 1, 44)
+	App.BindSwitch("AutoAbility", (U.Switch(slot, Cfg.AutoAbility, function(v) App.SetOption("AutoAbility", v, true) end)))
+	App.ABCount = U.Text({ Parent = hero, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 2 })
+	local list = U.Panel(sc, 2, 4)
+	U.Section(list, "Your towers' abilities", 0)
+	App.ABList = U.Frame({ Parent = list, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 })
+	U.List(Enum.FillDirection.Vertical, 4).Parent = App.ABList
+	App.ABRows, App.ABSig = {}, nil
+end
+function App.RenderAbilities(groups)
+	for _, x in ipairs(App.ABRows) do x.Row:Destroy() end
+	App.ABRows = {}
+	if #groups == 0 then
+		local f = U.Empty(App.ABList, "No abilities yet", "None of your towers have an ability right now.", 1, 92)
+		table.insert(App.ABRows, { Row = f })
+		return
+	end
+	for i, g in ipairs(groups) do
+		local r = U.Frame({ Parent = App.ABList, BackgroundColor3 = T.Raised, BackgroundTransparency = 0.5, Size = UDim2.new(1, 0, 0, 48), LayoutOrder = i })
+		U.Corner(10).Parent = r
+		U.Avatar(r, U.Initials(g.Tower), T.NameColor(g.Tower), 30, { Position = UDim2.new(0, 10, 0.5, -15) })
+		U.Text({ Parent = r, Text = g.Name, Font = T.Bold, TextSize = 13, TextColor3 = g.Auto and T.Text or T.Sub, Position = UDim2.fromOffset(50, 7), Size = UDim2.new(1, -200, 0, 17) })
+		local sub = U.Text({ Parent = r, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(50, 25), Size = UDim2.new(1, -200, 0, 15) })
+		local right = U.Frame({ Parent = r, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(160, 24) })
+		U.List(Enum.FillDirection.Horizontal, 10, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center).Parent = right
+		local pill = U.Pill(right, "", T.Sub, 1)
+		if g.Auto then
+			local key = g.Key
+			U.Switch(right, AB.Allowed(key), function(v)
+				AB.SetAllowed(key, v)
+				App.Flash(g.Name .. (v and " will be used automatically" or " won't be used automatically"), v and T.Good or T.Sub)
+			end)
+		end
+		table.insert(App.ABRows, { Row = r, Sub = sub, Pill = pill, Key = g.Key })
+	end
+end
+App.PageUpdate.Abilities = function()
+	local groups = AB.Collect()
+	local keys = {}
+	for _, g in ipairs(groups) do table.insert(keys, g.Key .. (g.Auto and "+" or "-")) end
+	local sig = table.concat(keys, "|")
+	if sig ~= App.ABSig then
+		App.ABSig = sig
+		App.RenderAbilities(groups)
+	end
+	local byKey = {}
+	for _, g in ipairs(groups) do byKey[g.Key] = g end
+	for _, x in ipairs(App.ABRows) do
+		local g = x.Key and byKey[x.Key]
+		if g and x.Sub then
+			x.Sub.Text = g.Tower .. "  ·  " .. U.Plural(#g.Items, "tower")
+			local st, col = App.AbilityState(g)
+			U.SetPill(x.Pill, st, col)
+		end
+	end
+	local any, ready, soon = App.NextAbility()
+	local nextTxt = (any and soon < math.huge and soon > 0 and ready == 0) and ("  ·  next ready in " .. math.ceil(soon) .. "s") or (ready > 0 and ("  ·  " .. ready .. " ready now") or "")
+	App.ABCount.Text = AB.Used .. " used this session" .. (Cfg.AutoAbility and nextTxt or "")
+end
+
+--// ==========================================================
+--// PAGE: MATCH
+--// ==========================================================
+App.PM = App.ScrollPage("Match", "Match", "What Eleven reads from the game right now.")
+do
+	local sc = App.PM.Scroll
+	local tiles = U.Frame({ Parent = sc, Size = UDim2.new(1, 0, 0, 92), LayoutOrder = 1 })
+	U.New("UIGridLayout", { Parent = tiles, CellSize = UDim2.new(0.333, -8, 0, 92), CellPadding = UDim2.fromOffset(12, 12), SortOrder = Enum.SortOrder.LayoutOrder })
+	App.MWave = U.Stat(tiles, "Wave", 1)
+	App.MCash = U.Stat(tiles, "Cash", 2)
+	App.MBase = U.Stat(tiles, "Base health", 3)
+	local wg = U.Panel(sc, 2, 8)
+	local _, slot = U.Section(wg, "Wave source", 0, true)
+	U.Button(slot, "Automatic", nil, function()
+		Cfg.WaveSource = false
+		Store.Save()
+		App.ClearWaveRows()
+		App.Flash("Wave detection is back to automatic", T.Sub)
+	end)
+	U.Button(slot, "Choose source", "primary", function() App.ShowWaveSources() end)
+	App.WaveFrom = U.KV(wg, "Read from", "", 1)
+	U.Text({ Parent = wg, Text = "Wrong wave number? Choose where Eleven reads it from.", Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 2 })
+	App.WaveBox = U.Frame({ Parent = wg, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3 })
+	U.List(Enum.FillDirection.Vertical, 4).Parent = App.WaveBox
+	App.WaveRows = {}
+end
+function App.ClearWaveRows()
+	for _, r in ipairs(App.WaveRows) do r:Destroy() end
+	App.WaveRows = {}
+end
+function App.ShowWaveSources()
+	App.ClearWaveRows()
+	Tele.WaveScan = -math.huge
+	Tele.Wave()
+	if #Tele.WaveCands == 0 then
+		local f = U.Empty(App.WaveBox, "No wave sources found", "Nothing on screen or in the game data looks like a wave number.", 1, 92)
+		table.insert(App.WaveRows, f)
+		return
+	end
+	for i, c in ipairs(Tele.WaveCands) do
+		if i > 12 then break end
+		local ok, v = pcall(c.Get)
+		local r = U.Frame({ Parent = App.WaveBox, BackgroundColor3 = T.Raised, BackgroundTransparency = 0.5, Size = UDim2.new(1, 0, 0, 42), LayoutOrder = i })
+		U.Corner(9).Parent = r
+		local hidden = c.Kind == "screen" and not Tele.Visible(c.Inst)
+		U.Text({ Parent = r, Text = tostring(ok and v or "?"), Font = T.Black, TextSize = 16, TextColor3 = hidden and T.Muted or T.Text, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(0, 50, 1, 0) })
+		U.Text({
+			Parent = r, Text = (c.Kind == "screen" and (hidden and "hidden text  ·  " or "on screen  ·  ") or (c.Kind .. "  ·  ")) .. c.Label,
+			Font = T.Mono, TextSize = 11, TextColor3 = T.Sub, Position = UDim2.fromOffset(70, 0), Size = UDim2.new(1, -160, 1, 0),
+		})
+		local inUse = Cfg.WaveSource == c.Label
+		local use = U.Button(r, inUse and "In use" or "Use", inUse and "primary" or nil, function()
+			Cfg.WaveSource = c.Label
+			Store.Save()
+			App.Flash("Wave is now read from " .. c.Inst.Name, T.Good)
+			App.ClearWaveRows()
+		end, 70)
+		use.AnchorPoint = Vector2.new(1, 0.5)
+		use.Position = UDim2.new(1, -8, 0.5, 0)
+		table.insert(App.WaveRows, r)
+	end
+end
+App.PageUpdate.Match = function()
+	local d = App.Data
+	App.MWave.Value.Text = d.Wave ~= nil and tostring(d.Wave) or "–"
+	App.MCash.Value.Text = d.Cash ~= nil and ("$" .. U.Short(d.Cash)) or "–"
+	App.MCash.Sub.Text = AR.GameCash() and "exact, from the game" or (d.Cash ~= nil and "read from the screen" or "not found yet")
+	if d.Hp then
+		local f = (d.Max and d.Max > 0) and d.Hp / d.Max or nil
+		App.MBase.Value.Text = f and (math.floor(f * 100 + 0.5) .. "%") or U.Short(d.Hp)
+		App.MBase.Sub.Text = d.Max and (U.Short(d.Hp) .. " / " .. U.Short(d.Max)) or ""
+		App.MBase.Bar.Visible = f ~= nil
+		if f then App.MBase.SetBar(f, U.HealthColor(f)) end
+	else
+		App.MBase.Value.Text = "–"
+		App.MBase.Sub.Text = "not found yet"
+		App.MBase.Bar.Visible = false
+	end
+	local u = Tele.WaveUsed
+	App.MWave.Sub.Text = u and (Cfg.WaveSource and "pinned source" or "automatic") or "not found yet"
+	App.WaveFrom.Text = u and ((Cfg.WaveSource and "pinned  ·  " or "") .. (u.Kind == "screen" and "screen text " or (u.Kind .. " ")) .. U.Esc(u.Inst.Name)) or "nothing found"
+end
+
+--// ==========================================================
+--// PAGE: PLAYERS
+--// ==========================================================
+App.PP = App.ScrollPage("Players", "Players", "Everyone in this server and the towers they brought.")
 App.PlayerRows, App.PlayersSig = {}, nil
 -- towers each player has on the map right now, by type, from the tower list
 function App.PlacedBy()
@@ -3055,56 +4042,62 @@ function App.PlacedBy()
 	end
 	return out
 end
-function App.Chip(parent, text, bright, order)
-	local c = U.Text({
-		Parent = parent, Text = text, RichText = true, Font = T.Font, TextSize = 12, TextColor3 = bright and T.Label or T.Sec,
-		BackgroundColor3 = T.White, BackgroundTransparency = bright and 0.9 or 0.95, AutomaticSize = Enum.AutomaticSize.X,
-		TextTruncate = Enum.TextTruncate.None, Size = UDim2.fromOffset(0, 22), LayoutOrder = order,
-	})
-	U.Corner(6).Parent = c
-	U.Pad(0, 9, 0, 9).Parent = c
+function App.TowerChip(parent, name, n, bright, order)
+	local c = U.Frame({ Parent = parent, BackgroundColor3 = T.White, BackgroundTransparency = bright and 0.92 or 0.97, Size = UDim2.fromOffset(0, 26), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = order })
+	U.Corner(8).Parent = c
+	U.Pad(0, 10, 0, 6).Parent = c
+	U.List(Enum.FillDirection.Horizontal, 6, nil, Enum.VerticalAlignment.Center).Parent = c
+	local col = T.NameColor(name)
+	local sw = U.Frame({ Parent = c, BackgroundColor3 = col, BackgroundTransparency = bright and 0 or 0.6, Size = UDim2.fromOffset(14, 14), LayoutOrder = 1 })
+	U.Corner(4).Parent = sw
+	U.Text({ Parent = c, Text = U.Esc(name) .. (n > 0 and ('  <font color="' .. T.Hex(T.Sub) .. '">×' .. n .. "</font>") or ""), RichText = true, Font = T.Font, TextSize = 12, TextColor3 = bright and T.Text or T.Muted, AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 26), LayoutOrder = 2, TextTruncate = Enum.TextTruncate.None })
 	return c
 end
 function App.RenderPlayers(list)
 	for _, r in ipairs(App.PlayerRows) do r:Destroy() end
 	App.PlayerRows = {}
-	local dim = '<font color="' .. T.Hex(T.Sec) .. '">'
-	for _, x in ipairs(list) do
+	for i, x in ipairs(list) do
 		local p = x.P
-		local r = U.Row(App.PlayersBox, 0)
-		r.AutomaticSize = Enum.AutomaticSize.Y
-		local inner = U.New("Frame", { Parent = r, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
-		U.Pad(10, 12, 12, 12).Parent = inner
-		U.List(Enum.FillDirection.Vertical, 7).Parent = inner
-		local head = "<b>" .. U.Esc(p.DisplayName) .. "</b>"
-		if p.Name ~= p.DisplayName then head = head .. "  " .. dim .. "@" .. U.Esc(p.Name) .. "</font>" end
-		if p == LP then head = head .. '  <font color="' .. T.Hex(T.Accent) .. '">You</font>' end
-		U.Text({ Parent = inner, Text = head, RichText = true, Font = T.Font, TextSize = 13, TextColor3 = T.Label, Size = UDim2.new(1, 0, 0, 17), LayoutOrder = 1 })
+		local card = U.Panel(App.PP.Scroll, i, 10, 14)
+		local head = U.Frame({ Parent = card, Size = UDim2.new(1, 0, 0, 40), LayoutOrder = 1 })
+		local av = U.New("ImageLabel", {
+			Parent = head, BackgroundColor3 = T.Raised, BackgroundTransparency = 0, BorderSizePixel = 0, Size = UDim2.fromOffset(40, 40),
+			Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(p.UserId) .. "&w=150&h=150",
+		})
+		U.Corner(UDim.new(1, 0)).Parent = av
+		local name = "<b>" .. U.Esc(p.DisplayName) .. "</b>"
+		if p.Name ~= p.DisplayName then name = name .. '  <font color="' .. T.Hex(T.Muted) .. '">@' .. U.Esc(p.Name) .. "</font>" end
+		U.Text({ Parent = head, Text = name, RichText = true, Font = T.Font, TextSize = 14, TextColor3 = T.Text, Position = UDim2.fromOffset(52, 2), Size = UDim2.new(1, -150, 0, 18) })
 		local pl = x.Placed
 		local sub
 		if x.Loadout then
-			sub = pl.N > 0 and (pl.N .. (pl.N == 1 and " tower" or " towers") .. " on the map") or "No towers on the map"
+			sub = pl.N > 0 and (U.Plural(pl.N, "tower") .. " on the map") or "No towers on the map"
 		elseif pl.N > 0 then
-			sub = "Loadout not visible - showing the towers they've placed"
+			sub = "Loadout hidden - showing the towers they've placed"
 		else
 			sub = "Loadout not visible yet"
 		end
-		U.Text({ Parent = inner, Text = sub, Font = T.Regular, TextSize = 11, TextColor3 = T.Sec, Size = UDim2.new(1, 0, 0, 14), LayoutOrder = 2 })
+		U.Text({ Parent = head, Text = sub, Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(52, 21), Size = UDim2.new(1, -150, 0, 16) })
+		if p == LP then
+			local you = U.Pill(head, "You", T.Accent)
+			you.AnchorPoint = Vector2.new(1, 0.5)
+			you.Position = UDim2.new(1, 0, 0.5, 0)
+		end
 		local names = x.Loadout or pl.Names
 		if #names > 0 then
-			local chips = U.New("Frame", { Parent = inner, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3 })
+			local chips = U.Frame({ Parent = card, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
 			local lay = U.List(Enum.FillDirection.Horizontal, 6)
 			pcall(function() lay.Wraps = true end)
 			lay.Parent = chips
-			for i, name in ipairs(names) do
-				local n = pl.ByKey[AR.Key(name)] or 0
-				App.Chip(chips, U.Esc(name) .. (n > 0 and ("  " .. dim .. "×" .. n .. "</font>") or ""), n > 0 or x.Loadout == nil, i)
+			for j, n in ipairs(names) do
+				local cnt = pl.ByKey[AR.Key(n)] or 0
+				App.TowerChip(chips, n, cnt, cnt > 0 or x.Loadout == nil, j)
 			end
 		end
-		table.insert(App.PlayerRows, r)
+		table.insert(App.PlayerRows, card)
 	end
 end
-function App.UpdatePlayers()
+App.PageUpdate.Players = function()
 	local placed = App.PlacedBy()
 	local list = {}
 	for _, p in ipairs(S.Players:GetPlayers()) do
@@ -3125,300 +4118,253 @@ function App.UpdatePlayers()
 		App.RenderPlayers(list)
 	end
 end
-U.Safe("players page", App.UpdatePlayers)
 
+--// ==========================================================
+--// PAGE: SETTINGS
+--// ==========================================================
+App.PS = App.ScrollPage("Settings", "Settings", "Saved automatically.")
+App.KeyBtns = {}
+function App.KeyRow(parent, title, key, order)
+	local _, slot = U.OptionRow(parent, title, nil, order, 140)
+	local b = U.Button(slot, Cfg[key], nil, function(btn)
+		if App.Binding and App.Binding.Btn == btn then
+			App.Binding = nil
+			btn.Text = Cfg[key]
+			return
+		end
+		if App.Binding then pcall(function() App.Binding.Btn.Text = Cfg[App.Binding.Key] end) end
+		App.Binding = { Key = key, Btn = btn, At = os.clock() }
+		btn.Text = "Press a key..."
+	end, 130)
+	App.KeyBtns[key] = b
+end
 do
-	local det = U.Group(App.PS.Scroll, "Troubleshooting  ·  if towers are missing", 3)
-	local actRow = U.Row(det, 46)
-	local acts = U.New("Frame", { Parent = actRow, BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 10), Size = UDim2.new(1, -24, 0, 26) })
-	U.List(Enum.FillDirection.Horizontal, 8).Parent = acts
-	U.Push(acts, "Pick Tower", "accent", function() App.BeginPick() end)
-	U.Push(acts, "Find Tower List", nil, function() task.spawn(Hash.DeepScan) end)
-	U.Push(acts, "Rescan Folders", nil, function() D.Scan() Reg.Dirty = true App.Flash("Folders rescanned", T.Sec) end)
-
-	local arg = U.Group(App.PA.Scroll, "Replacing", 1)
-	App.SwitchRow(arg, "Replace towers that die", "Places the same tower on the same spot again.", "AutoReplace", function(v)
-		if v then
-			if not Hash.InstallSpy() then App.Flash("No remote hook on this executor - only towers seen at low health get replaced", T.Yellow) end
-			App.Flash(AR.Tpl and "Auto-replace on" or "Auto-replace on. Place one tower by hand so it learns how.", T.Green)
-		else
-			AR.Queue = {}
-		end
-	end)
-	App.ARFormat = U.KV(arg, "Placement format", "")
-	App.ARSell = U.KV(arg, "Sell detection", "")
-	App.SwitchRow(arg, "Replace towers I sell", "Off: a tower you sell stays gone. On: it is placed again too, unless you put another tower on that spot.", "ReplaceSold")
-	App.SwitchRow(arg, "Re-upgrade to its old level", "Follows the upgrade path you took on the old tower. Waits for cash as long as it takes.", "ReUpgrade")
-	App.ARCount = U.KV(arg, "This session", "")
-	App.ARWait = U.KV(arg, "Waiting", "")
-	local qRow = U.Row(arg, 46)
-	local qActs = U.New("Frame", { Parent = qRow, BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 10), Size = UDim2.new(1, -24, 0, 26) })
-	U.List(Enum.FillDirection.Horizontal, 8).Parent = qActs
-	U.Push(qActs, "Retry now", nil, function()
-		for _, q in ipairs(AR.Queue) do q.Next = 0 end
-		App.Flash(#AR.Queue > 0 and ("Retrying " .. #AR.Queue .. " waiting tower" .. (#AR.Queue == 1 and "" or "s")) or "Nothing is waiting", T.Sec)
-	end)
-	U.Push(qActs, "Clear waiting list", "danger", function()
-		local n = #AR.Queue
-		AR.Queue = {}
-		App.Flash(n > 0 and ("Cleared " .. n .. " waiting tower" .. (n == 1 and "" or "s")) or "Nothing is waiting", T.Sec)
-	end)
-
-	-- loadout: which towers auto-replace may re-place
-	local lg = U.Group(App.PL.Scroll, "Auto-replace these towers", 1)
-	App.LoadoutFrom = U.KV(lg, "Found from", "")
-	local lr = U.Row(lg, 46)
-	local lacts = U.New("Frame", { Parent = lr, BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 10), Size = UDim2.new(1, -24, 0, 26) })
-	U.List(Enum.FillDirection.Horizontal, 8).Parent = lacts
-	U.Push(lacts, "Refresh", "accent", function()
-		AR.LoadoutSig, AR.MemAt = nil, nil
-		task.spawn(function()
-			AR.ScanLoadout()
-			App.Flash(#AR.Loadout > 0 and ("Loadout: " .. #AR.Loadout .. " towers") or "Couldn't find your loadout - add towers by name", #AR.Loadout > 0 and T.Green or T.Yellow)
+	local sc = App.PS.Scroll
+	-- appearance
+	local look = U.Panel(sc, 1, 10)
+	U.Section(look, "Appearance", 0)
+	local _, aslot = U.OptionRow(look, "Accent colour", "Used for switches, selections and highlights.", 1, 170)
+	App.Swatches = {}
+	for i, a in ipairs(T.ACCENTS) do
+		local b = U.Text({ Class = "TextButton", Parent = aslot, Text = "", BackgroundColor3 = a[2], BackgroundTransparency = 0, Size = UDim2.fromOffset(22, 22), LayoutOrder = i })
+		U.Corner(UDim.new(1, 0)).Parent = b
+		local ring = U.Stroke(1, T.White, 2)
+		ring.Parent = b
+		App.Swatches[a[1]] = ring
+		b.MouseButton1Click:Connect(function()
+			Cfg.Accent = a[1]
+			Store.Save()
+			T.SetAccent(a[1])
+			Theme.Apply()
+			Reg.Dirty = true
+			App.Flash("Accent colour: " .. a[1], T.Accent)
 		end)
-	end)
-	U.Push(lacts, "All On", nil, function()
-		for _, n in ipairs(AR.Loadout) do AR.SetAllowed(n, true) end
-		App.RenderLoadout()
-	end)
-	U.Push(lacts, "All Off", nil, function()
-		for _, n in ipairs(AR.Loadout) do AR.SetAllowed(n, false) end
-		App.RenderLoadout()
-	end)
-	local addRow = U.Row(lg, 44)
-	local field = U.Field(addRow, "Missing one? Type its name", 200)
-	field.AnchorPoint = Vector2.new(0, 0.5)
-	field.Position = UDim2.new(0, 12, 0.5, 0)
-	field.Size = UDim2.new(1, -96, 0, 26)
-	local function addName()
-		local name = string.gsub(field.Text, "^%s*(.-)%s*$", "%1")
-		if name == "" then return end
-		field.Text = ""
-		for _, n in ipairs(Cfg.LoadoutExtra) do if AR.Key(n) == AR.Key(name) then return end end
-		table.insert(Cfg.LoadoutExtra, name)
-		Store.Save()
-		AR.LoadoutSig = nil
-		task.spawn(AR.ScanLoadout)
 	end
-	local addB = U.Push(addRow, "Add", nil, addName, 64)
-	addB.AnchorPoint = Vector2.new(1, 0.5)
-	addB.Position = UDim2.new(1, -12, 0.5, 0)
-	field.FocusLost:Connect(function(enter) if enter then U.Safe("loadout add", addName) end end)
-	App.LoadoutRows = {}
-	function App.RenderLoadout()
-		for _, r in ipairs(App.LoadoutRows) do r:Destroy() end
-		App.LoadoutRows = {}
-		if #AR.Loadout == 0 then
-			local r = U.Row(lg, 34)
-			U.Text({ Parent = r, Text = "No towers yet - press Refresh in a match, or add them by name", Font = T.Regular, TextSize = 12, TextColor3 = T.Ter, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -24, 1, 0) })
-			table.insert(App.LoadoutRows, r)
+	Theme.Paint(aslot, function()
+		for name, ring in pairs(App.Swatches) do ring.Transparency = name == T.AccentName and 0 or 1 end
+	end)
+	U.Divider(look, 2)
+	local _, sslot = U.OptionRow(look, "Interface size", "Bigger or smaller window. It always fits your screen.", 3, 220)
+	local SIZES = { ["90%"] = 0.9, ["100%"] = 1, ["110%"] = 1.1, ["125%"] = 1.25 }
+	local cur = "100%"
+	for k, v in pairs(SIZES) do if math.abs(v - (tonumber(Cfg.UIScale) or 1)) < 0.01 then cur = k end end
+	U.Segmented(sslot, { "90%", "100%", "110%", "125%" }, cur, function(v)
+		Cfg.UIScale = SIZES[v] or 1
+		Store.Save()
+		App.Fit()
+	end, 220)
+
+	local world = U.Panel(sc, 2, 10)
+	U.Section(world, "In the world", 0)
+	App.OptionSwitch(world, "Floating tags", "Hash, name and level above each of your towers.", "Tags", 1, function() App.Layout() end)
+	U.Divider(world, 2)
+	App.OptionSwitch(world, "Glow", "Colour each of your towers by its hash.", "Glow", 3)
+	U.Divider(world, 4)
+	App.OptionSwitch(world, "Status card", "A small card with the match and automation while the window is hidden.", "StatusHud", 5, function() pcall(App.UpdateHud) end)
+	U.Divider(world, 6)
+	App.OptionSwitch(world, "Notifications while hidden", "Pop-ups like \"Replaced EDJ\" even when the window is hidden.", "Toasts", 7)
+
+	local keys = U.Panel(sc, 3, 10)
+	U.Section(keys, "Keyboard", 0)
+	App.KeyRow(keys, "Show / hide Eleven", "ToggleKey", 1)
+	U.Divider(keys, 2)
+	App.KeyRow(keys, "Quit Eleven", "UnloadKey", 3)
+	U.Divider(keys, 4)
+	local _, eslot = U.OptionRow(keys, "Cancel a pick, the camera or the inspector", nil, 5, 60)
+	U.Pill(eslot, "Esc", T.Sub)
+
+	local det = U.Panel(sc, 4, 10)
+	U.Section(det, "Troubleshooting", 0)
+	U.Text({ Parent = det, Text = "If towers are missing from the list, try these in order.", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 1 })
+	local acts = U.Frame({ Parent = det, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 2 })
+	U.List(Enum.FillDirection.Horizontal, 8).Parent = acts
+	U.Button(acts, "Pick a tower", "primary", function() App.BeginPick() end, nil, 1)
+	U.Button(acts, "Find tower list", nil, function() task.spawn(Hash.DeepScan) end, nil, 2)
+	U.Button(acts, "Rescan folders", nil, function() D.Scan() Reg.Dirty = true App.Flash("Folders rescanned", T.Sub) end, nil, 3)
+	U.Divider(det, 3)
+	App.OptionSwitch(det, "Log tower remotes", "Writes every place / upgrade / sell call to the console and the report.", "SpyLog", 4)
+
+	local reset = U.Panel(sc, 5, 10)
+	U.Section(reset, "Reset", 0)
+	local racts = U.Frame({ Parent = reset, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 1 })
+	U.List(Enum.FillDirection.Horizontal, 8).Parent = racts
+	U.Button(racts, "Centre the window", nil, function()
+		App.Holder.Position = UDim2.fromScale(0.5, 0.5)
+		Cfg.WinPos = false
+		Cfg.HudPos = false
+		App.HudCard.Position = UDim2.fromOffset(16, 72)
+		Store.Save()
+		App.Flash("Window and status card moved back", T.Sub)
+	end, nil, 1)
+	App.ResetArmed = 0
+	U.Button(racts, "Reset all settings", "danger", function()
+		if os.clock() - App.ResetArmed > 3 then
+			App.ResetArmed = os.clock()
+			App.Flash("Click again to reset every setting (the placement format is kept)", T.Warn)
 			return
 		end
-		for i, name in ipairs(AR.Loadout) do
-			local placed = 0
-			for _, e in ipairs(Reg.List) do if e.Mine and AR.Key(e.Name) == AR.Key(name) then placed += 1 end end
-			local r = U.Row(lg, 42)
-			local chip = U.New("Frame", { Parent = r, BackgroundColor3 = T.HashColor(i * 7), Size = UDim2.fromOffset(8, 8), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 14, 0.5, 0) }, { U.Corner(UDim.new(1, 0)) })
-			chip.Name = "Chip"
-			U.Text({ Parent = r, Text = name, Font = T.Font, TextSize = 13, TextColor3 = T.Label, Position = UDim2.fromOffset(30, 6), Size = UDim2.new(1, -110, 0, 17) })
-			local custom = false
-			for _, n in ipairs(Cfg.LoadoutExtra) do if AR.Key(n) == AR.Key(name) then custom = true end end
-			U.Text({
-				Parent = r, Text = (placed > 0 and (placed .. " placed") or "none placed") .. (custom and "  ·  added by you" or ""),
-				Font = T.Regular, TextSize = 11, TextColor3 = T.Sec, Position = UDim2.fromOffset(30, 23), Size = UDim2.new(1, -110, 0, 13),
-			})
-			local holder = U.New("Frame", { Parent = r, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(38, 22) })
-			U.Switch(holder, AR.Allowed(name), function(v)
-				AR.SetAllowed(name, v)
-				App.Flash(name .. (v and " will be auto-replaced" or " won't be auto-replaced"), v and T.Green or T.Sec)
-			end)
-			if custom then
-				local x = U.Push(r, "Remove", "danger", function()
-					for j = #Cfg.LoadoutExtra, 1, -1 do if AR.Key(Cfg.LoadoutExtra[j]) == AR.Key(name) then table.remove(Cfg.LoadoutExtra, j) end end
-					Store.Save()
-					AR.LoadoutSig = nil
-					task.spawn(AR.ScanLoadout)
-				end, 64)
-				x.AnchorPoint = Vector2.new(1, 0.5)
-				x.Position = UDim2.new(1, -60, 0.5, 0)
-			end
-			table.insert(App.LoadoutRows, r)
-		end
-	end
-	App.RenderLoadout()
-	-- abilities
-	local abG = U.Group(App.PB.Scroll, "Auto-ability", 1)
-	App.SwitchRow(abG, "Use abilities automatically", "Uses each ability as soon as it's off cooldown and you can afford it.", "AutoAbility")
-	App.ABCount = U.KV(abG, "Used this session", "")
-	local abList = U.Group(App.PB.Scroll, "Your towers' abilities", 2)
-	App.ABRows, App.ABSig = {}, nil
-	function App.RenderAbilities(groups)
-		for _, x in ipairs(App.ABRows) do x.Row:Destroy() end
-		App.ABRows = {}
-		if #groups == 0 then
-			local r = U.Row(abList, 34)
-			U.Text({ Parent = r, Text = "None of your towers have an ability yet", Font = T.Regular, TextSize = 12, TextColor3 = T.Ter, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -24, 1, 0) })
-			table.insert(App.ABRows, { Row = r })
-			return
-		end
-		for _, g in ipairs(groups) do
-			local r = U.Row(abList, 46)
-			U.Text({ Parent = r, Text = g.Name, Font = T.Font, TextSize = 13, TextColor3 = g.Auto and T.Label or T.Sec, Position = UDim2.fromOffset(12, 7), Size = UDim2.new(1, -80, 0, 17) })
-			local sub = U.Text({ Parent = r, Text = "", Font = T.Regular, TextSize = 11, TextColor3 = T.Sec, Position = UDim2.fromOffset(12, 25), Size = UDim2.new(1, -80, 0, 14) })
-			if g.Auto then
-				local holder = U.New("Frame", { Parent = r, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(38, 22) })
-				local key = g.Key
-				U.Switch(holder, AB.Allowed(key), function(v)
-					AB.SetAllowed(key, v)
-					App.Flash(g.Name .. (v and " will be used automatically" or " won't be used automatically"), v and T.Green or T.Sec)
-				end)
-			end
-			table.insert(App.ABRows, { Row = r, Sub = sub, Key = g.Key, Tower = g.Tower })
-		end
-	end
-	function App.UpdateAbilities()
-		local groups = AB.Collect()
-		local keys = {}
-		for _, g in ipairs(groups) do table.insert(keys, g.Key .. (g.Auto and "+" or "-")) end
-		local sig = table.concat(keys, "|")
-		if sig ~= App.ABSig then
-			App.ABSig = sig
-			App.RenderAbilities(groups)
-		end
-		local byKey = {}
-		for _, g in ipairs(groups) do byKey[g.Key] = g end
-		for _, x in ipairs(App.ABRows) do
-			local g = x.Key and byKey[x.Key]
-			if g and x.Sub then x.Sub.Text = g.Tower .. "  ·  " .. AB.Status(g) end
-		end
-		App.ABCount.Text = tostring(AB.Used)
-	end
-	App.UpdateAbilities()
-
-	local nowG = U.Group(App.PM.Scroll, "Right now", 1)
-	App.WaveNow = U.KV(nowG, "Wave", "")
-	App.CashNow = U.KV(nowG, "Cash", "")
-	App.BaseNow = U.KV(nowG, "Base health", "")
-	local wg = U.Group(App.PM.Scroll, "Wave source  ·  if the wave number is wrong", 2)
-	App.WaveFrom = U.KV(wg, "Read from", "")
-	local wr = U.Row(wg, 46)
-	local wacts = U.New("Frame", { Parent = wr, BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 10), Size = UDim2.new(1, -24, 0, 26) })
-	U.List(Enum.FillDirection.Horizontal, 8).Parent = wacts
-	App.WaveRows = {}
-	U.Push(wacts, "Choose Source", "accent", function()
-		for _, r in ipairs(App.WaveRows) do r:Destroy() end
-		App.WaveRows = {}
-		Tele.WaveScan = -math.huge
-		Tele.Wave()
-		if #Tele.WaveCands == 0 then
-			local r = U.Row(wg, 32)
-			U.Text({ Parent = r, Text = "No wave sources found on screen or in the game data", Font = T.Regular, TextSize = 12, TextColor3 = T.Ter, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -24, 1, 0) })
-			table.insert(App.WaveRows, r)
-		end
-		for i, c in ipairs(Tele.WaveCands) do
-			if i > 12 then break end
-			local ok, v = pcall(c.Get)
-			local r = U.Row(wg, 40)
-			local hidden = c.Kind == "screen" and not Tele.Visible(c.Inst)
-			U.Text({ Parent = r, Text = tostring(ok and v or "?"), Font = T.Bold, TextSize = 15, TextColor3 = hidden and T.Ter or T.Label, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(0, 56, 1, 0) })
-			U.Text({
-				Parent = r, Text = (c.Kind == "screen" and (hidden and "hidden text  ·  " or "on screen  ·  ") or (c.Kind .. "  ·  ")) .. c.Label,
-				Font = T.Mono, TextSize = 10, TextColor3 = T.Sec, Position = UDim2.fromOffset(70, 0), Size = UDim2.new(1, -150, 1, 0),
-			})
-			local use = U.Push(r, Cfg.WaveSource == c.Label and "In use" or "Use", Cfg.WaveSource == c.Label and "accent" or nil, function()
-				Cfg.WaveSource = c.Label
-				Store.Save()
-				App.Flash("Wave now read from " .. c.Inst.Name, T.Green)
-				for _, x in ipairs(App.WaveRows) do x:Destroy() end
-				App.WaveRows = {}
-			end, 64)
-			use.AnchorPoint = Vector2.new(1, 0.5)
-			use.Position = UDim2.new(1, -12, 0.5, 0)
-			table.insert(App.WaveRows, r)
-		end
-	end)
-	U.Push(wacts, "Automatic", nil, function()
-		Cfg.WaveSource = false
+		App.ResetArmed = 0
+		local keep = Cfg.PlaceFormat
+		for k, v in pairs(DEFAULTS) do Cfg[k] = type(v) == "table" and table.clone(v) or v end
+		Cfg.PlaceFormat = keep
+		Cfg.Page = "Settings"
 		Store.Save()
-		for _, r in ipairs(App.WaveRows) do r:Destroy() end
-		App.WaveRows = {}
-		App.Flash("Wave detection back to automatic", T.Sec)
-	end)
-	local world = U.Group(App.PS.Scroll, "In the world", 1)
-	App.SwitchRow(world, "Floating tags", "Hash and name above each of your towers", "Tags", function() App.Layout() end)
-	App.SwitchRow(world, "Glow", "Colour each of your towers by its hash", "Glow")
-	App.SwitchRow(world, "Status HUD", "Small status card while the window is hidden or minimised", "StatusHud", function() pcall(App.UpdateHud) end)
-
-	local keys = U.Group(App.PS.Scroll, "Keyboard", 2)
-	App.KeyRow(keys, "Show / hide", "ToggleKey")
-	App.KeyRow(keys, "Quit Eleven", "UnloadKey")
-	U.KV(keys, "Cancel pick · unfocus · close inspector", "Esc")
-
-	local about = U.Group(App.PAb.Scroll, "Eleven", 1)
-	U.KV(about, "Version", VERSION)
-	U.KV(about, "What it is", "Tower HUD and auto-replace for TDX")
-	App.AboutExec = U.KV(about, "Executor", "")
-	local help = U.Group(App.PAb.Scroll, "Something not working?", 2)
-	local hr = U.Row(help, 66)
-	U.Text({ Parent = hr, Text = "Copy a report of everything Eleven sees and send it in.", Font = T.Regular, TextSize = 12, TextColor3 = T.Sec, Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -24, 0, 16) })
-	local rb = U.Push(hr, "Copy Report", "accent", function() App.Report() end)
-	rb.Position = UDim2.fromOffset(12, 32)
+		Store.Flush()
+		App.Flash("Settings reset - reloading the look", T.Good)
+		task.defer(App.Rebuild)
+	end, nil, 2)
 end
 
 --// ==========================================================
---// NOTIFICATION (macOS-style banner, top-right)
+--// PAGE: ABOUT
 --// ==========================================================
-App.Note = U.New("Frame", {
-	Parent = App.Root, BackgroundColor3 = Color3.fromRGB(44, 44, 48), BackgroundTransparency = 0.04, AnchorPoint = Vector2.new(1, 0),
-	Position = UDim2.new(1, 360, 0, 14), Size = UDim2.fromOffset(330, 62), ZIndex = 20,
-}, { U.Corner(14) })
-U.Stroke(0.86, T.White, 1).Parent = App.Note
-App.NoteIcon = U.New("Frame", { Parent = App.Note, BackgroundColor3 = T.White, Position = UDim2.fromOffset(12, 13), Size = UDim2.fromOffset(36, 36), ZIndex = 21 }, { U.Corner(9) })
-U.New("UIGradient", { Rotation = 135, Color = T.Rainbow(0.65, 1), Parent = App.NoteIcon })
-U.Text({ Parent = App.NoteIcon, Text = "11", Font = T.Black, TextSize = 16, TextColor3 = T.White, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.fromScale(1, 1), ZIndex = 22 })
-App.NoteTitle = U.Text({ Parent = App.Note, Text = "Eleven", Font = T.Bold, TextSize = 13, TextColor3 = T.Label, Position = UDim2.fromOffset(58, 11), Size = UDim2.new(1, -110, 0, 16), ZIndex = 21 })
-U.Text({ Parent = App.Note, Text = "now", Font = T.Regular, TextSize = 11, TextColor3 = T.Sec, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 12), Size = UDim2.fromOffset(40, 14), ZIndex = 21 })
-App.NoteDot = U.New("Frame", { Parent = App.Note, BackgroundColor3 = T.Accent, Position = UDim2.fromOffset(104, 16), Size = UDim2.fromOffset(7, 7), ZIndex = 21 }, { U.Corner(UDim.new(1, 0)) })
-App.NoteBody = U.Text({ Parent = App.Note, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Label, TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top, Position = UDim2.fromOffset(58, 29), Size = UDim2.new(1, -70, 0, 30), ZIndex = 21 })
-App.NoteToken = 0
+App.PAb = App.ScrollPage("About", "About", "")
+do
+	local sc = App.PAb.Scroll
+	local hero = U.Card(sc, 1, { Size = UDim2.new(1, 0, 0, 120), AutomaticSize = Enum.AutomaticSize.None })
+	local g = U.New("UIGradient", { Rotation = 0, Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.82), NumberSequenceKeypoint.new(1, 1) }), Parent = hero })
+	Theme.Bind(g, "Color", function() return ColorSequence.new(T.Accent, T.Card) end)
+	U.Logo(hero, 64, { Position = UDim2.new(0, 24, 0.5, -32) })
+	U.Text({ Parent = hero, Text = "Eleven", Font = T.Black, TextSize = 26, TextColor3 = T.Text, Position = UDim2.fromOffset(104, 26), Size = UDim2.fromOffset(0, 30), AutomaticSize = Enum.AutomaticSize.X })
+	U.Text({ Parent = hero, Text = "Version " .. VERSION, Font = T.Font, TextSize = 13, TextColor3 = T.Sub, Position = UDim2.fromOffset(104, 58), Size = UDim2.new(1, -120, 0, 16) })
+	U.Text({ Parent = hero, Text = "Tower HUD and automation for Tower Defense X", Font = T.Regular, TextSize = 13, TextColor3 = T.Muted, Position = UDim2.fromOffset(104, 78), Size = UDim2.new(1, -120, 0, 16) })
+
+	local caps = U.Panel(sc, 2, 10)
+	U.Section(caps, "This executor", 0)
+	local chips = U.Frame({ Parent = caps, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 })
+	local lay = U.List(Enum.FillDirection.Horizontal, 8)
+	pcall(function() lay.Wraps = true end)
+	lay.Parent = chips
+	local function cap(name, ok, order) U.Chip(chips, name .. (ok and "" or "  ·  missing"), ok and T.Good or T.Bad, order) end
+	cap("Remote hook", typeof(hookmetamethod) == "function", 1)
+	cap("Memory scan", typeof(getgc) == "function", 2)
+	cap("Clipboard", typeof(setclipboard) == "function" or typeof(toclipboard) == "function", 3)
+	cap("Settings file", Store.Can, 4)
+	local exec = "unknown"
+	pcall(function()
+		if typeof(identifyexecutor) == "function" then
+			local n, v = identifyexecutor()
+			exec = tostring(n) .. (v and (" " .. tostring(v)) or "")
+		end
+	end)
+	App.AboutExec = U.KV(caps, "Executor", exec, 2)
+
+	local help = U.Panel(sc, 3, 10)
+	U.Section(help, "Something not working?", 0)
+	U.Text({ Parent = help, Text = "Copy a report of everything Eleven sees and send it in. It has no account details.", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 1 })
+	local row = U.Frame({ Parent = help, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 2 })
+	U.List(Enum.FillDirection.Horizontal, 8).Parent = row
+	U.Button(row, "Copy report", "primary", function() App.Report() end, nil, 1)
+
+	local keys = U.Panel(sc, 4, 2)
+	U.Section(keys, "Shortcuts", 0)
+	App.AboutKeys = {
+		Toggle = U.KV(keys, "Show / hide", Cfg.ToggleKey, 1),
+		Quit = U.KV(keys, "Quit", Cfg.UnloadKey, 2),
+	}
+	U.KV(keys, "Cancel / close", "Esc", 3)
+end
+
+--// ==========================================================
+--// NOTIFICATIONS (stacked, top-right; also while the window is hidden if you want)
+--// ==========================================================
+App.ToastHolder = U.Frame({ Parent = App.ToastGui, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, 16), Size = UDim2.new(0, 330, 1, -32) })
+App.ToastList = {}
+App.TOAST_H, App.TOAST_GAP = 62, 8
+function App.Restack()
+	for i, t in ipairs(App.ToastList) do
+		U.Tween(t.F, 0.3, { Position = UDim2.fromOffset(0, (i - 1) * (App.TOAST_H + App.TOAST_GAP)) })
+	end
+end
+function App.DropToast(t)
+	local i = table.find(App.ToastList, t)
+	if not i then return end
+	table.remove(App.ToastList, i)
+	U.Tween(t.F, 0.3, { Position = UDim2.fromOffset(360, t.F.Position.Y.Offset) })
+	task.delay(0.32, function() pcall(function() t.F:Destroy() end) end)
+	App.Restack()
+end
 function App.Flash(text, col)
-	if not App.Note or not App.Note.Parent then return end
-	App.NoteToken += 1
-	local tok = App.NoteToken
-	App.NoteBody.Text = text
-	App.NoteDot.BackgroundColor3 = col or T.Accent
-	U.Tween(App.Note, 0.45, { Position = UDim2.new(1, -14, 0, 14) }, Enum.EasingStyle.Quint)
-	task.delay(3.2, function()
-		if tok ~= App.NoteToken or not Live.Alive then return end
-		U.Tween(App.Note, 0.4, { Position = UDim2.new(1, 360, 0, 14) }, Enum.EasingStyle.Quint)
-	end)
+	if not Live.Alive or not App.ToastHolder or not App.ToastHolder.Parent then return end
+	if not App.Visible and not Cfg.Toasts then return end
+	col = col or T.Accent
+	text = tostring(text)
+	-- the same message twice in a row: refresh it instead of stacking a copy
+	local top = App.ToastList[1]
+	if top and top.Text == text then
+		top.Token += 1
+		local tok = top.Token
+		top.Bar.Size = UDim2.fromScale(1, 0)
+		U.Tween(top.Bar, 3.6, { Size = UDim2.new(0, 0, 0, 2) }, Enum.EasingStyle.Linear)
+		task.delay(3.6, function() if top.Token == tok then App.DropToast(top) end end)
+		return
+	end
+	local f = U.Frame({ Parent = App.ToastHolder, BackgroundColor3 = T.Card, BackgroundTransparency = 0.04, Size = UDim2.new(1, 0, 0, App.TOAST_H), Position = UDim2.fromOffset(360, 0), ClipsDescendants = true })
+	U.Corner(12).Parent = f
+	U.Stroke(0.88).Parent = f
+	local ring = U.Frame({ Parent = f, BackgroundColor3 = col, BackgroundTransparency = 0.82, Position = UDim2.new(0, 14, 0.5, -14), Size = UDim2.fromOffset(28, 28) })
+	U.Corner(UDim.new(1, 0)).Parent = ring
+	local dot = U.Frame({ Parent = ring, BackgroundColor3 = col, BackgroundTransparency = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(10, 10) })
+	U.Corner(UDim.new(1, 0)).Parent = dot
+	U.Text({ Parent = f, Text = "Eleven", Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(54, 10), Size = UDim2.new(1, -110, 0, 16) })
+	U.Text({ Parent = f, Text = os.date("%H:%M"), Font = T.Regular, TextSize = 11, TextColor3 = T.Muted, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 11), Size = UDim2.fromOffset(50, 14) })
+	U.Text({ Parent = f, Text = text, Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top, Position = UDim2.fromOffset(54, 28), Size = UDim2.new(1, -68, 0, 30) })
+	local bar = U.Frame({ Parent = f, BackgroundColor3 = col, BackgroundTransparency = 0.3, AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 2) })
+	local t = { F = f, Text = text, Bar = bar, Token = 1 }
+	table.insert(App.ToastList, 1, t)
+	while #App.ToastList > 4 do App.DropToast(App.ToastList[#App.ToastList]) end
+	App.Restack()
+	U.Tween(bar, 3.6, { Size = UDim2.new(0, 0, 0, 2) }, Enum.EasingStyle.Linear)
+	task.delay(3.6, function() if t.Token == 1 then App.DropToast(t) end end)
 end
 
 --// ==========================================================
---// MINIMISE (yellow) -> small dock pill
+--// MINIMISE (yellow) -> pill at the top of the screen
 --// ==========================================================
 App.Mini = U.Text({
-	Class = "TextButton", Parent = App.Root, Text = "", BackgroundColor3 = T.Side, BackgroundTransparency = 0.04,
-	AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 10), Size = UDim2.fromOffset(190, 34), Visible = false,
+	Class = "TextButton", Parent = App.Root, Text = "", BackgroundColor3 = T.Card, BackgroundTransparency = 0.04,
+	AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 12), Size = UDim2.fromOffset(300, 40), Visible = false, ClipsDescendants = true,
 })
 U.Corner(UDim.new(1, 0)).Parent = App.Mini
-U.Stroke(0.86, T.White, 1).Parent = App.Mini
-do
-	local icon = U.New("Frame", { Parent = App.Mini, BackgroundColor3 = T.White, Position = UDim2.fromOffset(6, 5), Size = UDim2.fromOffset(24, 24) }, { U.Corner(UDim.new(1, 0)) })
-	U.New("UIGradient", { Rotation = 135, Color = T.Rainbow(0.65, 1), Parent = icon })
-	U.Text({ Parent = icon, Text = "11", Font = T.Black, TextSize = 11, TextColor3 = T.White, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.fromScale(1, 1) })
+U.Stroke(0.86).Parent = App.Mini
+U.Logo(App.Mini, 28, { Position = UDim2.fromOffset(6, 6) })
+App.MiniText = U.Text({ Parent = App.Mini, Text = "Eleven", RichText = true, Font = T.Font, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(44, 0), Size = UDim2.new(1, -86, 1, 0) })
+App.MiniDots = {}
+for i = 1, 2 do
+	local d = U.Frame({ Parent = App.Mini, BackgroundColor3 = T.Muted, BackgroundTransparency = 0, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -16 - (i - 1) * 12, 0.5, 0), Size = UDim2.fromOffset(7, 7) })
+	U.Corner(UDim.new(1, 0)).Parent = d
+	App.MiniDots[i] = d
 end
-App.MiniText = U.Text({ Parent = App.Mini, Text = "Eleven", Font = T.Font, TextSize = 13, TextColor3 = T.Label, Position = UDim2.fromOffset(38, 0), Size = UDim2.new(1, -48, 1, 0) })
 function App.Minimize()
 	App.Minimized = true
-	U.Tween(App.Scale, 0.22, { Scale = (App.BaseScale or 1) * 0.86 })
+	U.Tween(App.Scale, 0.22, { Scale = (App.BaseScale or 1) * 0.9 })
 	task.delay(0.2, function()
 		if App.Minimized then
 			App.Holder.Visible = false
 			App.Mini.Visible = true
 			pcall(App.UpdateHud)
-			App.Mini.Size = UDim2.fromOffset(34, 34)
-			U.Tween(App.Mini, 0.35, { Size = UDim2.fromOffset(190, 34) }, Enum.EasingStyle.Back)
+			App.Mini.Size = UDim2.fromOffset(40, 40)
+			U.Tween(App.Mini, 0.4, { Size = UDim2.fromOffset(300, 40) }, Enum.EasingStyle.Back)
 		end
 	end)
 end
@@ -3427,151 +4373,137 @@ function App.Restore()
 	pcall(App.UpdateHud)
 	App.Mini.Visible = false
 	App.Holder.Visible = true
-	App.Scale.Scale = (App.BaseScale or 1) * 0.9
-	U.Tween(App.Scale, 0.3, { Scale = App.BaseScale or 1 }, Enum.EasingStyle.Back)
+	App.Scale.Scale = (App.BaseScale or 1) * 0.92
+	U.Tween(App.Scale, 0.32, { Scale = App.BaseScale or 1 }, Enum.EasingStyle.Back)
 end
 App.Mini.MouseButton1Click:Connect(function() App.Restore() end)
 
 --// ==========================================================
---// STATUS HUD  (small card, top-left, only while the window is hidden or minimised)
+--// STATUS CARD  (while the window is hidden or minimised)
 --// ==========================================================
-App.Hud = U.New("ScreenGui", {
-	Name = "ElevenHud", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 59, Enabled = false,
-})
-App.HudCard = U.New("Frame", {
-	Parent = App.Hud, BackgroundColor3 = T.Side, BackgroundTransparency = 0.1, Position = UDim2.fromOffset(14, 72),
-	Size = UDim2.fromOffset(240, 0), AutomaticSize = Enum.AutomaticSize.Y,
-}, { U.Corner(12), U.Pad(10, 12, 11, 12) })
-U.Stroke(0.86, T.White, 1).Parent = App.HudCard
-U.List(Enum.FillDirection.Vertical, 7).Parent = App.HudCard
+App.HudCard = U.Frame({ Parent = App.Hud, BackgroundColor3 = T.Card, BackgroundTransparency = 0.06, Position = UDim2.fromOffset(16, 72), Size = UDim2.fromOffset(268, 0), AutomaticSize = Enum.AutomaticSize.Y })
+U.Corner(14).Parent = App.HudCard
+U.Stroke(0.86).Parent = App.HudCard
+U.Pad(12, 14, 12, 14).Parent = App.HudCard
+U.List(Enum.FillDirection.Vertical, 10).Parent = App.HudCard
 do
-	local head = U.New("Frame", { Parent = App.HudCard, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 20), LayoutOrder = 0 })
-	local icon = U.New("Frame", { Parent = head, BackgroundColor3 = T.White, Size = UDim2.fromOffset(20, 20) }, { U.Corner(UDim.new(1, 0)) })
-	U.New("UIGradient", { Rotation = 135, Color = T.Rainbow(0.65, 1), Parent = icon })
-	U.Text({ Parent = icon, Text = "11", Font = T.Black, TextSize = 9, TextColor3 = T.White, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.fromScale(1, 1) })
-	U.Text({ Parent = head, Text = "Eleven", Font = T.Bold, TextSize = 13, TextColor3 = T.Label, Position = UDim2.fromOffset(28, 0), Size = UDim2.new(1, -28, 1, 0) })
-	App.HudKey = U.Text({
-		Parent = head, Text = "", Font = T.Regular, TextSize = 10, TextColor3 = T.Ter, TextXAlignment = Enum.TextXAlignment.Right,
-		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(0, 110, 1, 0),
-	})
+	-- header: drag handle
+	App.HudHead = U.Text({ Class = "TextButton", Parent = App.HudCard, Text = "", Size = UDim2.new(1, 0, 0, 22), LayoutOrder = 0 })
+	U.Logo(App.HudHead, 22, {})
+	U.Text({ Parent = App.HudHead, Text = "Eleven", Font = T.Bold, TextSize = 14, TextColor3 = T.Text, Position = UDim2.fromOffset(30, 0), Size = UDim2.new(1, -30, 1, 0) })
+	App.HudKey = U.Text({ Parent = App.HudHead, Text = "", Font = T.Regular, TextSize = 11, TextColor3 = T.Muted, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, 130, 1, 0) })
+	-- three numbers
+	local stats = U.Frame({ Parent = App.HudCard, BackgroundColor3 = T.Raised, BackgroundTransparency = 0.45, Size = UDim2.new(1, 0, 0, 46), LayoutOrder = 1 })
+	U.Corner(10).Parent = stats
+	App.HudStat = {}
+	for i, k in ipairs({ "Wave", "Cash", "Towers" }) do
+		local c = U.Frame({ Parent = stats, Position = UDim2.new((i - 1) / 3, 0, 0, 0), Size = UDim2.new(1 / 3, 0, 1, 0) })
+		App.HudStat[k] = U.Text({ Parent = c, Text = "–", Font = T.Black, TextSize = 16, TextColor3 = T.Text, TextXAlignment = Enum.TextXAlignment.Center, Position = UDim2.fromOffset(0, 6), Size = UDim2.new(1, 0, 0, 20) })
+		U.Text({ Parent = c, Text = k, Font = T.Regular, TextSize = 11, TextColor3 = T.Muted, TextXAlignment = Enum.TextXAlignment.Center, Position = UDim2.fromOffset(0, 26), Size = UDim2.new(1, 0, 0, 14) })
+		if i > 1 then U.Line(c, true, { Position = UDim2.new(0, 0, 0, 10), Size = UDim2.new(0, 1, 1, -20) }) end
+	end
 end
-function App.HudRow(order, title)
-	local row = U.New("Frame", { Parent = App.HudCard, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order })
-	local dot = U.New("Frame", { Parent = row, BackgroundColor3 = T.Ter, Position = UDim2.fromOffset(0, 4), Size = UDim2.fromOffset(7, 7) }, { U.Corner(UDim.new(1, 0)) })
-	U.Text({ Parent = row, Text = title, Font = T.Bold, TextSize = 11, TextColor3 = T.Sec, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -14, 0, 14) })
-	local value = U.Text({
-		Parent = row, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Label, TextWrapped = true,
-		Position = UDim2.fromOffset(14, 15), Size = UDim2.new(1, -14, 0, 15), AutomaticSize = Enum.AutomaticSize.Y,
-	})
+-- a row you can click to switch the feature on / off
+function App.HudRow(order, title, key)
+	local row = U.Text({ Class = "TextButton", Parent = App.HudCard, Text = "", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order })
+	U.List(Enum.FillDirection.Vertical, 3).Parent = row
+	local top = U.Frame({ Parent = row, Size = UDim2.new(1, 0, 0, 18), LayoutOrder = 1 })
+	local dot = U.Frame({ Parent = top, BackgroundColor3 = T.Muted, BackgroundTransparency = 0, Position = UDim2.new(0, 0, 0.5, -3.5), Size = UDim2.fromOffset(7, 7) })
+	U.Corner(UDim.new(1, 0)).Parent = dot
+	U.Text({ Parent = top, Text = title, Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(15, 0), Size = UDim2.new(1, -60, 1, 0) })
+	local holder = U.Frame({ Parent = top, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(30, 17) })
+	local set, sw = U.Switch(holder, Cfg[key], function(v) App.SetOption(key, v, true) end, true)
+	App.BindSwitch(key, set)
+	local value = U.Text({ Parent = row, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextWrapped = true, Size = UDim2.new(1, -15, 0, 15), Position = UDim2.fromOffset(15, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
+	U.Pad(0, 0, 0, 15).Parent = value
+	row.MouseButton1Click:Connect(function() App.SetOption(key, not Cfg[key]) end)
 	return { Row = row, Dot = dot, Value = value }
 end
-App.HudMatch = App.HudRow(1, "Match")
-App.HudAR = App.HudRow(2, "Auto-replace")
-App.HudAB = App.HudRow(3, "Abilities")
-U.Text({
-	Parent = App.HudCard, Text = "Click a row to turn it on / off  ·  drag to move", Font = T.Regular, TextSize = 10, TextColor3 = T.Ter,
-	Size = UDim2.new(1, 0, 0, 12), LayoutOrder = 9,
-})
+App.HudAR = App.HudRow(2, "Auto-replace", "AutoReplace")
+App.HudAB = App.HudRow(3, "Auto-ability", "AutoAbility")
+U.Text({ Parent = App.HudCard, Text = "Click a row to switch it  ·  drag the top to move", Font = T.Regular, TextSize = 11, TextColor3 = T.Muted, Size = UDim2.new(1, 0, 0, 14), LayoutOrder = 9 })
+function App.ClampHud()
+	local cam = workspace.CurrentCamera
+	if not (cam and App.HudCard) then return end
+	local vp = cam.ViewportSize
+	local p = App.HudCard.Position
+	App.HudCard.Position = UDim2.fromOffset(math.clamp(p.X.Offset, 0, math.max(0, vp.X - 268)), math.clamp(p.Y.Offset, 0, math.max(0, vp.Y - 60)))
+end
 if type(Cfg.HudPos) == "table" and type(Cfg.HudPos[1]) == "number" and type(Cfg.HudPos[2]) == "number" then
-	local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1920, 1080)
-	App.HudCard.Position = UDim2.fromOffset(math.clamp(Cfg.HudPos[1], 0, math.max(0, vp.X - 120)), math.clamp(Cfg.HudPos[2], 0, math.max(0, vp.Y - 60)))
+	App.HudCard.Position = UDim2.fromOffset(Cfg.HudPos[1], Cfg.HudPos[2])
 end
--- the pointer in full-screen coordinates (the HUD ignores the top bar inset)
-function App.Pointer(input)
-	if input.UserInputType == Enum.UserInputType.Touch then
-		return Vector2.new(input.Position.X, input.Position.Y) + S.GuiService:GetGuiInset()
-	end
-	return S.UserInputService:GetMouseLocation()
-end
-function App.Inside(gui, p)
-	local a, sz = gui.AbsolutePosition, gui.AbsoluteSize
-	return p.X >= a.X and p.X <= a.X + sz.X and p.Y >= a.Y and p.Y <= a.Y + sz.Y
-end
-On(S.UserInputService.InputBegan, function(input)
+App.ClampHud()
+App.HudHead.InputBegan:Connect(function(input)
 	if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
-	if not App.Hud.Enabled then return end
-	local p = App.Pointer(input)
-	if App.Inside(App.HudCard, p) then App.HudDrag = { From = p, Pos = App.HudCard.Position, Moved = false } end
+	App.HudDrag = { From = Vector2.new(input.Position.X, input.Position.Y), Pos = App.HudCard.Position }
+	local c
+	c = input.Changed:Connect(function()
+		if input.UserInputState == Enum.UserInputState.End then
+			App.HudDrag = nil
+			c:Disconnect()
+			App.ClampHud()
+			local pos = App.HudCard.Position
+			Cfg.HudPos = { pos.X.Offset, pos.Y.Offset }
+			Store.Save()
+		end
+	end)
 end)
 On(S.UserInputService.InputChanged, function(input)
 	local d = App.HudDrag
 	if d and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-		local delta = App.Pointer(input) - d.From
-		if delta.Magnitude > 5 then d.Moved = true end
-		if d.Moved then App.HudCard.Position = UDim2.fromOffset(d.Pos.X.Offset + delta.X, d.Pos.Y.Offset + delta.Y) end
+		local delta = Vector2.new(input.Position.X, input.Position.Y) - d.From
+		App.HudCard.Position = UDim2.fromOffset(d.Pos.X.Offset + delta.X, d.Pos.Y.Offset + delta.Y)
 	end
 end)
-On(S.UserInputService.InputEnded, function(input)
-	local d = App.HudDrag
-	if not d or (input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch) then return end
-	App.HudDrag = nil
-	if d.Moved then
-		local pos = App.HudCard.Position
-		Cfg.HudPos = { pos.X.Offset, pos.Y.Offset }
-		Store.Save()
-		return
-	end
-	-- a click (no drag) on a row switches that feature
-	for _, x in ipairs({ { App.HudAR, "AutoReplace", "Auto-replace" }, { App.HudAB, "AutoAbility", "Auto-ability" } }) do
-		if App.Inside(x[1].Row, d.From) then
-			App.SetOption(x[2], not Cfg[x[2]])
-			App.Flash(x[3] .. (Cfg[x[2]] and " on" or " off"), Cfg[x[2]] and T.Green or T.Sec)
-			pcall(App.UpdateHud)
-			return
-		end
-	end
-end)
-function App.UpdateHud(wave, cash)
-	if wave ~= nil then App.HudWave = wave end
-	if cash ~= nil then App.HudCash = cash end
+function App.UpdateHud()
 	local show = Cfg.StatusHud and Live.Alive and (not App.Visible or App.Minimized) and true or false
 	App.Hud.Enabled = show
+	-- the minimised pill shares the numbers
+	local d = App.Data
+	local mine = App.MineCount()
+	if App.Mini.Visible then
+		local sec = '<font color="' .. T.Hex(T.Sub) .. '">'
+		App.MiniText.Text = "<b>Eleven</b>" .. sec .. "  ·  " .. (d.Wave ~= nil and ("Wave " .. d.Wave .. "  ·  ") or "") .. U.Plural(mine, "tower") .. "</font>"
+		App.MiniDots[2].BackgroundColor3 = Cfg.AutoReplace and (#AR.Queue > 0 and T.Warn or T.Good) or T.Muted
+		App.MiniDots[1].BackgroundColor3 = Cfg.AutoAbility and T.Good or T.Muted
+	end
 	if not show then return end
 	App.HudKey.Text = App.Minimized and "click the pill to open" or (Cfg.ToggleKey .. " to open")
-	local mine = 0
-	for _, e in ipairs(Reg.List) do if e.Mine and not e.Blocked then mine += 1 end end
-	App.HudMatch.Value.Text = (App.HudWave ~= nil and ("Wave " .. tostring(App.HudWave)) or "Wave –")
-		.. "  ·  " .. (App.HudCash ~= nil and ("$" .. U.Short(App.HudCash)) or "$–") .. "  ·  " .. mine .. (mine == 1 and " tower" or " towers")
-	App.HudMatch.Dot.BackgroundColor3 = T.Accent
+	App.HudStat.Wave.Text = d.Wave ~= nil and tostring(d.Wave) or "–"
+	App.HudStat.Cash.Text = d.Cash ~= nil and ("$" .. U.Short(d.Cash)) or "–"
+	App.HudStat.Towers.Text = tostring(mine)
 	-- auto-replace: what it's working on right now
 	if not Cfg.AutoReplace then
 		App.HudAR.Value.Text = "Off"
-		App.HudAR.Dot.BackgroundColor3 = T.Ter
+		App.HudAR.Dot.BackgroundColor3 = T.Muted
 	else
-		local work = {}
-		for _, q in ipairs(AR.Queue) do table.insert(work, (q == AR.Placing and "placing " or "to place: ") .. q.Name .. (q ~= AR.Placing and q.Why and (" (" .. q.Why .. ")") or "")) end
-		for job in pairs(AR.UpJobs) do table.insert(work, "upgrading " .. job.Name .. (job.Why ~= "upgrading" and (" (" .. job.Why .. ")") or "")) end
-		if #work > 0 then
+		local lines = {}
+		for _, w in ipairs(App.ARWork()) do
+			table.insert(lines, (w.Busy and (w.Up and "Upgrading " or "Placing ") or "Waiting: ") .. w.Name .. ((not w.Busy and w.Why) and (" (" .. w.Why .. ")") or ""))
+		end
+		if #lines > 0 then
 			-- at most 4 lines, so a long queue can't cover the screen
-			local extra = #work - 4
+			local extra = #lines - 4
 			if extra > 0 then
-				for _ = 1, extra do table.remove(work) end
-				table.insert(work, "+" .. extra .. " more")
+				for _ = 1, extra do table.remove(lines) end
+				table.insert(lines, "+" .. extra .. " more")
 			end
-			App.HudAR.Value.Text = table.concat(work, "\n")
-			App.HudAR.Dot.BackgroundColor3 = T.Yellow
+			App.HudAR.Value.Text = table.concat(lines, "\n")
+			App.HudAR.Dot.BackgroundColor3 = T.Warn
 		else
 			App.HudAR.Value.Text = string.format("On  ·  %d replaced  ·  %d upgrades", AR.Stats.Replaced, AR.Stats.Upgrades)
-			App.HudAR.Dot.BackgroundColor3 = T.Green
+			App.HudAR.Dot.BackgroundColor3 = T.Good
 		end
 	end
 	-- abilities: how many fired, and when the next one is ready
 	if not Cfg.AutoAbility then
 		App.HudAB.Value.Text = "Off"
-		App.HudAB.Dot.BackgroundColor3 = T.Ter
+		App.HudAB.Dot.BackgroundColor3 = T.Muted
 	else
-		local soon, any = math.huge, false
-		for _, g in ipairs(AB.Collect()) do
-			if g.Auto and AB.Allowed(g.Key) then
-				any = true
-				for _, ab in ipairs(g.Items) do
-					if not AB.Ready(ab) then soon = math.min(soon, AB.Cooldown(ab)) end
-				end
-			end
-		end
-		local nextTxt = (any and soon < math.huge and soon > 0) and ("  ·  next in " .. math.ceil(soon) .. "s") or ""
+		local any, ready, soon = App.NextAbility()
+		local nextTxt = (any and ready == 0 and soon < math.huge and soon > 0) and ("  ·  next in " .. math.ceil(soon) .. "s") or ""
 		App.HudAB.Value.Text = any and ("On  ·  " .. AB.Used .. " used" .. nextTxt) or "On  ·  no abilities on your towers"
-		App.HudAB.Dot.BackgroundColor3 = any and T.Green or T.Ter
+		App.HudAB.Dot.BackgroundColor3 = any and T.Good or T.Muted
 	end
 end
 
@@ -3592,20 +4524,20 @@ function App.Tag(e)
 			if e.M:IsA("Model") then return e.M:GetBoundingBox() end
 			return e.M.CFrame, e.M.Size
 		end)
-		if ok and cf and size then top = (cf.Position.Y + size.Y / 2) - part.Position.Y + 1.4 end
+		if ok and cf and size then top = (cf.Position.Y + size.Y / 2) - part.Position.Y + 1.6 end
 		t = {}
 		t.Gui = U.New("BillboardGui", {
 			Name = "ElevenTag", Adornee = part, AlwaysOnTop = true, LightInfluence = 0, MaxDistance = 260,
-			Size = UDim2.fromOffset(220, 30), StudsOffsetWorldSpace = Vector3.new(0, top, 0), ResetOnSpawn = false,
+			Size = UDim2.fromOffset(240, 30), StudsOffsetWorldSpace = Vector3.new(0, top, 0), ResetOnSpawn = false,
 		})
-		t.Pill = U.New("Frame", {
-			Parent = t.Gui, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(0, 24),
-			AutomaticSize = Enum.AutomaticSize.X, BackgroundColor3 = Color3.fromRGB(36, 36, 40), BackgroundTransparency = 0.12,
-		}, { U.Corner(7), U.Pad(0, 10, 0, 8), U.List(Enum.FillDirection.Horizontal, 6, nil, Enum.VerticalAlignment.Center) })
-		t.Stroke = U.Stroke(0.85, T.White, 1)
+		t.Pill = U.Frame({
+			Parent = t.Gui, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(0, 26),
+			AutomaticSize = Enum.AutomaticSize.X, BackgroundColor3 = T.Card, BackgroundTransparency = 0.1,
+		}, { U.Corner(UDim.new(1, 0)), U.Pad(0, 12, 0, 9), U.List(Enum.FillDirection.Horizontal, 7, nil, Enum.VerticalAlignment.Center) })
+		t.Stroke = U.Stroke(0.85)
 		t.Stroke.Parent = t.Pill
-		t.Chip = U.New("Frame", { Parent = t.Pill, Size = UDim2.fromOffset(8, 8), LayoutOrder = 1 }, { U.Corner(UDim.new(1, 0)) })
-		t.Label = U.Text({ Parent = t.Pill, RichText = true, Font = T.Font, TextSize = 12, TextColor3 = T.Label, AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 20), LayoutOrder = 2 })
+		t.Chip = U.Frame({ Parent = t.Pill, BackgroundTransparency = 0, Size = UDim2.fromOffset(8, 8), LayoutOrder = 1 }, { U.Corner(UDim.new(1, 0)) })
+		t.Label = U.Text({ Parent = t.Pill, RichText = true, Font = T.Font, TextSize = 13, TextColor3 = T.Text, AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 22), LayoutOrder = 2, TextTruncate = Enum.TextTruncate.None })
 		t.Gui.Parent = App.Host
 		App.Tags[e.M] = t
 	end
@@ -3613,8 +4545,7 @@ function App.Tag(e)
 	t.Gui.Enabled = Cfg.Tags and App.Visible
 	t.Chip.BackgroundColor3 = e.Color
 	local txt = '<font color="' .. T.Hex(e.Color) .. '"><b>' .. (e.Hash ~= nil and ("#" .. U.Esc(tostring(e.Hash))) or "?") .. "</b></font>  " .. U.Esc(e.Name)
-	if e.Level then txt = txt .. '  <font color="' .. T.Hex(T.Sec) .. '">Lv ' .. U.Esc(e.Level) .. "</font>" end
-	if e.Mine then txt = txt .. '  <font color="' .. T.Hex(T.Accent) .. '">You</font>' end
+	if e.Level then txt = txt .. '  <font color="' .. T.Hex(T.Sub) .. '">' .. U.Esc(App.LevelText(e.Level)) .. "</font>" end
 	if t.Label.Text ~= txt then t.Label.Text = txt end
 	local hot = App.Sel == e.M or App.Hover == e.M
 	t.Stroke.Color = hot and e.Color or T.White
@@ -3641,20 +4572,37 @@ function App.Light(e, rank)
 end
 
 --// ==========================================================
---// SYNC (registry -> table, tags, glow, counters)
+--// SYNC (tower list -> table, tags, glow, counters)
 --// ==========================================================
+App.SORTS = {
+	Name = function(a, b) if a.Name ~= b.Name then return a.Name < b.Name end return tostring(a.Hash) < tostring(b.Hash) end,
+	Level = function(a, b)
+		local x, y = AR.ParseLevel(a.Level), AR.ParseLevel(b.Level)
+		local sx, sy = 0, 0
+		for _, v in ipairs(x or {}) do sx += v end
+		for _, v in ipairs(y or {}) do sy += v end
+		if sx ~= sy then return sx > sy end
+		return a.Name < b.Name
+	end,
+	Stats = function(a, b)
+		local function score(e)
+			return (AB.Num(e.Obj, "DamageDealt") or 0) + (AB.Num(e.Obj, "CashEarned") or 0) * 4 + (AB.Num(e.Obj, "HealingDealt") or 0) * 4
+		end
+		local x, y = score(a), score(b)
+		if x ~= y then return x > y end
+		return a.Name < b.Name
+	end,
+}
 function App.Sync()
 	App.Frame += 1
 	local shown, rows = {}, {}
-	local total, mine, hidden, hashed = 0, 0, 0, 0
+	local total, mine, hashed = 0, 0, 0
 	for _, e in ipairs(Reg.List) do
-		if e.Blocked then
-			hidden += 1
-		else
+		if not e.Blocked then
 			total += 1
-			if e.Mine then mine += 1 end
-			if e.Mine and e.Hash ~= nil then hashed += 1 end
 			if e.Mine then   -- only your own towers are listed, tagged and glowed
+				mine += 1
+				if e.Hash ~= nil then hashed += 1 end
 				table.insert(shown, e)
 				local q = App.Query
 				if q == "" or string.find(string.lower(e.Name), q, 1, true) or string.find("#" .. string.lower(tostring(e.Hash)), q, 1, true) then
@@ -3663,9 +4611,11 @@ function App.Sync()
 			end
 		end
 	end
-	-- glow (max 31): selected, hovered, yours, the rest
+	local sorter = App.SORTS[Cfg.Sort]
+	if sorter then pcall(table.sort, rows, sorter) end
+	-- glow (max 31): selected, hovered, then the rest
 	local ranked = table.clone(shown)
-	local function prio(e) return (e.M == App.Sel and 0) or (e.M == App.Hover and 1) or (e.Mine and 2) or 3 end
+	local function prio(e) return (e.M == App.Sel and 0) or (e.M == App.Hover and 1) or 2 end
 	table.sort(ranked, function(a, b) return prio(a) < prio(b) end)
 	for i, e in ipairs(ranked) do App.Light(e, i) end
 	for m, h in pairs(App.Lights) do
@@ -3692,25 +4642,30 @@ function App.Sync()
 		App.Rows[i].Model = nil
 		App.Rows[i].Entry = nil
 	end
-	App.Empty.Visible = #rows == 0
-	if #rows == 0 and total > 0 then
-		App.Empty.Text = (App.Query ~= "" and "No towers match \"" .. App.Search.Text .. "\"") or "None of the towers on the map are yours yet"
+	App.EmptyBox.Visible = #rows == 0
+	if #rows == 0 and mine > 0 then
+		App.EmptyTitle.Text = "No towers match \"" .. App.Search.Text .. "\""
+		App.EmptyBody.Text = "Try a name, or a hash like #101."
+	elseif #rows == 0 and total > 0 then
+		App.EmptyTitle.Text = "None of the towers on the map are yours yet"
+		App.EmptyBody.Text = "Place a tower and it shows up here straight away."
 	elseif #rows == 0 then
-		App.Empty.Text = "No towers yet\n\nPlace a tower - Eleven reads the game's own tower list.\nNothing after placing? Settings > Find Tower List."
+		App.EmptyTitle.Text = "No towers yet"
+		App.EmptyBody.Text = "Place a tower. Nothing after placing? Settings > Find tower list."
 	end
-	App.PT.Sub.Text = string.format("%d placed  ·  %d with a hash", mine, hashed)
-	App.Nav.Towers.Badge.Text = tostring(mine)
-	App.MiniText.Text = "Eleven  ·  " .. mine .. " towers"
+	App.PT.Sub.Text = string.format("%s placed  ·  %d with a hash", mine, hashed)
+	App.NavBadge("Towers", mine > 0 and tostring(mine) or nil)
 	-- inspector follows the selected tower (level changes, upgrades)
 	if App.Sel then
 		local e = App.FindEntry(App.Sel)
 		if not e then
-			-- the model was replaced (e.g. upgrade): follow the same tower by hash, then by position
+			-- the model was replaced (an upgrade): follow the same tower by hash. Only a tower with no hash is
+			-- followed by position, so a neighbour is never shown in its place
 			for _, x in ipairs(Reg.List) do
 				if App.SelHash ~= nil and Hash.Same(x.Hash, App.SelHash) then e = x break end
 			end
-			if not e and App.SelPos then
-				local bd = 6
+			if not e and App.SelHash == nil and App.SelPos then
+				local bd = 3
 				for _, x in ipairs(Reg.List) do
 					local p = D.Pivot(x.M)
 					if p and (p - App.SelPos).Magnitude < bd then e, bd = x, (p - App.SelPos).Magnitude end
@@ -3720,7 +4675,7 @@ function App.Sync()
 				local wasFocused = App.Focused == App.Sel
 				App.Sel = e.M
 				if wasFocused then App.Focused = nil App.Focus(e.M) end
-			elseif not App.Sel.Parent then
+			elseif not App.Sel.Parent or (App.SelHash ~= nil and next(Hash.Snap) ~= nil) then
 				App.CloseInspector()
 			end
 		end
@@ -3742,7 +4697,7 @@ function App.Focus(m)
 	if part and cam then
 		App.Focused = m
 		cam.CameraSubject = part
-		App.Flash("Camera on " .. (App.SelEntry and App.SelEntry.Name or m.Name) .. ". Press Esc to return.", T.Accent)
+		App.Flash("Camera on " .. (App.SelEntry and App.SelEntry.Name or m.Name) .. ". Press Esc to come back.", T.Accent)
 	end
 end
 function App.Unfocus()
@@ -3780,7 +4735,7 @@ end
 function App.BeginPick()
 	App.Mode = "pick"
 	App.Holder.Visible = false
-	App.Flash("Click any tower in the world. Esc cancels.", T.Yellow)
+	App.Flash("Click any tower in the world. Esc cancels.", T.Warn)
 end
 function App.EndPick()
 	App.Mode = nil
@@ -3792,8 +4747,10 @@ end
 --// ==========================================================
 function App.Report()
 	local out = { "Eleven " .. VERSION .. " report  " .. os.date("%Y-%m-%d %H:%M:%S") .. "  place " .. game.PlaceId }
-	table.insert(out, string.format("list: modules=%d tables=%d metas=%s swept=%d live=%d gc-objects=%d  |  remote log=%s calls=%d",
+	table.insert(out, string.format("list: modules=%d tables=%d metas=%s swept=%d live=%d gc-objects=%d  |  remote hook=%s calls=%d",
 		#Hash.Sources, #Hash.Registries, tostring(next(Hash.Metas) ~= nil), #Hash.Swept, Hash.Stats.Live, Hash.Stats.Gc, Hash.Stats.Spy, Hash.Stats.Calls))
+	table.insert(out, string.format("settings: file=%s%s%s  ui-scale=%s  accent=%s", tostring(Store.Can),
+		Store.LoadError and ("  load-error=" .. Store.LoadError) or "", Store.Skipped and ("  skipped=" .. Store.Skipped) or "", tostring(Cfg.UIScale), tostring(Cfg.Accent)))
 	table.insert(out, "")
 	table.insert(out, "CONTAINERS")
 	for c, why in pairs(D.Containers) do
@@ -3843,12 +4800,17 @@ function App.Report()
 	end
 	for job in pairs(AR.UpJobs) do table.insert(out, "  upgrading: " .. job.Name .. " (" .. job.Why .. ")") end
 	table.insert(out, "")
+	table.insert(out, string.format("ABILITIES  on=%s  used=%d", tostring(Cfg.AutoAbility), AB.Used))
+	table.insert(out, "")
 	table.insert(out, "WAVE SOURCES" .. (Cfg.WaveSource and ("  (pinned: " .. Cfg.WaveSource .. ")") or ""))
 	for _, c in ipairs(Tele.WaveCands) do
 		local ok, v = pcall(c.Get)
 		table.insert(out, string.format("  %s  %-6s %s%s", tostring(ok and v or "?"), c.Kind, c.Label,
 			(c.Kind == "screen" and not Tele.Visible(c.Inst)) and "  (hidden)" or ""))
 	end
+	table.insert(out, "")
+	table.insert(out, "ACTIVITY")
+	for i = #Con.Activity, 1, -1 do local a = Con.Activity[i] table.insert(out, "  " .. a.Clock .. " " .. a.Kind .. " " .. a.Text) end
 	table.insert(out, "")
 	table.insert(out, "CONSOLE")
 	for _, l in ipairs(Con.Lines) do table.insert(out, "  " .. l[3] .. " " .. l[1] .. " " .. l[2]) end
@@ -3865,6 +4827,19 @@ function App.SetVisible(v)
 	pcall(App.UpdateHud)
 	for _, t in pairs(App.Tags) do t.Gui.Enabled = Cfg.Tags and v end
 	for _, h in pairs(App.Lights) do h.Enabled = Cfg.Glow and v end
+	if v and App.PageUpdate[Cfg.Page] then U.Safe("page", App.PageUpdate[Cfg.Page]) end
+end
+-- after "Reset all settings": apply the defaults to everything that shows
+function App.Rebuild()
+	T.SetAccent(Cfg.Accent)
+	Theme.Apply()
+	for key, sets in pairs(App.Switches) do for _, set in ipairs(sets) do pcall(set, Cfg[key]) end end
+	if App.HudCard then App.HudCard.Position = UDim2.fromOffset(16, 72) end
+	App.Holder.Size = UDim2.fromOffset(App.WinSize())
+	App.Holder.Position = UDim2.fromScale(0.5, 0.5)
+	App.Fit()
+	for k, b in pairs(App.KeyBtns) do b.Text = Cfg[k] end
+	App.Go(Cfg.Page)
 end
 
 --// ==========================================================
@@ -3877,16 +4852,26 @@ On(S.UserInputService.InputBegan, function(input, gp)
 		local name = input.KeyCode.Name
 		local other = bind.Key == "ToggleKey" and "UnloadKey" or "ToggleKey"
 		if name == "Escape" or name == "Unknown" then
-			App.Flash("Key unchanged", T.Sec)
+			App.Flash("Key unchanged", T.Sub)
 		elseif name == Cfg[other] then
-			App.Flash(name .. " is already the key to " .. (other == "ToggleKey" and "show / hide" or "quit"), T.Yellow)
+			App.Flash(name .. " is already the key to " .. (other == "ToggleKey" and "show / hide" or "quit"), T.Warn)
 		else
 			Cfg[bind.Key] = name
 			Store.Save()
-			App.Flash((bind.Key == "ToggleKey" and "Show / hide" or "Quit") .. " is now " .. name, T.Green)
+			App.Flash((bind.Key == "ToggleKey" and "Show / hide" or "Quit") .. " is now " .. name, T.Good)
 		end
 		pcall(function() bind.Btn.Text = Cfg[bind.Key] end)
+		pcall(function() App.AboutKeys.Toggle.Text = Cfg.ToggleKey App.AboutKeys.Quit.Text = Cfg.UnloadKey end)
 		return
+	end
+	-- clicking anywhere else while a key is being picked cancels it
+	if bind and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) and os.clock() - bind.At > 0.2 then
+		task.defer(function()
+			if App.Binding == bind then
+				App.Binding = nil
+				pcall(function() bind.Btn.Text = Cfg[bind.Key] end)
+			end
+		end)
 	end
 	if input.KeyCode.Name == Cfg.UnloadKey and not gp then
 		G.Eleven.Unload()
@@ -3899,7 +4884,7 @@ On(S.UserInputService.InputBegan, function(input, gp)
 	if input.KeyCode == Enum.KeyCode.Escape then
 		if App.Mode then
 			App.EndPick()
-			App.Flash("Pick cancelled", T.Sec)
+			App.Flash("Pick cancelled", T.Sub)
 		elseif App.Focused then
 			App.Unfocus()
 		elseif App.Sel then
@@ -3915,24 +4900,73 @@ On(S.UserInputService.InputBegan, function(input, gp)
 				if App.Minimized then App.Restore() end
 				App.Inspect(m)
 				local h = Hash.Get(m)
-				App.Flash(h ~= nil and ("Picked #" .. tostring(h)) or "Picked. This tower has no hash in the game's data.", h ~= nil and T.Green or T.Yellow)
+				App.Flash(h ~= nil and ("Picked #" .. tostring(h)) or "Picked. This tower has no hash in the game's data.", h ~= nil and T.Good or T.Warn)
 			else
-				App.Flash("Nothing pickable there", T.Red)
+				App.Flash("Nothing pickable there", T.Bad)
 			end
 			return
 		end
 	end
 end)
 
--- refresh sooner when models come and go (the rebuild itself is throttled)
--- (no workspace-wide DescendantAdded here: a match adds ~170 parts a second - enemies, shots, effects -
--- and each one used to force a full rebuild. The list refreshes twice a second instead, sooner when
--- Eleven itself changes something)
-
 --// ==========================================================
 --// LOOP
 --// ==========================================================
-App.T = { Stats = 0, Scan = 0, Sweep = 0, AR = 0 }
+-- (no workspace-wide DescendantAdded here: a match adds ~170 parts a second - enemies, shots, effects - and each
+-- one used to force a full rebuild. The list refreshes twice a second instead, sooner when Eleven changes something)
+App.T = { Stats = 0, Scan = 0, Sweep = 0, AR = 0, Prune = os.clock() }
+function App.Tick()
+	local now = os.clock()
+	local okT, wave, cash, hp, max = pcall(Tele.Read)
+	local exact = AR.GameCash()
+	if exact then cash = exact end
+	App.Data = { Wave = okT and wave or nil, Cash = (okT or exact) and cash or nil, Hp = okT and hp or nil, Max = okT and max or nil }
+	local d = App.Data
+	local okH, errH = pcall(App.UpdateHud)
+	if not okH then Con.Log("WARN", "status card: " .. tostring(errH)) end
+	-- status bar
+	local sep = '<font color="' .. T.Hex(T.Muted) .. '">   ·   </font>'
+	local bits = {}
+	if d.Wave ~= nil then table.insert(bits, "Wave <b>" .. tostring(d.Wave) .. "</b>") end
+	if d.Cash ~= nil then table.insert(bits, "Cash <b>$" .. U.Short(d.Cash) .. "</b>") end
+	if d.Hp then table.insert(bits, "Base <b>" .. ((d.Max and d.Max > 0) and (math.floor(d.Hp / d.Max * 100) .. "%") or U.Short(d.Hp)) .. "</b>") end
+	if #bits == 0 then bits[1] = "Waiting for a match" end
+	App.StatusL.Text = table.concat(bits, sep)
+	local function state(on, label, extra)
+		local col = on and T.Good or T.Muted
+		return '<font color="' .. T.Hex(col) .. '">●</font> ' .. label .. (extra or "")
+	end
+	App.StatusR.Text = state(Cfg.AutoReplace, "Auto-replace", (Cfg.AutoReplace and #AR.Queue > 0) and (" (" .. #AR.Queue .. " waiting)") or "") .. sep
+		.. state(Cfg.AutoAbility, "Auto-ability") .. sep .. Cfg.ToggleKey .. " hides"
+	local okAB, errAB = pcall(AB.Step)
+	if not okAB then Con.Log("WARN", "auto-ability: " .. tostring(errAB)) end
+	-- the page you're looking at
+	if App.Visible and not App.Minimized then
+		local fn = App.PageUpdate[Cfg.Page]
+		if fn then
+			local ok, err = pcall(fn)
+			if not ok then Con.Log("WARN", "page " .. tostring(Cfg.Page) .. ": " .. tostring(err)) end
+		end
+	end
+	if App.SelEntry then pcall(App.UpdateInspStats, App.SelEntry) end
+	-- sidebar
+	App.NavBadge("Players", tostring(#S.Players:GetPlayers()))
+	App.NavBadge("Auto-replace", (Cfg.AutoReplace and #AR.Queue > 0) and tostring(#AR.Queue) or nil, T.Warn)
+	App.NavDot("Auto-replace", Cfg.AutoReplace and T.Good or T.Muted)
+	App.NavDot("Abilities", Cfg.AutoAbility and T.Good or T.Muted)
+	local nC = AR.Count(D.Containers)
+	local hasList = Hash.HasList()
+	App.SideList.Dot.BackgroundColor3 = (hasList and Hash.Stats.Live > 0) and T.Good or (nC > 0 and T.Warn or T.Bad)
+	App.SideList.Value.Text = Hash.Scanning and "searching..." or (hasList and ("live  ·  " .. Hash.Stats.Live) or (nC > 0 and "folders only" or "not found"))
+	App.SideHook.Dot.BackgroundColor3 = AR.Hooked() and T.Good or T.Warn
+	App.SideHook.Value.Text = AR.Hooked() and "armed" or Hash.Stats.Spy
+	-- loadout: rescan now and then (sooner while it hasn't been found)
+	if now - AR.LoadoutScanAt > (AR.LoadoutFrom == "not found yet" and 10 or 45) then task.spawn(AR.ScanLoadout) end
+	if now - App.T.Prune > 30 then
+		App.T.Prune = now
+		Theme.Prune()
+	end
+end
 On(S.RunService.Heartbeat, function()
 	if not Live.Alive then return end
 	local now = os.clock()
@@ -3942,66 +4976,8 @@ On(S.RunService.Heartbeat, function()
 	end
 	if now - App.T.Stats > 0.5 then
 		App.T.Stats = now
-		local okT, wave, cash, hp, max = pcall(Tele.Read)
-		local exact = AR.GameCash()
-		if exact then okT, cash = true, exact end
-		local okH, errH = pcall(App.UpdateHud, okT and wave or nil, okT and cash or nil)
-		if not okH then Con.Log("WARN", "status hud: " .. tostring(errH)) end
-		local bits = {}
-		if okT then
-			if wave ~= nil then table.insert(bits, "Wave <b>" .. tostring(wave) .. "</b>") end
-			if cash ~= nil then table.insert(bits, "Cash <b>$" .. U.Short(cash) .. "</b>") end
-			if hp then table.insert(bits, "Base <b>" .. ((max and max > 0) and (math.floor(hp / max * 100) .. "%") or U.Short(hp)) .. "</b>") end
-		end
-		local nC = 0
-		for _ in pairs(D.Containers) do nC += 1 end
-		table.insert(bits, nC .. (nC == 1 and " folder" or " folders"))
-		App.StatusL.Text = table.concat(bits, "   ·   ")
-		App.StatusR.Text = (Cfg.AutoReplace and ("Auto-replace on" .. (#AR.Queue > 0 and (" · " .. #AR.Queue .. " waiting") or "") .. "   ·   ") or "")
-			.. Cfg.ToggleKey .. " hide   ·   " .. Cfg.UnloadKey .. " quit"
-		local okAB, errAB = pcall(AB.Step)
-		if not okAB then Con.Log("WARN", "auto-ability: " .. tostring(errAB)) end
-		if Cfg.Page == "Abilities" then pcall(App.UpdateAbilities) end
-		if Cfg.Page == "Players" then pcall(App.UpdatePlayers) end
-		App.Nav.Players.Badge.Text = tostring(#S.Players:GetPlayers())
-		if App.SelEntry then pcall(App.UpdateInspStats, App.SelEntry) end
-		if App.LoadoutFrom then
-			App.LoadoutFrom.Text = AR.LoadoutBusy and "Scanning..." or AR.LoadoutFrom
-			-- keep the "N placed" counts current
-			local counts = {}
-			for _, e in ipairs(Reg.List) do if e.Mine and e.Name then counts[AR.Key(e.Name)] = (counts[AR.Key(e.Name)] or 0) + 1 end end
-			local parts = {}
-			for _, n in ipairs(AR.Loadout) do table.insert(parts, tostring(counts[AR.Key(n)] or 0)) end
-			local sig = table.concat(parts, ",")
-			if sig ~= App.LoadoutCountSig then
-				App.LoadoutCountSig = sig
-				if App.RenderLoadout then pcall(App.RenderLoadout) end
-			end
-		end
-		if now - AR.LoadoutScanAt > (AR.LoadoutFrom == "not found yet" and 10 or 45) then
-			task.spawn(AR.ScanLoadout)
-		end
-		if App.WaveNow then
-			App.WaveNow.Text = wave ~= nil and tostring(wave) or "–"
-			App.CashNow.Text = cash ~= nil and ("$" .. U.Short(cash)) or "–"
-			App.BaseNow.Text = hp and ((max and max > 0) and (math.floor(hp / max * 100) .. "%") or U.Short(hp)) or "–"
-			local u = Tele.WaveUsed
-			App.WaveFrom.Text = u and ((Cfg.WaveSource and "pinned  ·  " or "") .. (u.Kind == "screen" and "screen text " or (u.Kind .. " ")) .. u.Inst.Name) or "nothing found"
-		end
-		if App.ARFormat then
-			App.ARFormat.Text = AR.Tpl and (AR.TplSaved and "Remembered from last time" or "Learned") or "Place one tower by hand"
-			App.ARFormat.TextColor3 = AR.Tpl and T.Green or T.Yellow
-			App.ARSell.Text = AR.Hooked() and "Watching sell calls" or "Unavailable - low-health only"
-			App.ARSell.TextColor3 = AR.Hooked() and T.Green or T.Yellow
-			local parts = {}
-			for _, q in ipairs(AR.Queue) do table.insert(parts, q.Name .. (q.Why and (" (" .. q.Why .. ")") or "")) end
-			for job in pairs(AR.UpJobs) do table.insert(parts, job.Name .. " (" .. job.Why .. ")") end
-			App.ARWait.Text = #parts > 0 and table.concat(parts, ",  ") or "nothing"
-			App.ARCount.Text = string.format("%d replaced  ·  %d upgrades  ·  %d died  ·  %d sold", AR.Stats.Replaced, AR.Stats.Upgrades, AR.Stats.Died, AR.Stats.Sold)
-		end
-		local hasList = Hash.HasList()
-		App.SpyDot.BackgroundColor3 = (hasList and Hash.Stats.Live > 0) and T.Green or (nC > 0 and T.Yellow or T.Red)
-		App.SpyText.Text = Hash.Scanning and "Searching..." or (hasList and ("Game list  ·  " .. Hash.Stats.Live .. " live") or (nC > 0 and "Folders only" or "Not found yet"))
+		local ok, err = pcall(App.Tick)
+		if not ok then Con.Log("WARN", "tick: " .. tostring(err)) end
 	end
 	if now - App.T.AR > 1 then
 		App.T.AR = now
@@ -4032,17 +5008,19 @@ G.Eleven = {
 		for _, c in ipairs(Live.Conns) do pcall(function() c:Disconnect() end) end
 		G.ElevenSpy = nil
 		G.ElevenCapture = nil
+		G.ElevenWatch = nil
+		for _, q in ipairs(AR.Queue) do q.Cancelled = true end
 		pcall(App.Unfocus)
+		pcall(Store.Flush)
 		for _, t in pairs(App.Tags) do pcall(function() t.Gui:Destroy() end) end
-		pcall(function() App.Root:Destroy() end)
-		pcall(function() App.World:Destroy() end)
-		pcall(function() App.Hud:Destroy() end)
+		for _, g in ipairs({ App.Root, App.ToastGui, App.Hud, App.World }) do pcall(function() g:Destroy() end) end
 		print("[Eleven] unloaded")
 	end,
-	Hash = Hash, Registry = Reg, Containers = D.Containers, Version = VERSION, AR = AR, App = App,
+	Hash = Hash, Registry = Reg, Containers = D.Containers, Version = VERSION, AR = AR, AB = AB, App = App, Con = Con, Cfg = Cfg,
 }
 
 App.Root.Parent = App.Host
+App.ToastGui.Parent = App.Host
 App.Hud.Parent = App.Host
 App.World.Parent = App.Host
 App.Go(Cfg.Page)
@@ -4053,16 +5031,15 @@ local execInfo = string.format("hook %s  ·  gc %s  ·  clipboard %s",
 	(typeof(setclipboard) == "function" or typeof(toclipboard) == "function") and "yes" or "no")
 Con.Log("INFO", "executor: " .. execInfo)
 if Store.Renamed then Con.Log("INFO", "renamed your old settings file " .. Store.OldFile .. " to " .. Store.File) end
-App.AboutExec.Text = execInfo
--- always watch the tower remotes (cheap: only place / upgrade / sell calls are looked at), so the
--- placement format, sells and upgrade paths are learned before auto-replace is ever switched on.
--- The Console only shows those calls when "Log tower remotes" is on.
+if Store.LoadError then Con.Log("WARN", "couldn't read " .. Store.File .. " (" .. Store.LoadError .. ") - using the defaults") end
+if Store.Skipped then Con.Log("INFO", "ignored " .. Store.Skipped .. " setting(s) in " .. Store.File .. " that weren't valid") end
+-- always watch the tower remotes (cheap: only place / upgrade / sell calls are looked at), so the placement format,
+-- sells and upgrade paths are learned before auto-replace is ever switched on
 if Cfg.PlaceFormat then
 	local okT, loaded = pcall(AR.LoadTpl)
 	Con.Log("INFO", (okT and loaded) and "auto-replace remembered the placement format from last time" or "the saved placement format no longer fits - place one tower by hand")
 end
 if not Hash.InstallSpy() then Con.Log("INFO", "no remote hook on this executor (" .. Hash.Stats.Spy .. ") - auto-replace can only replace towers seen at low health") end
-Con.Log("INFO", "the tower list is rebuilt from the game's own data every refresh - no remote capture needed")
 do
 	local rem = S.ReplicatedStorage:FindFirstChild("Remotes")
 	if rem then
@@ -4074,9 +5051,10 @@ end
 pcall(D.Scan)
 pcall(Reg.Rebuild)
 pcall(App.Sync)
-App.Scale.Scale = (App.BaseScale or 1) * 0.92
-U.Tween(App.Scale, 0.45, { Scale = App.BaseScale or 1 }, Enum.EasingStyle.Back)
-task.delay(0.6, function() App.Flash("Ready. Looking for the game's tower list...", T.Green) end)
+pcall(App.Tick)
+App.Scale.Scale = (App.BaseScale or 1) * 0.94
+U.Tween(App.Scale, 0.5, { Scale = App.BaseScale or 1 }, Enum.EasingStyle.Back)
+task.delay(0.6, function() App.Flash("Eleven " .. VERSION .. " is ready. " .. Cfg.ToggleKey .. " hides the window.", T.Good) end)
 task.delay(1.5, function() if Live.Alive then Hash.DeepScan(true) end end)
 task.spawn(function() if Live.Alive then AR.ScanLoadout() end end)
 -- the game fills in / changes the loadout slots on you: pick that up straight away

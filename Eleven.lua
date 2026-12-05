@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.0.2"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.0.3"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -30,6 +30,15 @@ if not game:IsLoaded() then game.Loaded:Wait() end
 local S = setmetatable({}, { __index = function(t, k) local s = game:GetService(k) rawset(t, k, s) return s end })
 while not S.Players.LocalPlayer do S.Players:GetPropertyChangedSignal("LocalPlayer"):Wait() end
 local LP = S.Players.LocalPlayer
+-- give your character and the game's own scripts 5 seconds to load in before Eleven starts. A run in the middle
+-- of a match (you've been in the server a while) starts straight away.
+do
+	local okT, up = pcall(time)
+	if not (okT and type(up) == "number" and up > 30) then
+		print("[Eleven] " .. VERSION .. "  ·  starting in 5 seconds")
+		task.wait(5)
+	end
+end
 local Live = { Conns = {}, Alive = true, Start = os.clock() }
 local Con, Hash, D, Reg, Tele, App, AR, AB = {}, {}, {}, {}, {}, {}, {}, {}
 local function On(sig, fn) local c = sig:Connect(fn) table.insert(Live.Conns, c) return c end

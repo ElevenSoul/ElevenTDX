@@ -32,6 +32,12 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
 
+### 1.0.3
+Waits for you to load in. Not tested in a live match yet.
+
+**New**
+- **5 second start:** right after you join (from auto-execute, or the moment the match loads), Eleven waits 5 seconds before it starts, so your character and the game's own scripts load first. If you run it in the middle of a match, when you've been in the server more than 30 seconds, it starts straight away.
+
 ### 1.0.2
 Lobby detection. Not tested in a live match yet.
 

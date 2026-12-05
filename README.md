@@ -19,7 +19,7 @@ Run it in a TDX match. Eleven only runs in Tower Defense X: in the lobby or in a
 - **Loadout**: your loadout towers and which ones auto-replace may place.
 - **Auto-replace** and **Abilities**: the switches, this session's numbers and what's waiting and why.
 - **Upgrades**: the upgrade queue. Line up towers and the levels you want, and Eleven buys them as soon as you can afford them.
-- **Match** and **Players**: the match right now and everyone in your server.
+- **Match** and **Players**: the match right now, your cash goals, and everyone in your server.
 - **Settings**: accent colour, interface size, tags, glow, status card, notifications, keys, troubleshooting and reset.
 - **About**: version, what your executor supports, and **Copy report**.
 
@@ -32,6 +32,13 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.2.0
+Ability chaining and cash goals. Tested in a test copy of a TDX match, not in a live match yet.
+
+**New**
+- **Ability chaining:** when several of your towers have the same ability (say three Commanders with Call to Arms), auto-ability makes them take turns instead of firing them all at once. They're spread evenly over the cooldown, one every cooldown ÷ towers (3 Commanders on a 20s cooldown: one every ~7s), so the effect never drops. Eleven reads the full cooldown from the ability, or learns it from the countdown right after the first use. On by default. Turn it off in Abilities → **Chain the same ability**. Each chained ability shows "chained, one every Xs" on the Abilities page.
+- **Cash goals** (Match page): type an amount ("5000", "12.5k") or click a tower from your loadout, which shows its cost with the game's price changes. Eleven sends a notification the moment you have enough: "You can afford Railgunner ($2,400)". It works while the window is hidden too, unless you turned off Settings → In the world → **Notifications while hidden**. Each goal shows a progress bar and how much is left, and goes away once announced. Up to 6 at a time. To have Eleven buy an upgrade by itself, use the upgrade queue.
 
 ### 1.1.0
 The upgrade queue. Tested in a test copy of a TDX match, not in a live match yet.

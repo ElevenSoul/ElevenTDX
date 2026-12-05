@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.1.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.2.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -72,7 +72,7 @@ local Cfg = {
 	ToggleKey = "RightShift", UnloadKey = "End", Tags = true, Glow = true, SpyLog = false, AutoReplace = false, ReUpgrade = true, ReplaceSold = false,
 	WaveSource = false, PlaceFormat = false, AutoAbility = false, AbilityOff = {}, StatusHud = true, HudPos = false,
 	ARSkip = {}, LoadoutExtra = {}, Pinned = false, WinPos = false, Page = "Overview",
-	Accent = "Iris", UIScale = 1, Toasts = true, Sort = "Hash", Zoomed = false, UpgradeQueue = true,
+	Accent = "Iris", UIScale = 1, Toasts = true, Sort = "Hash", Zoomed = false, UpgradeQueue = true, ChainAbilities = true,
 }
 local DEFAULTS = {}
 for k, v in pairs(Cfg) do DEFAULTS[k] = type(v) == "table" and table.clone(v) or v end
@@ -2694,13 +2694,43 @@ function AB.Collect()
 	table.sort(order, function(a, b) return a.Key < b.Key end)
 	return order
 end
+-- Ability chaining: several towers with the same ability (three Commanders' Call to Arms) take turns, one every
+-- cooldown ÷ towers, so the effect never drops. Without it they all fire together and then nothing happens for
+-- the whole cooldown. The full cooldown is read from the ability if the game has it there, else learned from the
+-- countdown right after a use.
+AB.FullCd, AB.ChainLast = {}, {}
+AB.CD_KEYS = { "Cooldown", "MaxCooldown", "CooldownTime", "CooldownDuration", "CooldownLength" }
+function AB.FullCooldown(g)
+	local best = AB.FullCd[g.Key] or 0
+	for _, ab in ipairs(g.Items) do
+		for _, k in ipairs(AB.CD_KEYS) do
+			local v = rawget(ab, k)
+			if type(v) == "number" and v > best and v < 900 then best = v end
+		end
+		local r = AB.Cooldown(ab)
+		if r > best and r < 900 then best = r end
+	end
+	AB.FullCd[g.Key] = best
+	return best
+end
+-- seconds between two uses in a chained group, or nil when the group isn't chained
+function AB.ChainGap(g)
+	if not Cfg.ChainAbilities or #g.Items < 2 then return nil end
+	local cd = AB.FullCooldown(g)
+	if cd > 0 then return cd / #g.Items end
+	return 3   -- cooldown not known yet: one at a time until it shows (right after the first use)
+end
 -- runs twice a second: fire every ready, affordable, allowed ability that needs no aiming
 function AB.Step()
 	if not Cfg.AutoAbility then return end
 	for _, g in ipairs(AB.Collect()) do
-		if g.Auto and AB.Allowed(g.Key) then
+		local gap = g.Auto and AB.ChainGap(g)
+		local last = AB.ChainLast[g.Key]
+		local wait = gap and last and os.clock() - last < gap
+		if g.Auto and AB.Allowed(g.Key) and not wait then
+			local fired = false
 			for _, ab in ipairs(g.Items) do
-				if not AB.Busy[ab] and AB.Ready(ab) then
+				if not fired and not AB.Busy[ab] and AB.Ready(ab) then
 					local okA, afford = pcall(function() return ab:CanAfford() end)
 					if not okA and not AB.AffordErr then
 						AB.AffordErr = true
@@ -2708,6 +2738,10 @@ function AB.Step()
 					end
 					if okA and afford then
 						AB.Busy[ab] = true
+						if gap then
+							fired = true   -- chained: one per turn
+							AB.ChainLast[g.Key] = os.clock()
+						end
 						task.spawn(function()
 							Perf.Sent()
 							local ok, res = pcall(function() return ab:Use() end)
@@ -4236,7 +4270,8 @@ do
 	local hero = U.Panel(sc, 1, 10)
 	local _, slot = U.OptionRow(hero, "Use abilities automatically", "Uses each ability as soon as it's off cooldown and you can afford it.", 1, 44)
 	App.BindSwitch("AutoAbility", (U.Switch(slot, Cfg.AutoAbility, function(v) App.SetOption("AutoAbility", v, true) end)))
-	App.ABCount = U.Text({ Parent = hero, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 2 })
+	App.OptionSwitch(hero, "Chain the same ability", "Towers with the same ability take turns over its cooldown, so the effect never drops.", "ChainAbilities", 2)
+	App.ABCount = U.Text({ Parent = hero, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 3 })
 	local list = U.Panel(sc, 2, 4)
 	U.Section(list, "Your towers' abilities", 0)
 	App.ABList = U.Frame({ Parent = list, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 })
@@ -4284,7 +4319,9 @@ App.PageUpdate.Abilities = function()
 	for _, x in ipairs(App.ABRows) do
 		local g = x.Key and byKey[x.Key]
 		if g and x.Sub then
+			local gap = g.Auto and AB.ChainGap(g)
 			x.Sub.Text = g.Tower .. "  ·  " .. U.Plural(#g.Items, "tower")
+				.. (gap and (AB.FullCd[g.Key] or 0) > 0 and ("  ·  chained, one every " .. math.ceil(gap) .. "s") or (gap and "  ·  chained" or ""))
 			local st, col = App.AbilityState(g)
 			U.SetPill(x.Pill, st, col)
 		end
@@ -4399,6 +4436,81 @@ do
 	App.WaveBox = U.Frame({ Parent = wg, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3 })
 	U.List(Enum.FillDirection.Vertical, 4).Parent = App.WaveBox
 	App.WaveRows = {}
+
+	-- cash goals: "tell me when I can afford X"
+	local cg = U.Panel(sc, 3, 8)
+	U.Section(cg, "Cash goals", 0)
+	U.Text({ Parent = cg, Text = "Eleven tells you the moment you can afford it, even while the window is hidden.", Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 1 })
+	local addRow = U.Frame({ Parent = cg, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 2 })
+	U.List(Enum.FillDirection.Horizontal, 8, nil, Enum.VerticalAlignment.Center).Parent = addRow
+	local amount = U.Field(addRow, "An amount, like 5000 or 12.5k", 220, 1)
+	local function addAmount()
+		local txt = string.lower(string.gsub(amount.Text, "[%s,%$]", ""))
+		local n, suf = string.match(txt, "^(%d+%.?%d*)([km]?)$")
+		n = tonumber(n)
+		if not n then App.Flash("Type an amount, like 5000 or 12.5k", T.Warn) return end
+		n = math.floor(n * (suf == "k" and 1000 or (suf == "m" and 1000000 or 1)))
+		amount.Text = ""
+		App.AddGoal({ Kind = "amount", Amount = n, Label = "$" .. U.Short(n) })
+	end
+	U.Button(addRow, "Add", "primary", addAmount, nil, 2)
+	amount.FocusLost:Connect(function(enter) if enter then addAmount() end end)
+	U.Text({ Parent = cg, Text = "Or a tower from your loadout:", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 3 })
+	App.GoalTowers = U.Frame({ Parent = cg, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 4 })
+	local gl = U.List(Enum.FillDirection.Horizontal, 6)
+	gl.Wraps = true
+	gl.Parent = App.GoalTowers
+	App.GoalBox = U.Frame({ Parent = cg, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 5 })
+	U.List(Enum.FillDirection.Vertical, 4).Parent = App.GoalBox
+	App.GoalRows, App.GoalSig, App.GoalTowerSig = {}, nil, nil
+end
+-- cash goals (for this session; each one goes away once it's been announced)
+App.Goals = {}
+function App.GoalCost(g)
+	if g.Kind == "tower" then return AR.TowerCost(g.Name) end
+	return g.Amount
+end
+function App.AddGoal(g)
+	for _, x in ipairs(App.Goals) do
+		if x.Label == g.Label then App.Flash(g.Label .. " is already a goal", T.Sub) return end
+	end
+	if #App.Goals >= 6 then App.Flash("That's 6 goals already - remove one first", T.Warn) return end
+	table.insert(App.Goals, g)
+	App.GoalSig = nil
+	local cost = App.GoalCost(g)
+	App.Flash("Goal added: " .. g.Label .. (cost and g.Kind == "tower" and (" ($" .. U.Short(cost) .. ")") or ""), T.Good)
+	pcall(App.PageUpdate.Match)
+end
+function App.CheckGoals(cash)
+	if not cash then return end
+	for i = #App.Goals, 1, -1 do
+		local g = App.Goals[i]
+		local cost = App.GoalCost(g)
+		if cost and cash >= cost then
+			table.remove(App.Goals, i)
+			App.GoalSig = nil
+			local text = g.Kind == "tower" and ("You can afford " .. g.Label .. " ($" .. U.Short(cost) .. ")") or ("You have " .. g.Label .. " now")
+			Con.Event("info", text)
+			App.Flash(text, T.Good)
+		end
+	end
+end
+function App.RenderGoals()
+	for _, r in ipairs(App.GoalRows) do r.Row:Destroy() end
+	App.GoalRows = {}
+	for i, g in ipairs(App.Goals) do
+		local r = U.Frame({ Parent = App.GoalBox, BackgroundColor3 = T.Raised, BackgroundTransparency = 0.5, Size = UDim2.new(1, 0, 0, 46), LayoutOrder = i })
+		U.Corner(10).Parent = r
+		U.Text({ Parent = r, Text = g.Label, Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(12, 6), Size = UDim2.new(1, -110, 0, 17) })
+		local sub = U.Text({ Parent = r, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.new(1, -330, 0, 6), Size = UDim2.fromOffset(230, 17), TextXAlignment = Enum.TextXAlignment.Right })
+		local bar = U.Progress(r, { Position = UDim2.new(0, 12, 0, 30), Size = UDim2.new(1, -110, 0, 5) })
+		U.Button(r, "Remove", "ghost", function()
+			for j, x in ipairs(App.Goals) do if x == g then table.remove(App.Goals, j) break end end
+			App.GoalSig = nil
+			pcall(App.PageUpdate.Match)
+		end, 76, nil).Position = UDim2.new(1, -86, 0, 8)
+		table.insert(App.GoalRows, { Row = r, Sub = sub, Bar = bar, G = g })
+	end
 end
 function App.ClearWaveRows()
 	for _, r in ipairs(App.WaveRows) do r:Destroy() end
@@ -4451,6 +4563,36 @@ App.PageUpdate.Match = function()
 		App.MBase.Value.Text = "–"
 		App.MBase.Sub.Text = "not found yet"
 		App.MBase.Bar.Visible = false
+	end
+	-- cash goals
+	local keys = {}
+	for _, g in ipairs(App.Goals) do table.insert(keys, g.Label) end
+	local sig = table.concat(keys, "|")
+	if sig ~= App.GoalSig then
+		App.GoalSig = sig
+		App.RenderGoals()
+	end
+	for _, r in ipairs(App.GoalRows) do
+		local cost = App.GoalCost(r.G)
+		if cost and d.Cash then
+			r.Sub.Text = string.format("$%s / $%s  ·  $%s to go", U.Short(d.Cash), U.Short(cost), U.Short(math.max(0, math.ceil(cost - d.Cash))))
+			r.Bar(d.Cash / math.max(cost, 1))
+		else
+			r.Sub.Text = cost and ("$" .. U.Short(cost)) or "cost not known yet"
+			r.Bar(0)
+		end
+	end
+	local tsig = table.concat(AR.Loadout, "|")
+	if tsig ~= App.GoalTowerSig then
+		App.GoalTowerSig = tsig
+		for _, c in ipairs(App.GoalTowers:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
+		for i, n in ipairs(AR.Loadout) do
+			local cost = AR.TowerCost(n)
+			U.Button(App.GoalTowers, n .. (cost and ("  $" .. U.Short(cost)) or ""), nil, function()
+				App.AddGoal({ Kind = "tower", Name = n, Label = n })
+			end, nil, i)
+		end
+		if #AR.Loadout == 0 then U.Text({ Parent = App.GoalTowers, Text = "Your loadout hasn't been found yet.", Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, Size = UDim2.new(1, 0, 0, 16) }) end
 	end
 	local u = Tele.WaveUsed
 	App.MWave.Sub.Text = u and (Cfg.WaveSource and "pinned source" or "automatic") or "not found yet"
@@ -5277,6 +5419,13 @@ function App.Report()
 	table.insert(out, "")
 	table.insert(out, string.format("ABILITIES  on=%s  used=%d", tostring(Cfg.AutoAbility), AB.Used))
 	table.insert(out, "")
+	for key, cd in pairs(AB.FullCd) do
+		if cd > 0 then table.insert(out, string.format("  %s  cooldown %.1fs%s", key, cd, AB.ChainLast[key] and "  chained" or "")) end
+	end
+	table.insert(out, "")
+	table.insert(out, "CASH GOALS")
+	for _, g in ipairs(App.Goals) do table.insert(out, "  " .. g.Label .. "  $" .. tostring(App.GoalCost(g))) end
+	table.insert(out, "")
 	table.insert(out, string.format("UPGRADE QUEUE  on=%s  bought=%d", tostring(Cfg.UpgradeQueue), UQ.Bought))
 	for i, q in ipairs(UQ.List) do
 		local cur = AR.FindByHash(q.Hash)
@@ -5403,6 +5552,7 @@ function App.Tick()
 	local exact = AR.GameCash()
 	if exact then cash = exact end
 	App.Data = { Wave = okT and wave or nil, Cash = (okT or exact) and cash or nil, Hp = okT and hp or nil, Max = okT and max or nil }
+	if #App.Goals > 0 then U.Safe("cash goals", App.CheckGoals, exact or App.Data.Cash) end
 	local d = App.Data
 	local okH, errH = pcall(App.UpdateHud)
 	if not okH then Con.Log("WARN", "status card: " .. tostring(errH)) end

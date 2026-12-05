@@ -19,8 +19,18 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.3.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.3.1"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
+-- one copy at a time: auto-execute and the copy queued for a teleport can both start Eleven in the same server.
+-- The second one to arrive while the first is still starting leaves it alone
+do
+	local b = G.ElevenBooting
+	if type(b) == "table" and b.Job == game.JobId and os.clock() - b.T < 40 then
+		print("[Eleven] " .. VERSION .. "  ·  already starting, so this copy stopped")
+		return
+	end
+	G.ElevenBooting = { T = os.clock(), Job = game.JobId }
+end
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
 
@@ -72,7 +82,7 @@ local Cfg = {
 	ToggleKey = "RightShift", UnloadKey = "End", Tags = true, Glow = true, SpyLog = false, AutoReplace = false, ReUpgrade = true, ReplaceSold = false,
 	WaveSource = false, PlaceFormat = false, SellFormat = false, AutoAbility = false, AbilityOff = {}, StatusHud = true, HudPos = false,
 	ARSkip = {}, LoadoutExtra = {}, Pinned = false, WinPos = false, Page = "Overview",
-	Accent = "Iris", UIScale = 1, Toasts = true, Sort = "Hash", Zoomed = false, UpgradeQueue = true, ChainAbilities = true, ReplayWaves = true,
+	Accent = "Iris", UIScale = 1, Toasts = true, Sort = "Hash", Zoomed = false, UpgradeQueue = true, ChainAbilities = true, ReplayWaves = true, LoadAfterTeleport = true,
 }
 local DEFAULTS = {}
 for k, v in pairs(Cfg) do DEFAULTS[k] = type(v) == "table" and table.clone(v) or v end
@@ -383,14 +393,45 @@ local function Notice(title, msg)
 		pcall(function() S.StarterGui:SetCore("SendNotification", { Title = "Eleven", Text = msg, Duration = 8 }) end)
 	end
 end
+-- many executors don't run auto-execute again after a teleport (lobby -> match -> lobby), so Eleven asks the
+-- executor to start it again in the next place. Once per server; the copy that starts there does the same
+App.SOURCE = "https://raw.githubusercontent.com/ElevenSoul/ElevenTDX/main/Eleven.lua"
+function App.QueueTeleport()
+	if not Cfg.LoadAfterTeleport then return false end
+	if G.ElevenQueued ~= nil and G.ElevenQueued == game.JobId then return true end
+	local q
+	for _, f in ipairs({
+		function() return queue_on_teleport end,
+		function() return queueonteleport end,
+		function() return syn and syn.queue_on_teleport end,
+		function() return fluxus and fluxus.queue_on_teleport end,
+	}) do
+		local ok, fn = pcall(f)
+		if ok and typeof(fn) == "function" then q = fn break end
+	end
+	if not q then return false end
+	local ok, err = pcall(q, 'loadstring(game:HttpGet("' .. App.SOURCE .. '"))()')
+	if ok then G.ElevenQueued = game.JobId else print("[Eleven] couldn't queue for the next teleport: " .. tostring(err)) end
+	return ok
+end
 if not (game.GameId == PLACE.Universe or game.PlaceId == PLACE.Lobby or game.PlaceId == PLACE.Match) then
+	G.ElevenBooting = nil
 	Notice("Eleven  ·  Not Tower Defense X", "Eleven only runs in Tower Defense X, so it didn't load in this game.")
 	return
 end
 if game.PlaceId == PLACE.Lobby then
-	Notice("Eleven  ·  In the lobby", "Eleven only runs in a match, so it didn't load here. Run it again once you're in one.")
+	G.ElevenBooting = nil
+	-- auto-execute and the queued copy can both run here: one notice per server is enough
+	if G.ElevenLobbyNoticed ~= nil and G.ElevenLobbyNoticed == game.JobId then return end
+	G.ElevenLobbyNoticed = game.JobId
+	if App.QueueTeleport() then
+		Notice("Eleven  ·  In the lobby", "Eleven only runs in a match. It will start by itself when you join one.")
+	else
+		Notice("Eleven  ·  In the lobby", "Eleven only runs in a match, so it didn't load here. Run it again once you're in one.")
+	end
 	return
 end
+pcall(App.QueueTeleport)   -- back to the lobby after this match, then into the next one
 
 -- give your character and the game's own scripts 5 seconds to load in before Eleven starts. A run in the middle
 -- of a match (you've been in the server a while) starts straight away.
@@ -401,7 +442,15 @@ do
 		task.wait(5)
 	end
 	Live.Start = os.clock()
+	print("[Eleven] " .. VERSION .. "  ·  starting")
 end
+-- if something breaks while Eleven starts, say so instead of failing silently (the error itself is in the F9 console)
+task.delay(30, function()
+	if Live.Alive and not Live.Booted then
+		G.ElevenBooting = nil
+		Notice("Eleven  ·  Didn't start", "Something went wrong while Eleven was starting. Press F9 and look for red lines that mention Eleven.")
+	end
+end)
 --// ==========================================================
 --// TOWER GEOMETRY / OWNERSHIP
 --// ==========================================================
@@ -5587,6 +5636,9 @@ do
 	U.Button(acts, "Rescan folders", nil, function() D.Scan() Reg.Dirty = true App.Flash("Folders rescanned", T.Sub) end, nil, 3)
 	U.Divider(det, 3)
 	App.OptionSwitch(det, "Log tower remotes", "Writes every place / upgrade / sell call to the console and the report.", "SpyLog", 4)
+	U.Divider(det, 5)
+	App.OptionSwitch(det, "Start again after a teleport", "Eleven starts by itself in your next match, even if your executor's auto-execute doesn't run after a teleport.", "LoadAfterTeleport", 6,
+		function() if Cfg.LoadAfterTeleport then pcall(App.QueueTeleport) end end)
 
 	local reset = U.Panel(sc, 5, 10)
 	U.Section(reset, "Reset", 0)
@@ -6541,6 +6593,8 @@ task.delay(1.5, function() if Live.Alive then Hash.DeepScan(true) end end)
 task.spawn(function() if Live.Alive then AR.ScanLoadout() end end)
 task.spawn(UQ.Loop)
 task.spawn(SR.PlayLoop)
+Live.Booted = true
+G.ElevenBooting = nil
 -- the game fills in / changes the loadout slots on you: pick that up straight away
 On(LP.AttributeChanged, function(attr)
 	if string.match(attr, "^Loadout") then

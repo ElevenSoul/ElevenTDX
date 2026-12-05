@@ -10,7 +10,7 @@ Run this in your executor while in TDX:
 loadstring(game:HttpGet("https://raw.githubusercontent.com/ElevenSoul/ElevenTDX/main/Eleven.lua"))()
 ```
 
-Run it in a TDX match. Eleven only runs in Tower Defense X: in the lobby or in any other game it doesn't load and only shows a notification saying why. It always loads the newest version. Right after an update, GitHub can serve the old copy for a few minutes. Press **RightShift** to show or hide the window and **End** to unload Eleven. Your settings are saved in `Eleven.json` in your executor's workspace folder, so updates don't reset them.
+Run it in a TDX match. Eleven only runs in Tower Defense X: in the lobby or in any other game it doesn't load and only shows a notification saying why. Run it in the lobby and it starts by itself when you join a match, and again in every match after that, even if your executor's auto-execute doesn't run after a teleport. It always loads the newest version. Right after an update, GitHub can serve the old copy for a few minutes. Press **RightShift** to show or hide the window and **End** to unload Eleven. Your settings are saved in `Eleven.json` in your executor's workspace folder, so updates don't reset them.
 
 ## The window
 
@@ -33,6 +33,17 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.3.1
+Fixes Eleven not starting in a match after you join from the lobby. Tested in a test copy of a TDX match, not in a live match yet.
+
+**Fixed**
+- **Not starting after the teleport into a match:** many executors run auto-execute when you join the game but not again after a teleport, so Eleven ran in the lobby (and showed the lobby notice) but never in the match. Eleven now asks your executor to start it again after each teleport (`queue_on_teleport`). The lobby notice now says "It will start by itself when you join one." In a match it does the same, so going back to the lobby and into the next match works too. It always loads the newest version from GitHub. Executors without `queue_on_teleport` work as before. Turn it off in Settings → Troubleshooting → **Start again after a teleport**.
+- **Two copies at once:** when auto-execute and the copy queued for the teleport both start Eleven in the same server, the second one now stops straight away ("already starting" in the console) instead of starting a second window. In the lobby you get one notice, not two. Running Eleven again by hand later still reloads it as before.
+
+**New**
+- **"Didn't start" notice:** if something goes wrong while Eleven is starting in a match, a notice appears after 30 seconds telling you to look in the F9 console, instead of nothing happening.
+- The console now shows `[Eleven] 1.3.1 · starting` once the 5 second wait is over, so you can tell from F9 whether Eleven ran at all.
 
 ### 1.3.0
 The strategy recorder: record a match, then play it back in another. Tested in a test copy of a TDX match, not in a live match yet.

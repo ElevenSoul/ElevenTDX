@@ -20,6 +20,18 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
 
+### 0.6.1-alpha
+Fixes auto-replace losing the tower hash and trying to place towers that don't exist. Checked in a live match: all your towers get their hash and nothing phantom is queued. A real death and replacement hasn't been watched yet.
+
+**Fixed**
+- **Started too early:** Eleven now waits for the game and your player before it starts. When it ran from auto-execute or right after a teleport, your player didn't exist yet, so:
+  - the search for the game's tower list crashed and never ran again, leaving every tower without a hash;
+  - leftover parts of tower models (like "Stationary", "Ring", "AnimatedParts") counted as your towers, and auto-replace tried to place them over and over.
+- **Stuck tower-list search:** a game module that never finishes loading can no longer freeze the search for the whole session. Each call gives up after a few seconds, TDX's own tower list is tried first, and a stuck search starts over after a minute.
+- **Upgrades read as deaths:** an old model left over after an upgrade, or a dying tower fading out, is no longer tracked as a live tower without its hash. A tower's hash and name are never overwritten by a rougher read.
+- **Phantom replacements:** if one of your towers already stands on the spot, auto-replace doesn't treat it as a death and drops any waiting entry for that spot. It also gives up on a spot the game refuses 5 times in a row while its own checks pass.
+- **Rebuilt towers:** a tower written off as gone that the game lists alive again is tracked again.
+
 ### 0.6.0-alpha
 Quality-of-life update. Not tested in a live match yet.
 

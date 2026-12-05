@@ -21,12 +21,16 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "0.6.0-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "0.6.1-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
 
+-- started from auto-execute or right after a teleport, the game (and you) may not exist yet: wait.
+-- Without this LocalPlayer is nil and everything that asks "is this tower mine?" breaks.
+if not game:IsLoaded() then game.Loaded:Wait() end
 local S = setmetatable({}, { __index = function(t, k) local s = game:GetService(k) rawset(t, k, s) return s end })
+while not S.Players.LocalPlayer do S.Players:GetPropertyChangedSignal("LocalPlayer"):Wait() end
 local LP = S.Players.LocalPlayer
 local Live = { Conns = {}, Alive = true }
 local Con, Hash, D, Reg, Tele, App, AR, AB = {}, {}, {}, {}, {}, {}, {}, {}
@@ -626,22 +630,42 @@ end
 --// ----------------------------------------------------------
 --// DEEP SCAN  (runs once, then again only if the game's list goes missing)
 --// ----------------------------------------------------------
+-- call into the game without ever getting stuck: a module that waits for something while the match loads
+-- would otherwise hang the caller forever (that is how the tower-list scan used to die for a whole session)
+function Hash.Timed(secs, fn, ...)
+	local args = table.pack(...)
+	local res
+	task.spawn(function() res = table.pack(pcall(fn, table.unpack(args, 1, args.n))) end)
+	local t0 = os.clock()
+	while not res and os.clock() - t0 < secs do task.wait(0.05) end
+	if not res then return false, "timed out" end
+	return table.unpack(res, 1, res.n)
+end
 function Hash.DeepScan(quiet)
-	if Hash.Scanning then return end
+	-- a scan that has been running for a minute is stuck: let a new one start
+	if Hash.Scanning and os.clock() - Hash.LastDeep < 60 then return end
 	Hash.Scanning = true
 	Hash.LastDeep = os.clock()
 	if not quiet then App.Flash("Looking for the game's tower list...", T.Violet) end
-	-- 1) client modules that expose GetTowers()-style functions
+	-- 1) client modules that expose GetTowers()-style functions. TDX's own TowerClass first, then any other
 	local ps = LP:FindFirstChildOfClass("PlayerScripts")
 	if ps then
+		local mods = {}
+		local tc = ps:FindFirstChild("Client") and ps.Client:FindFirstChild("GameClass")
+		tc = tc and tc:FindFirstChild("TowerClass")
+		if tc and tc:IsA("ModuleScript") then table.insert(mods, tc) end
 		for _, m in ipairs(ps:GetDescendants()) do
-			if m:IsA("ModuleScript") and string.find(string.lower(m.Name), "tower", 1, true) then
-				local ok, mod = pcall(require, m)
+			if m ~= tc and m:IsA("ModuleScript") and string.find(string.lower(m.Name), "tower", 1, true) then table.insert(mods, m) end
+		end
+		for _, m in ipairs(mods) do
+			if #Hash.Sources > 0 or not Live.Alive then break end
+			do
+				local ok, mod = Hash.Timed(3, require, m)
 				if ok and type(mod) == "table" then
 					for k, f in pairs(mod) do
 						if type(f) == "function" and type(k) == "string" and string.match(string.lower(k), "^get%a*towers$") then
-							local ok2, list = pcall(f)
-							if not (ok2 and type(list) == "table") then ok2, list = pcall(f, mod) end
+							local ok2, list = Hash.Timed(2, f)
+							if not (ok2 and type(list) == "table") then ok2, list = Hash.Timed(2, f, mod) end
 							if ok2 and type(list) == "table" then
 								local known = false
 								for _, s in ipairs(Hash.Sources) do if s.Fn == f then known = true break end end
@@ -1133,7 +1157,7 @@ function AR.Game()
 	local function req(parent, name)
 		local m = parent and parent:FindFirstChild(name)
 		if not (m and m:IsA("ModuleScript")) then return nil end
-		local ok, mod = pcall(require, m)
+		local ok, mod = Hash.Timed(3, require, m)
 		return ok and type(mod) == "table" and mod or nil
 	end
 	local gc = client and client:FindFirstChild("GameClass")
@@ -1482,8 +1506,18 @@ function AR.Track()
 	local now = os.clock()
 	local current = {}
 	for i = #AR.Pending, 1, -1 do if now - AR.Pending[i].T > 8 then table.remove(AR.Pending, i) end end
+	local listOk = Hash.Stats.Live > 0
 	for _, e in ipairs(Reg.List) do
-		if e.Mine and not AR.Gone[e.M] then
+		-- a model written off as gone that the game lists alive again (it rebuilt): track it again
+		if AR.Gone[e.M] and type(e.Obj) == "table" then
+			local okA, alive = pcall(rawget, e.Obj, "IsAlive")
+			local okD, dead = pcall(rawget, e.Obj, "Destroyed")
+			if okA and alive == true and not (okD and dead == true) then AR.Gone[e.M] = nil end
+		end
+		-- a model the game's tower list no longer points at (an old upgrade model or a dying tower fading out
+		-- in the folder) is not a live tower, even though it still stands there
+		local stale = listOk and e.Obj == nil and (AR.Known[e.M] ~= nil and AR.Known[e.M].Obj ~= nil or AR.Limbo[e.M] ~= nil)
+		if e.Mine and not AR.Gone[e.M] and not stale then
 			current[e.M] = true
 			local pos = D.Pivot(e.M)
 			local k = AR.Known[e.M]
@@ -1512,8 +1546,9 @@ function AR.Track()
 				end
 			end
 			k.M = e.M
-			k.Name = e.Name
-			k.Hash = e.Hash
+			-- never lose what the game told us: a folder-only read has no hash and a rougher name
+			if e.Obj ~= nil or not k.Name then k.Name = e.Name end
+			if e.Hash ~= nil then k.Hash = e.Hash end
 			k.Pos = pos or k.Pos
 			k.PlacePos = k.PlacePos or AR.Ground(e.M)
 			k.PlaceName = k.PlaceName or e.Name
@@ -1550,8 +1585,10 @@ function AR.Track()
 			AR.Limbo[m] = nil
 			table.insert(gone, k)
 		elseif now - (k.Left or now) > 30 then
-			-- still standing 30s after leaving the list and the game never said it died: not a death
+			-- still standing 30s after leaving the list and the game never said it died: not a death.
+			-- If the game's list still doesn't have it, it's a leftover model: stop tracking it (it comes back if listed)
 			AR.Limbo[m] = nil
+			if listOk then AR.Gone[m] = true end
 		end
 	end
 	for _, k in ipairs(gone) do if k.M then AR.Gone[k.M] = true end end
@@ -1620,6 +1657,9 @@ function AR.Judge(k)
 	else
 		swapped = AR.NewNear(k.Pos, k.Before, 2, k.Name)
 	end
+	-- towers can't overlap, so a live tower of yours standing right on that spot means nothing is missing
+	-- (an upgrade that swapped the model in the same moment, or a hash Eleven couldn't read)
+	swapped = swapped or AR.Occupant(k.Pos, 1.5, k.M)
 	if swapped then
 		local nk = AR.Known[swapped.M]
 		if nk then
@@ -1694,6 +1734,20 @@ function AR.Adopt(q, e, how)
 	App.Flash("Replaced " .. q.Name, T.Green)
 	AR.Reupgrade(q, e)
 end
+-- a live tower of yours on this spot (not a model fading out, not one written off as gone)
+function AR.Occupant(pos, radius, skip)
+	if not pos then return nil end
+	local listOk = Hash.Stats.Live > 0
+	local best, bd
+	for _, e in ipairs(Reg.List) do
+		if e.Mine and e.M ~= skip and not AR.Gone[e.M] and not AR.Limbo[e.M] and (e.Obj ~= nil or not listOk) then
+			local p = D.Pivot(e.M)
+			local d = p and AR.Flat(p, pos)
+			if d and d < radius and (not bd or d < bd) then best, bd = e, d end
+		end
+	end
+	return best
+end
 function AR.Snapshot()
 	local set = {}
 	for _, e in ipairs(Reg.List) do if e.Mine then set[e.M] = true end end
@@ -1745,10 +1799,12 @@ function AR.Step()
 				if back then
 					AR.Adopt(q, back, "it showed up")
 				else
-					local other = AR.NewNear(q.Pos, q.Before, 1.5)
+					-- something of yours already stands on the spot (the tower never really died, or you put
+					-- another one there): nothing to place
+					local other = AR.Occupant(q.Pos, 1.5)
 					if other then
 						table.remove(AR.Queue, i)
-						Con.Log("INFO", "you placed " .. other.Name .. " where " .. q.Name .. " was - not replacing it")
+						Con.Log("INFO", other.Name .. " is standing where " .. q.Name .. " was - not replacing it")
 					end
 				end
 			end
@@ -1803,6 +1859,18 @@ function AR.PlaceOne(q)
 		else
 			local can, reason = AR.CanPlace(q.PlaceName)
 			why = can and "the game refused it (spot blocked?)" or reason
+			if can then
+				-- the game's own checks pass and it still says no: the spot is taken. Someone's tower on it,
+				-- or 5 refusals in a row, means there is nothing to replace there
+				q.Refused = (q.Refused or 0) + 1
+				local blocker = AR.Occupied(q.Pos)
+				if (blocker and blocker.M and not AR.Gone[blocker.M] and AR.Flat(D.Pivot(blocker.M) or q.Pos, q.Pos) < 1.5) or q.Refused >= 5 then
+					local idx = table.find(AR.Queue, q)
+					if idx then table.remove(AR.Queue, idx) end
+					Con.Log("INFO", "gave up replacing " .. q.Name .. " - the game says its spot is taken" .. (blocker and (" (by " .. blocker.Name .. ")") or ""))
+					return
+				end
+			end
 		end
 		q.Why = why
 		-- the game said yes but the tower hasn't shown up: give it time before placing again (no doubles)

@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.0.3"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.0.4"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -42,6 +42,37 @@ end
 local Live = { Conns = {}, Alive = true, Start = os.clock() }
 local Con, Hash, D, Reg, Tele, App, AR, AB = {}, {}, {}, {}, {}, {}, {}, {}
 local function On(sig, fn) local c = sig:Connect(fn) table.insert(Live.Conns, c) return c end
+-- what Eleven costs: its own work each frame (ms) and the requests it sends the game, over the last minute.
+-- Shown on the About page and in Copy Report.
+local Perf = { Buckets = {}, Cur = { T = 0, Worst = 0, Frames = 0, Sent = 0 }, CurAt = os.clock() }
+function Perf.Roll()
+	local now = os.clock()
+	if now - Perf.CurAt >= 1 then
+		table.insert(Perf.Buckets, Perf.Cur)
+		if #Perf.Buckets > 60 then table.remove(Perf.Buckets, 1) end
+		Perf.Cur = { T = 0, Worst = 0, Frames = 0, Sent = 0 }
+		Perf.CurAt = now
+	end
+end
+function Perf.Add(ms, frame)
+	Perf.Roll()
+	local c = Perf.Cur
+	c.T += ms
+	if frame then c.Frames += 1 end
+	if ms > c.Worst then c.Worst = ms end
+end
+function Perf.Sent() Perf.Cur.Sent += 1 end
+function Perf.Summary()
+	local t, frames, worst, sent = 0, 0, 0, 0
+	for _, b in ipairs(Perf.Buckets) do
+		t += b.T
+		frames += b.Frames
+		sent += b.Sent
+		if b.Worst > worst then worst = b.Worst end
+	end
+	local secs = #Perf.Buckets
+	return { PerFrame = frames > 0 and t / frames or 0, PerSec = secs > 0 and t / secs or 0, Worst = worst, Sent = sent, Secs = secs }
+end
 
 --// ==========================================================
 --// CONFIG  (saved in Eleven.json in the executor's workspace folder)
@@ -794,7 +825,8 @@ function Hash.DeepScanRun(quiet, modulesOnly)
 	-- a scan that has been running for a minute is stuck: let a new one start
 	if Hash.Scanning and os.clock() - Hash.LastDeep < 60 then return end
 	Hash.Scanning = true
-	Hash.LastDeep = os.clock()
+	if not modulesOnly then Hash.LastDeep = os.clock() end
+	Hash.LastModuleTry = os.clock()
 	Hash.ModuleWait = false
 	if not quiet then App.Flash("Looking for the game's tower list...", T.Violet) end
 	-- 1) client modules that expose GetTowers()-style functions. TDX's own TowerClass first, then any other
@@ -833,7 +865,7 @@ function Hash.DeepScanRun(quiet, modulesOnly)
 	end
 	-- 2) getgc: find tower objects, then the game's tables that hold them
 	-- (a retry that only waited for the game's tower module skips this if a list was already found)
-	if #Hash.Sources == 0 and typeof(getgc) == "function" and not (modulesOnly and Hash.HasList()) then
+	if #Hash.Sources == 0 and typeof(getgc) == "function" and not modulesOnly then
 		local ok, gc = pcall(getgc, true)
 		if ok and type(gc) == "table" then
 			local objs, n = {}, 0
@@ -880,6 +912,9 @@ function Hash.DeepScanRun(quiet, modulesOnly)
 		Con.Log("INFO", "getgc not available - listing towers from their folders only")
 	end
 	Hash.Scanning = false
+	-- nothing found: look less and less often (15s, 30s, 1 min, then every 2 min), since each look reads the
+	-- whole of the game's memory
+	if not modulesOnly then Hash.DeepEvery = Hash.HasList() and 15 or math.min(120, (Hash.DeepEvery or 15) * 2) end
 	pcall(D.Scan)
 	Reg.Dirty = true
 	if not quiet then
@@ -1103,11 +1138,15 @@ function Reg.Rebuild()
 	Reg.Set = seen
 	-- the game's list went missing (new match / rebuilt table) or was never found: look again quietly
 	local now = os.clock()
-	if not Hash.Scanning and now - Hash.LastDeep > 15 and (typeof(getgc) == "function" or #Hash.Sources == 0) then
-		local lost = Hash.HasList() and next(snap) == nil and #list > 0
-		local never = not Hash.HasList()
-		local waited = Hash.ModuleWait and #Hash.Sources == 0   -- the game's tower module wasn't loaded yet last time
-		if lost or never or waited then task.spawn(Hash.DeepScan, true, waited and not (lost or never)) end
+	if not Hash.Scanning then
+		-- the game's tower module wasn't loaded yet last time: check again every few seconds (cheap)
+		if Hash.ModuleWait and #Hash.Sources == 0 and now - (Hash.LastModuleTry or -math.huge) > 4 then
+			task.spawn(Hash.DeepScan, true, true)
+		elseif now - Hash.LastDeep > (Hash.DeepEvery or 15) and (typeof(getgc) == "function" or #Hash.Sources == 0) then
+			local lost = Hash.HasList() and next(snap) == nil and #list > 0
+			local never = not Hash.HasList()
+			if lost or never then task.spawn(Hash.DeepScan, true) end
+		end
 	end
 end
 
@@ -1115,6 +1154,32 @@ end
 --// TELEMETRY (wave / cash / base hp)
 --// ==========================================================
 Tele.Refs, Tele.LastScan = {}, -math.huge
+-- Scans used to read every object in ReplicatedStorage, your player and your screen in one go (tens of
+-- thousands in a late match), which froze a frame every few seconds. Now they skip models and parts (tower
+-- models, maps, effects: most of the game, and never where a wave or cash number lives), skip Eleven's own
+-- windows, and do a slice per frame in the background.
+function Tele.Walk(root, fn, maxDepth)
+	local seen, t0 = 0, os.clock()
+	local function go(node, depth)
+		local ok, kids = pcall(node.GetChildren, node)
+		if not ok then return end
+		for _, c in ipairs(kids) do
+			if not Live.Alive then return end
+			if not (c:IsA("Model") or c:IsA("BasePart")) and not (depth == 1 and App.Own and App.Own(c)) then
+				fn(c)
+				seen += 1
+				if seen % 600 == 0 then
+					Perf.Add((os.clock() - t0) * 1000)
+					task.wait()
+					t0 = os.clock()
+				end
+				if depth < maxDepth then go(c, depth + 1) end
+			end
+		end
+	end
+	go(root, 1)
+	Perf.Add((os.clock() - t0) * 1000)
+end
 Tele.VALUE_KEYS = {
 	basehp = "Hp", basehealth = "Hp", corehealth = "Hp",
 	maxbasehp = "Max", maxbasehealth = "Max", cash = "Cash", money = "Cash", gold = "Cash",
@@ -1123,23 +1188,29 @@ function Tele.Scan()
 	Tele.LastScan = os.clock()
 	local refs = {}
 	for _, root in ipairs({ S.ReplicatedStorage, LP }) do
-		for _, o in ipairs(root:GetDescendants()) do
+		Tele.Walk(root, function(o)
 			if o:IsA("ValueBase") then
 				local k = Tele.VALUE_KEYS[string.lower(o.Name)]
 				if k and not refs[k] then refs[k] = o end
 			end
-		end
+		end, 8)
 	end
 	local pg = LP:FindFirstChildOfClass("PlayerGui")
 	if pg then
-		for _, o in ipairs(pg:GetDescendants()) do
-			if o:IsA("TextLabel") and o.Text ~= "" and not App.Own(o) then
-				local t = o.Text
-				if not refs.CashLabel and string.match(t, "^%$%s*[%d,%.]+[kKmM]?$") then refs.CashLabel = o end
-			end
-		end
+		Tele.Walk(pg, function(o)
+			if not refs.CashLabel and o:IsA("TextLabel") and o.Text ~= "" and string.match(o.Text, "^%$%s*[%d,%.]+[kKmM]?$") then refs.CashLabel = o end
+		end, 14)
 	end
 	Tele.Refs = refs
+end
+function Tele.ScanInBackground()
+	if Tele.Scanning then return end
+	Tele.Scanning = true
+	Tele.LastScan = os.clock()
+	task.spawn(function()
+		pcall(Tele.Scan)
+		Tele.Scanning = false
+	end)
 end
 function Tele.Val(k)
 	local r = Tele.Refs[k]
@@ -1185,11 +1256,11 @@ function Tele.WaveCandidates()
 		for _, c in ipairs(root:GetChildren()) do if not c:IsA("BasePart") and not c:IsA("Model") then attrs(c) end end
 	end
 	for _, root in ipairs({ S.ReplicatedStorage, LP }) do
-		for _, o in ipairs(root:GetDescendants()) do
+		Tele.Walk(root, function(o)
 			if (o:IsA("IntValue") or o:IsA("NumberValue")) and Tele.WAVE_NAMES[string.lower(o.Name)] then
 				table.insert(out, { Kind = "value", Inst = o, Label = o:GetFullName(), Get = function() return o.Value end })
 			end
-		end
+		end, 8)
 	end
 	for _, c in ipairs(workspace:GetChildren()) do
 		if (c:IsA("IntValue") or c:IsA("NumberValue")) and Tele.WAVE_NAMES[string.lower(c.Name)] then
@@ -1198,20 +1269,32 @@ function Tele.WaveCandidates()
 	end
 	local pg = LP:FindFirstChildOfClass("PlayerGui")
 	if pg then
-		for _, o in ipairs(pg:GetDescendants()) do
-			if (o:IsA("TextLabel") or o:IsA("TextButton")) and not App.Own(o) and Tele.WaveFromText(o) then
+		Tele.Walk(pg, function(o)
+			if (o:IsA("TextLabel") or o:IsA("TextButton")) and Tele.WaveFromText(o) then
 				table.insert(out, { Kind = "screen", Inst = o, Label = o:GetFullName(), Get = function() return Tele.WaveFromText(o) end })
 			end
-		end
+		end, 14)
 	end
 	return out
 end
+-- look for wave sources again (yields across frames; the Match page's "Choose source" waits for it)
+function Tele.RefreshWaves()
+	Tele.WaveScan = os.clock()
+	local ok, list = pcall(Tele.WaveCandidates)
+	if ok then Tele.WaveCands = list end
+end
 function Tele.Wave()
 	local now = os.clock()
-	if now - Tele.WaveScan > 10 then
+	-- a wave number on your screen that's still there: look again only once a minute
+	local u = Tele.WaveUsed
+	local good = u and u.Inst.Parent and (u.Kind ~= "screen" or Tele.Visible(u.Inst))
+	if not Tele.WaveBusy and now - Tele.WaveScan > (good and 60 or 10) then
+		Tele.WaveBusy = true
 		Tele.WaveScan = now
-		local ok, list = pcall(Tele.WaveCandidates)
-		if ok then Tele.WaveCands = list end
+		task.spawn(function()
+			Tele.RefreshWaves()
+			Tele.WaveBusy = false
+		end)
 	end
 	local best, bestScore, bestVal
 	for _, c in ipairs(Tele.WaveCands) do
@@ -1234,7 +1317,8 @@ function Tele.Wave()
 end
 function Tele.Read()
 	local r = Tele.Refs
-	if os.clock() - Tele.LastScan > ((r.Cash or r.CashLabel) and 30 or 6) then pcall(Tele.Scan) end
+	local have = (r.Cash and r.Cash.Parent) or (r.CashLabel and r.CashLabel.Parent)
+	if os.clock() - Tele.LastScan > (have and 120 or 15) then Tele.ScanInBackground() end
 	local wave = Tele.Wave()
 	local cash = Tele.Val("Cash") or LP:GetAttribute("Cash") or LP:GetAttribute("Money")
 	if cash == nil then
@@ -1334,6 +1418,7 @@ function AR.Upgrade(h, path)
 		if (args.n or 0) < c then args.n = c end
 	end
 	local fn = t.Method == "InvokeServer" and t.Remote.InvokeServer or t.Remote.FireServer
+	Perf.Sent()
 	return pcall(fn, t.Remote, table.unpack(args, 1, args.n))
 end
 -- the checks TDX runs before it sends an upgrade (UpgradePathClass:UpgradePressed): rebuilding, reviving,
@@ -2064,6 +2149,7 @@ function AR.Place(q)
 	if tpl.Time then args[tpl.Time] = os.clock() + (AR.TimeOffset or 0) end
 	if tpl.Rot and q.Rot ~= nil then args[tpl.Rot] = q.Rot end
 	local fn = tpl.Method == "InvokeServer" and r.InvokeServer or r.FireServer
+	Perf.Sent()
 	return pcall(fn, r, table.unpack(args, 1, args.n))
 end
 -- runs once a second. Replacements go one at a time, oldest first, so two placements can never
@@ -2215,11 +2301,19 @@ end
 function AR.KnownNames()
 	local known = {}
 	local function add(n) if type(n) == "string" and n ~= "" and #n < 40 then known[AR.Key(n)] = n end end
-	for _, o in ipairs(S.ReplicatedStorage:GetDescendants()) do
-		if o:IsA("Folder") and string.match(string.lower(o.Name), "^towers?$") then
-			local kids = o:GetChildren()
-			if #kids >= 2 and #kids <= 300 then for _, c in ipairs(kids) do add(c.Name) end end
-		end
+	-- the game's tower folders are found once (ReplicatedStorage is huge), then just read
+	local fresh = AR.TowerFolders ~= nil
+	for _, f in ipairs(AR.TowerFolders or {}) do if not f.Parent then fresh = false end end
+	if not fresh then
+		local list = {}
+		Tele.Walk(S.ReplicatedStorage, function(o)
+			if o:IsA("Folder") and string.match(string.lower(o.Name), "^towers?$") then table.insert(list, o) end
+		end, 6)
+		AR.TowerFolders = list
+	end
+	for _, o in ipairs(AR.TowerFolders) do
+		local kids = o:GetChildren()
+		if #kids >= 2 and #kids <= 300 then for _, c in ipairs(kids) do add(c.Name) end end
 	end
 	for _, e in ipairs(Reg.List) do add(e.Name) end
 	for _, k in pairs(AR.Known) do add(k.PlaceName) add(k.Name) end
@@ -2354,10 +2448,11 @@ function AR.ScanLoadoutRun()
 	if AR.LoadoutBusy then return end
 	AR.LoadoutBusy = true
 	AR.LoadoutScanAt = os.clock()
-	local known = AR.KnownNames()
 	local names, from
 	local okL, slots = pcall(AR.LoadoutFromSlots)
 	if okL and slots then names, from = slots, "your loadout slots" end
+	-- every tower name the game knows: only needed when the slots didn't answer
+	local known = names and {} or AR.KnownNames()
 	local okP, p
 	if not names then okP, p = pcall(AR.LoadoutFromPlayer, known) end
 	if okP and p then names, from = p, "your player data" end
@@ -2488,6 +2583,7 @@ function AB.Step()
 					if okA and afford then
 						AB.Busy[ab] = true
 						task.spawn(function()
+							Perf.Sent()
 							local ok, res = pcall(function() return ab:Use() end)
 							if ok and res ~= false then
 								AB.Used += 1
@@ -3177,6 +3273,7 @@ function App.Go(name)
 	end
 	App.PaintNav()
 	if App.PageUpdate[name] then U.Safe("page " .. name, App.PageUpdate[name]) end
+	if name == "Towers" and App.RowsStale and App.Sync then pcall(App.Sync) end
 end
 App.PageUpdate = {}
 App.Switches, App.SwitchAfter = {}, {}
@@ -4047,7 +4144,7 @@ function App.ClearWaveRows()
 end
 function App.ShowWaveSources()
 	App.ClearWaveRows()
-	Tele.WaveScan = -math.huge
+	Tele.RefreshWaves()
 	Tele.Wave()
 	if #Tele.WaveCands == 0 then
 		local f = U.Empty(App.WaveBox, "No wave sources found", "Nothing on screen or in the game data looks like a wave number.", 1, 92)
@@ -4362,13 +4459,35 @@ do
 	U.List(Enum.FillDirection.Horizontal, 8).Parent = row
 	U.Button(row, "Copy report", "primary", function() App.Report() end, nil, 1)
 
-	local keys = U.Panel(sc, 4, 2)
+	local perf = U.Panel(sc, 4, 2)
+	U.Section(perf, "Performance  ·  last minute", 0)
+	App.AboutPerf = {
+		Frame = U.KV(perf, "Eleven's work per frame", "measuring...", 1),
+		Share = U.KV(perf, "Share of a 60 FPS frame", "", 2),
+		Worst = U.KV(perf, "Slowest moment", "", 3),
+		Sent = U.KV(perf, "Requests sent to the game", "", 4),
+	}
+	U.Text({ Parent = perf, Text = "Requests are placements, upgrades and abilities. Eleven sends nothing else. Glow on many towers costs some FPS while the window is open; hiding the window turns it off.",
+		Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 5 })
+
+	local keys = U.Panel(sc, 5, 2)
 	U.Section(keys, "Shortcuts", 0)
 	App.AboutKeys = {
 		Toggle = U.KV(keys, "Show / hide", Cfg.ToggleKey, 1),
 		Quit = U.KV(keys, "Quit", Cfg.UnloadKey, 2),
 	}
 	U.KV(keys, "Cancel / close", "Esc", 3)
+end
+App.PageUpdate.About = function()
+	local p = Perf.Summary()
+	if p.Secs < 2 then return end
+	local share = p.PerFrame / (1000 / 60) * 100
+	local col = share < 3 and T.Good or (share < 10 and T.Warn or T.Bad)
+	App.AboutPerf.Frame.Text = string.format("%.2f ms", p.PerFrame)
+	App.AboutPerf.Share.Text = string.format("%.1f%%", share)
+	App.AboutPerf.Share.TextColor3 = col
+	App.AboutPerf.Worst.Text = string.format("%.1f ms", p.Worst)
+	App.AboutPerf.Sent.Text = p.Sent == 0 and "none" or (p.Sent .. (p.Sent == 1 and " request" or " requests"))
 end
 
 --// ==========================================================
@@ -4459,6 +4578,7 @@ function App.Restore()
 	pcall(App.UpdateHud)
 	App.Mini.Visible = false
 	App.Holder.Visible = true
+	if App.RowsStale then pcall(App.Sync) end
 	App.Scale.Scale = (App.BaseScale or 1) * 0.92
 	U.Tween(App.Scale, 0.32, { Scale = App.BaseScale or 1 }, Enum.EasingStyle.Back)
 end
@@ -4711,33 +4831,37 @@ function App.Sync()
 	for m, t in pairs(App.Tags) do
 		if t.Seen ~= App.Frame then t.Gui:Destroy() App.Tags[m] = nil end
 	end
-	-- table rows (pooled)
+	-- table rows (pooled), only while the Towers page is on screen
 	local compact = App.InspPane.Visible
-	for i, e in ipairs(rows) do
-		local r = App.Rows[i]
-		if not r then
-			r = App.NewRow()
-			App.Rows[i] = r
-			r.Btn.Parent = App.Rows.List
+	local tableShown = App.Visible ~= false and not App.Minimized and Cfg.Page == "Towers"
+	App.RowsStale = not tableShown
+	if tableShown then
+		for i, e in ipairs(rows) do
+			local r = App.Rows[i]
+			if not r then
+				r = App.NewRow()
+				App.Rows[i] = r
+				r.Btn.Parent = App.Rows.List
+			end
+			r.Btn.Visible = true
+			App.FillRow(r, e, i, compact)
 		end
-		r.Btn.Visible = true
-		App.FillRow(r, e, i, compact)
-	end
-	for i = #rows + 1, #App.Rows do
-		App.Rows[i].Btn.Visible = false
-		App.Rows[i].Model = nil
-		App.Rows[i].Entry = nil
-	end
-	App.EmptyBox.Visible = #rows == 0
-	if #rows == 0 and mine > 0 then
-		App.EmptyTitle.Text = "No towers match \"" .. App.Search.Text .. "\""
-		App.EmptyBody.Text = "Try a name, or a hash like #101."
-	elseif #rows == 0 and total > 0 then
-		App.EmptyTitle.Text = "None of the towers on the map are yours yet"
-		App.EmptyBody.Text = "Place a tower and it shows up here straight away."
-	elseif #rows == 0 then
-		App.EmptyTitle.Text = "No towers yet"
-		App.EmptyBody.Text = "Place a tower. Nothing after placing? Settings > Find tower list."
+		for i = #rows + 1, #App.Rows do
+			App.Rows[i].Btn.Visible = false
+			App.Rows[i].Model = nil
+			App.Rows[i].Entry = nil
+		end
+		App.EmptyBox.Visible = #rows == 0
+		if #rows == 0 and mine > 0 then
+			App.EmptyTitle.Text = "No towers match \"" .. App.Search.Text .. "\""
+			App.EmptyBody.Text = "Try a name, or a hash like #101."
+		elseif #rows == 0 and total > 0 then
+			App.EmptyTitle.Text = "None of the towers on the map are yours yet"
+			App.EmptyBody.Text = "Place a tower and it shows up here straight away."
+		elseif #rows == 0 then
+			App.EmptyTitle.Text = "No towers yet"
+			App.EmptyBody.Text = "Place a tower. Nothing after placing? Settings > Find tower list."
+		end
 	end
 	App.PT.Sub.Text = string.format("%s placed  ·  %d with a hash", mine, hashed)
 	App.NavBadge("Towers", mine > 0 and tostring(mine) or nil)
@@ -4833,6 +4957,9 @@ end
 --// ==========================================================
 function App.Report()
 	local out = { "Eleven " .. VERSION .. " report  " .. os.date("%Y-%m-%d %H:%M:%S") .. "  place " .. game.PlaceId }
+	local pf = Perf.Summary()
+	table.insert(out, string.format("performance (last %ds): %.2f ms per frame, %.1f ms per second, slowest %.1f ms, %d requests sent",
+		pf.Secs, pf.PerFrame, pf.PerSec, pf.Worst, pf.Sent))
 	table.insert(out, string.format("list: modules=%d tables=%d metas=%s swept=%d live=%d gc-objects=%d  |  remote hook=%s calls=%d",
 		#Hash.Sources, #Hash.Registries, tostring(next(Hash.Metas) ~= nil), #Hash.Swept, Hash.Stats.Live, Hash.Stats.Gc, Hash.Stats.Spy, Hash.Stats.Calls))
 	table.insert(out, string.format("settings: file=%s%s%s  ui-scale=%s  accent=%s", tostring(Store.Can),
@@ -4914,6 +5041,7 @@ function App.SetVisible(v)
 	for _, t in pairs(App.Tags) do t.Gui.Enabled = Cfg.Tags and v end
 	for _, h in pairs(App.Lights) do h.Enabled = Cfg.Glow and v end
 	if v and App.PageUpdate[Cfg.Page] then U.Safe("page", App.PageUpdate[Cfg.Page]) end
+	if v and App.RowsStale then pcall(App.Sync) end
 end
 -- after "Reset all settings": apply the defaults to everything that shows
 function App.Rebuild()
@@ -5047,14 +5175,13 @@ function App.Tick()
 	App.SideHook.Dot.BackgroundColor3 = AR.Hooked() and T.Good or T.Warn
 	App.SideHook.Value.Text = AR.Hooked() and "armed" or Hash.Stats.Spy
 	-- loadout: rescan now and then (sooner while it hasn't been found)
-	if now - AR.LoadoutScanAt > (AR.LoadoutFrom == "not found yet" and 10 or 45) then task.spawn(AR.ScanLoadout) end
+	if now - AR.LoadoutScanAt > (AR.LoadoutFrom == "not found yet" and 30 or 120) then task.spawn(AR.ScanLoadout) end
 	if now - App.T.Prune > 30 then
 		App.T.Prune = now
 		Theme.Prune()
 	end
 end
-On(S.RunService.Heartbeat, function()
-	if not Live.Alive then return end
+function App.Beat()
 	local now = os.clock()
 	if now - App.T.Sweep > 3 then
 		App.T.Sweep = now
@@ -5082,6 +5209,13 @@ On(S.RunService.Heartbeat, function()
 		ok, err = pcall(AR.Track)
 		if not ok then Con.Log("WARN", "auto-replace: " .. tostring(err)) end
 	end
+end
+On(S.RunService.Heartbeat, function()
+	if not Live.Alive then return end
+	local t0 = os.clock()
+	local ok, err = pcall(App.Beat)
+	if not ok then Con.Log("WARN", "frame: " .. tostring(err)) end
+	Perf.Add((os.clock() - t0) * 1000, true)
 end)
 
 --// ==========================================================
@@ -5102,7 +5236,7 @@ G.Eleven = {
 		for _, g in ipairs({ App.Root, App.ToastGui, App.Hud, App.World }) do pcall(function() g:Destroy() end) end
 		print("[Eleven] unloaded")
 	end,
-	Hash = Hash, Registry = Reg, Containers = D.Containers, Version = VERSION, AR = AR, AB = AB, App = App, Con = Con, Cfg = Cfg,
+	Hash = Hash, Registry = Reg, Containers = D.Containers, Version = VERSION, AR = AR, AB = AB, App = App, Con = Con, Cfg = Cfg, Tele = Tele, D = D,
 }
 
 App.Root.Parent = App.Host

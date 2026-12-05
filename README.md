@@ -32,6 +32,17 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
 
+### 1.0.4
+Removes the stutter every few seconds. Measured in a test copy of a late-game match. Not tested in a live match yet.
+
+**Fixed**
+- **Stutter every 10 seconds:** to find the wave, cash and your loadout, Eleven read every object in ReplicatedStorage, your player and your screen in one go (over 30,000 in a late match): the wave every 10 seconds, cash every 30 and the loadout every 45. Each read froze a frame. These lookups now skip models and parts (tower models, maps and effects, where those numbers never are), skip Eleven's own windows, and run a slice per frame in the background. Once the wave is found on your screen, Eleven only looks again once a minute, and cash every 2 minutes. The loadout only reads the game's tower folders when your loadout slots don't answer. In the test match the slowest frame went from 266 ms to 16 ms, and Eleven's total work dropped by about 60%. That test runs much slower than Roblox, so real numbers are lower.
+- **Tower list while you can't see it:** the Towers table is only filled while the Towers page is on screen, not twice a second in the background.
+- **Searching for the tower list:** when the game's tower list can't be found, Eleven looks less and less often (15 seconds, 30 seconds, 1 minute, then every 2 minutes), since each look reads the whole of the game's memory. It still checks for TDX's tower module every 4 seconds until the game has loaded it.
+
+**New**
+- **Performance on the About page:** how much of each frame Eleven uses, its slowest moment and how many requests it sent the game in the last minute. Requests are only placements, upgrades and abilities. The same numbers are at the top of Copy Report.
+
 ### 1.0.3
 Waits for you to load in. Not tested in a live match yet.
 

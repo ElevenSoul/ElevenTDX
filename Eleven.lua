@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.0.5"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.1.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -31,7 +31,7 @@ local S = setmetatable({}, { __index = function(t, k) local s = game:GetService(
 while not S.Players.LocalPlayer do S.Players:GetPropertyChangedSignal("LocalPlayer"):Wait() end
 local LP = S.Players.LocalPlayer
 local Live = { Conns = {}, Alive = true, Start = os.clock() }
-local Con, Hash, D, Reg, Tele, App, AR, AB = {}, {}, {}, {}, {}, {}, {}, {}
+local Con, Hash, D, Reg, Tele, App, AR, AB, UQ = {}, {}, {}, {}, {}, {}, {}, {}, {}
 local function On(sig, fn) local c = sig:Connect(fn) table.insert(Live.Conns, c) return c end
 -- what Eleven costs: its own work each frame (ms) and the requests it sends the game, over the last minute.
 -- Shown on the About page and in Copy Report.
@@ -72,7 +72,7 @@ local Cfg = {
 	ToggleKey = "RightShift", UnloadKey = "End", Tags = true, Glow = true, SpyLog = false, AutoReplace = false, ReUpgrade = true, ReplaceSold = false,
 	WaveSource = false, PlaceFormat = false, AutoAbility = false, AbilityOff = {}, StatusHud = true, HudPos = false,
 	ARSkip = {}, LoadoutExtra = {}, Pinned = false, WinPos = false, Page = "Overview",
-	Accent = "Iris", UIScale = 1, Toasts = true, Sort = "Hash", Zoomed = false,
+	Accent = "Iris", UIScale = 1, Toasts = true, Sort = "Hash", Zoomed = false, UpgradeQueue = true,
 }
 local DEFAULTS = {}
 for k, v in pairs(Cfg) do DEFAULTS[k] = type(v) == "table" and table.clone(v) or v end
@@ -1560,6 +1560,14 @@ function AR.MaxLevels(a, b)
 	for i = 1, #a do out[i] = math.max(a[i], b[i]) end
 	return out
 end
+-- remember an upgrade Eleven bought, for re-upgrading the tower if it dies. With the remote hook the game's call was
+-- already recorded (AR.OnRemote sees Eleven's own calls too), so only record it here without one
+function AR.NoteUpgrade(h, path)
+	if AR.Hooked() then return end
+	local key = tostring(h)
+	AR.Hist[key] = AR.Hist[key] or {}
+	table.insert(AR.Hist[key], path)
+end
 -- bring a freshly re-placed tower back to the old tower's level, following the old upgrade order
 function AR.Reupgrade(q, e)
 	if not (Cfg.ReUpgrade and e) then return end
@@ -1636,9 +1644,7 @@ function AR.Reupgrade(q, e)
 					idx += 1
 					done += 1
 					AR.Stats.Upgrades += 1
-					local key = tostring(h)
-					AR.Hist[key] = AR.Hist[key] or {}
-					table.insert(AR.Hist[key], path)
+					AR.NoteUpgrade(h, path)
 				elseif can then
 					-- the game's own checks passed and it still said no: a few tries, then stop instead of
 					-- sending the same refused request every two seconds for the rest of the match
@@ -1665,6 +1671,118 @@ function AR.Reupgrade(q, e)
 			App.Flash("Re-upgraded " .. q.Name, T.Green)
 		end
 	end)
+end
+
+--// ----------------------------------------------------------
+--// UPGRADE QUEUE
+--// ----------------------------------------------------------
+-- You line up "this tower to these levels" and Eleven buys one level at a time, the top entry first, the moment
+-- the game's own checks pass (cash, rebuilding, ability in use). Replacing dead towers always goes first. The
+-- queue lasts for the match (towers get new hashes every match), so it isn't saved.
+UQ.List, UQ.Bought = {}, 0
+function UQ.Find(h)
+	if h == nil then return nil end
+	for i, q in ipairs(UQ.List) do if Hash.Same(q.Hash, h) then return q, i end end
+	return nil
+end
+function UQ.Text(t) return table.concat(t, " · ") end
+-- add a tower (or change its target). true + "queued" / "updated", or false + why
+function UQ.Add(e, target)
+	if not (e and e.Hash ~= nil) then return false, "this tower has no hash yet" end
+	local lv = AR.ParseLevel(e.Level)
+	if not lv then return false, "can't read this tower's level" end
+	local want, more = {}, false
+	for p = 1, #lv do
+		want[p] = math.max(math.floor(tonumber(target[p]) or lv[p]), lv[p])
+		if want[p] > lv[p] then more = true end
+	end
+	if not more then return false, "pick a level above the one it has" end
+	local q = UQ.Find(e.Hash)
+	if q then
+		q.Target, q.Refused, q.Misses, q.Why = want, 0, 0, "waiting"
+		return true, "updated"
+	end
+	table.insert(UQ.List, { Hash = e.Hash, Name = e.Name, Target = want, Why = "waiting", Refused = 0, Misses = 0 })
+	return true, "queued"
+end
+function UQ.Remove(h)
+	local _, i = UQ.Find(h)
+	if i then table.remove(UQ.List, i) end
+end
+function UQ.Move(i, d)
+	local j = i + d
+	if UQ.List[i] and UQ.List[j] then UQ.List[i], UQ.List[j] = UQ.List[j], UQ.List[i] end
+end
+function UQ.Drop(q, why, color, kind)
+	UQ.Remove(q.Hash)
+	local text = q.Name .. " #" .. tostring(q.Hash) .. " " .. why
+	Con.Log("INFO", "upgrade queue: " .. text)
+	Con.Event(kind or "info", text)
+	App.Flash(text, color or T.Sub)
+end
+-- one step for the top entry. Returns how long to wait before the next step
+function UQ.Step()
+	local q = UQ.List[1]
+	if not q then return 0.5 end
+	if not Cfg.UpgradeQueue then q.Why = "paused" return 0.5 end
+	local cur = AR.FindByHash(q.Hash)
+	if not cur then
+		UQ.Drop(q, "is gone, so it was taken off the upgrade queue", T.Warn, "warn")
+		return 0.2
+	end
+	if AR.PlacingFirst() or next(AR.UpJobs) ~= nil then q.Why = "waiting - auto-replace goes first" return 1 end
+	local lv = AR.ParseLevel(cur.Level)
+	if not lv then q.Why = "can't read its level" return 2 end
+	local path
+	for p = 1, #q.Target do if lv[p] and lv[p] < q.Target[p] then path = p break end end
+	if not path then
+		UQ.Drop(q, "reached " .. UQ.Text(q.Target), T.Good, "upgraded")
+		return 0.2
+	end
+	local can, why = AR.UpCheck(cur.Obj, cur.Name, path)
+	if can == false then q.Why = why return 0.5 end   -- the game would refuse it: nothing is sent
+	q.Why = "buying path " .. path .. " level " .. (lv[path] + 1)
+	local before = cur.Level
+	AR.Upgrade(q.Hash, path)
+	-- wait for the new level to show before anything else is sent, so one step never buys two levels
+	local t0 = os.clock()
+	repeat
+		task.wait(0.3)
+		local okL, l = pcall(Hash.ObjLevel, cur.Obj)
+	until not Live.Alive or (okL and l ~= nil and l ~= before) or os.clock() - t0 > ((type(cur.Obj) == "table" and okL) and 4 or 1.2)
+	pcall(Reg.Rebuild)
+	local after = AR.FindByHash(q.Hash)
+	if after and after.Level ~= nil and after.Level ~= before then
+		q.Refused, q.Misses = 0, 0
+		UQ.Bought += 1
+		AR.NoteUpgrade(q.Hash, path)
+		Con.Log("HASH", string.format("upgrade queue: %s #%s path %d -> %s", q.Name, tostring(q.Hash), path, tostring(after.Level)))
+		return 0.1
+	end
+	if can == true then
+		-- the game's own checks passed and it still said no: usually that path is maxed
+		q.Refused += 1
+		if q.Refused >= 4 then
+			UQ.Drop(q, "stopped at " .. tostring(cur.Level) .. ": the game didn't take path " .. path .. " (it may be maxed)", T.Warn, "warn")
+			return 0.2
+		end
+		q.Why = "the game didn't take it - trying again"
+		return 2
+	end
+	-- the game couldn't be asked first: most likely not enough cash yet. Look a little less often each time
+	q.Misses += 1
+	q.Why = "waiting for cash"
+	return math.min(2 + q.Misses, 8)
+end
+function UQ.Loop()
+	while Live.Alive do
+		local ok, wait = pcall(UQ.Step)
+		if not ok then
+			Con.Log("WARN", "upgrade queue: " .. tostring(wait))
+			wait = 2
+		end
+		task.wait(type(wait) == "number" and wait or 0.5)
+	end
 end
 
 function AR.Flat(a, b) return Vector2.new(a.X - b.X, a.Z - b.Z).Magnitude end
@@ -2982,6 +3100,7 @@ function App.ICONS.towers(b) return { iconPart(b, 1, 8, 4, 8, 1), iconPart(b, 6,
 function App.ICONS.loadout(b) return { iconPart(b, 0, 1, 3, 3, 1), iconPart(b, 5, 1, 11, 3, 1), iconPart(b, 0, 6.5, 3, 3, 1), iconPart(b, 5, 6.5, 11, 3, 1), iconPart(b, 0, 12, 3, 3, 1), iconPart(b, 5, 12, 11, 3, 1) } end
 function App.ICONS.replace(b) return { iconPart(b, 1.5, 1.5, 13, 13, UDim.new(1, 0), 2), iconPart(b, 10, 0, 6, 6, UDim.new(1, 0)) } end
 function App.ICONS.abilities(b) return { iconPart(b, 0.5, 0.5, 15, 15, UDim.new(1, 0), 1.5), iconPart(b, 4.5, 4.5, 7, 7, UDim.new(1, 0)) } end
+function App.ICONS.upgrades(b) return { iconPart(b, 0.75, 0.75, 14.5, 14.5, 4, 1.5), iconPart(b, 7, 3.5, 2, 9, 1), iconPart(b, 3.5, 7, 9, 2, 1) } end
 function App.ICONS.match(b) return { iconPart(b, 2, 1, 2, 14, 1), iconPart(b, 4, 1, 10, 7, 2) } end
 function App.ICONS.players(b) return { iconPart(b, 4.5, 0, 7, 7, UDim.new(1, 0)), iconPart(b, 1.5, 9, 13, 7, 3) } end
 function App.ICONS.settings(b)
@@ -3154,12 +3273,12 @@ end
 --// ----------------------------------------------------------
 App.NAV = {
 	{ "Overview", "overview", "General" }, { "Towers", "towers" }, { "Loadout", "loadout" },
-	{ "Auto-replace", "replace", "Automation" }, { "Abilities", "abilities" },
+	{ "Auto-replace", "replace", "Automation" }, { "Abilities", "abilities" }, { "Upgrades", "upgrades" },
 	{ "Match", "match", "Match" }, { "Players", "players" },
 	{ "Settings", "settings", "Eleven" }, { "About", "about" },
 }
 App.NavList = U.Frame({ Parent = App.Side, Position = UDim2.fromOffset(10, 104), Size = UDim2.new(1, -20, 1, -180), ClipsDescendants = true })
-App.NavSel = U.Frame({ Parent = App.NavList, BackgroundColor3 = T.Accent, BackgroundTransparency = 0.84, Size = UDim2.new(1, 0, 0, 30), ZIndex = 1 })
+App.NavSel = U.Frame({ Parent = App.NavList, BackgroundColor3 = T.Accent, BackgroundTransparency = 0.84, Size = UDim2.new(1, 0, 0, 28), ZIndex = 1 })
 U.Corner(8).Parent = App.NavSel
 Theme.Bind(App.NavSel, "BackgroundColor3", function() return T.Accent end)
 do
@@ -3170,11 +3289,11 @@ do
 	for i, spec in ipairs(App.NAV) do
 		local name, icon, group = spec[1], spec[2], spec[3]
 		if group then
-			if i > 1 then y += 8 end
+			if i > 1 then y += 6 end
 			U.Text({ Parent = App.NavList, Text = string.upper(group), Font = T.Bold, TextSize = 10, TextColor3 = T.Muted, Position = UDim2.fromOffset(10, y), Size = UDim2.new(1, -20, 0, 16), ZIndex = 2 })
 			y += 18
 		end
-		local b = U.Text({ Class = "TextButton", Parent = App.NavList, Text = "", BackgroundColor3 = T.White, BackgroundTransparency = 1, Position = UDim2.fromOffset(0, y), Size = UDim2.new(1, 0, 0, 30), ZIndex = 2 })
+		local b = U.Text({ Class = "TextButton", Parent = App.NavList, Text = "", BackgroundColor3 = T.White, BackgroundTransparency = 1, Position = UDim2.fromOffset(0, y), Size = UDim2.new(1, 0, 0, 28), ZIndex = 2 })
 		U.Corner(8).Parent = b
 		local _, setIcon = App.Icon(icon, b, { Position = UDim2.new(0, 11, 0.5, -8), ZIndex = 3 })
 		local label = U.Text({ Parent = b, Text = name, Font = T.Font, TextSize = 13, TextColor3 = T.Sub, Position = UDim2.fromOffset(36, 0), Size = UDim2.new(1, -84, 1, 0), ZIndex = 3 })
@@ -3192,7 +3311,7 @@ do
 		b.MouseEnter:Connect(function() item.Hover = true App.PaintNav() end)
 		b.MouseLeave:Connect(function() item.Hover = false App.PaintNav() end)
 		b.MouseButton1Click:Connect(function() App.Go(name) end)
-		y += 32
+		y += 30
 	end
 	App.NavHeight = y
 end
@@ -3751,8 +3870,58 @@ function App.RenderInspector(e)
 	end, nil, 2)
 	U.Button(acts, "Copy path", nil, function() if App.Sel then U.Copy(App.Sel:GetFullName()) end end, nil, 3)
 	U.Button(acts, "Track folder", nil, function() App.TrackFolder(App.Sel) end, nil, 4)
+	-- upgrade queue: pick the levels you want, Eleven buys them as soon as you can afford them
+	App.InspQStatus = nil
+	local lv = AR.ParseLevel(e.Level)
+	if e.Mine and e.Hash ~= nil and lv then
+		local qp = U.Panel(App.InspScroll, 3, 4, 14)
+		U.Section(qp, "Upgrade queue", 0)
+		local q = UQ.Find(e.Hash)
+		if not (App.QFor ~= nil and Hash.Same(App.QFor, e.Hash)) then
+			App.QFor = e.Hash
+			App.QTarget = q and table.clone(q.Target) or nil
+		end
+		local target = App.QTarget or {}
+		for p = 1, #lv do target[p] = math.max(target[p] or (q and q.Target[p]) or lv[p], lv[p]) end
+		App.QTarget = target
+		for p = 1, #lv do
+			local row = U.Frame({ Parent = qp, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = p })
+			U.Text({ Parent = row, Text = "Path " .. p, Font = T.Regular, TextSize = 13, TextColor3 = T.Sub, Size = UDim2.new(0, 60, 1, 0) })
+			local right = U.Frame({ Parent = row, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(1, -60, 1, 0) })
+			U.List(Enum.FillDirection.Horizontal, 6, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center).Parent = right
+			U.Text({ Parent = right, Text = tostring(lv[p]) .. "  →", Font = T.Regular, TextSize = 13, TextColor3 = T.Muted, Size = UDim2.fromOffset(0, 30), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 1 })
+			local val
+			local function show() val.Text = tostring(target[p]) val.TextColor3 = target[p] > lv[p] and T.AccentHi or T.Text end
+			U.Button(right, "-", nil, function() target[p] = math.max(lv[p], target[p] - 1) show() end, 30, 2)
+			val = U.Text({ Parent = right, Text = "", Font = T.Bold, TextSize = 15, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.fromOffset(26, 30), LayoutOrder = 3 })
+			U.Button(right, "+", nil, function() target[p] = math.min(lv[p] + 10, target[p] + 1) show() end, 30, 4)
+			show()
+		end
+		local qa = U.Frame({ Parent = qp, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 10 })
+		U.List(Enum.FillDirection.Horizontal, 8).Parent = qa
+		U.Button(qa, q and "Update" or "Add to queue", "primary", function()
+			local ok, res = UQ.Add(App.SelEntry, App.QTarget or {})
+			if ok then
+				App.Flash((res == "updated" and "Changed: " or "Queued: ") .. e.Name .. " #" .. tostring(e.Hash) .. " to " .. UQ.Text(UQ.Find(e.Hash).Target), T.Good)
+			else
+				App.Flash(res, T.Warn)
+			end
+			App.SelSig = nil
+			if App.SelEntry then App.RenderInspector(App.SelEntry) end
+		end, nil, 1)
+		if q then
+			U.Button(qa, "Remove", "danger", function()
+				UQ.Remove(e.Hash)
+				App.QTarget = nil
+				App.Flash("Took " .. e.Name .. " #" .. tostring(e.Hash) .. " off the upgrade queue", T.Sub)
+				App.SelSig = nil
+				if App.SelEntry then App.RenderInspector(App.SelEntry) end
+			end, nil, 2)
+		end
+		App.InspQStatus = U.Text({ Parent = qp, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 11 })
+	end
 	-- live stats (updated twice a second by App.UpdateInspStats)
-	local st = U.Panel(App.InspScroll, 3, 2, 14)
+	local st = U.Panel(App.InspScroll, 4, 2, 14)
 	U.Section(st, "Live", 0)
 	App.InspDmg = U.KV(st, "Damage dealt", "", 1)
 	App.InspCash = U.KV(st, "Cash earned", "", 2)
@@ -3764,7 +3933,7 @@ function App.RenderInspector(e)
 		table.insert(App.InspAbil, { Label = v, Ab = a.Ab, Auto = a.Auto })
 	end
 	App.UpdateInspStats(e)
-	local info = U.Panel(App.InspScroll, 4, 2, 14)
+	local info = U.Panel(App.InspScroll, 5, 2, 14)
 	U.Section(info, "Info", 0)
 	U.KV(info, "Hash", e.Hash ~= nil and tostring(e.Hash) or "–", 1)
 	U.KV(info, "Found by", e.Src, 2)
@@ -3776,10 +3945,10 @@ function App.RenderInspector(e)
 		App.InspDetails = not App.InspDetails
 		App.SelSig = nil
 		if App.SelEntry then App.RenderInspector(App.SelEntry) end
-	end, nil, 5)
+	end, nil, 6)
 	tog.Size = UDim2.new(1, 0, 0, 30)
 	if App.InspDetails then
-		local attrs = U.Panel(App.InspScroll, 6, 2, 14)
+		local attrs = U.Panel(App.InspScroll, 7, 2, 14)
 		U.Section(attrs, "Attributes", 0)
 		local any = false
 		for k, v in pairs(m:GetAttributes()) do
@@ -3796,7 +3965,7 @@ function App.RenderInspector(e)
 		if not any then U.KV(attrs, "None", "") end
 		local obj = e.Obj
 		if obj then
-			local og = U.Panel(App.InspScroll, 7, 2, 14)
+			local og = U.Panel(App.InspScroll, 8, 2, 14)
 			U.Section(og, "Client object", 0)
 			local n = 0
 			for k, v in next, obj do
@@ -3805,13 +3974,18 @@ function App.RenderInspector(e)
 				U.KV(og, U.Esc(tostring(k)), U.Esc(U.Fmt(v)))
 			end
 		end
-		local path = U.Panel(App.InspScroll, 8, 6, 14)
+		local path = U.Panel(App.InspScroll, 9, 6, 14)
 		U.Section(path, "Path", 0)
 		U.Text({ Parent = path, Text = m:GetFullName(), Font = T.Mono, TextSize = 11, TextColor3 = T.Sub, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 14), LayoutOrder = 1 })
 	end
 end
 function App.UpdateInspStats(e)
 	if not (e and App.InspDmg and App.InspDmg.Parent) then return end
+	if App.InspQStatus and App.InspQStatus.Parent then
+		local q, i = UQ.Find(e.Hash)
+		App.InspQStatus.Text = q and string.format("Number %d in the queue, to %s  ·  %s%s", i, UQ.Text(q.Target), q.Why or "waiting", Cfg.UpgradeQueue and "" or " (queue is paused)")
+			or "Not queued. Pick the levels you want and Eleven buys them as soon as you can afford them."
+	end
 	local d, c, h = AB.Num(e.Obj, "DamageDealt"), AB.Num(e.Obj, "CashEarned"), AB.Num(e.Obj, "HealingDealt")
 	App.InspDmg.Text = d and U.Short(d) or "–"
 	App.InspCash.Text = c and ("$" .. U.Short(c)) or "–"
@@ -4118,6 +4292,86 @@ App.PageUpdate.Abilities = function()
 	local any, ready, soon = App.NextAbility()
 	local nextTxt = (any and soon < math.huge and soon > 0 and ready == 0) and ("  ·  next ready in " .. math.ceil(soon) .. "s") or (ready > 0 and ("  ·  " .. ready .. " ready now") or "")
 	App.ABCount.Text = AB.Used .. " used this session" .. (Cfg.AutoAbility and nextTxt or "")
+end
+
+--// ==========================================================
+--// PAGE: UPGRADES (the upgrade queue)
+--// ==========================================================
+App.PUQ = App.ScrollPage("Upgrades", "Upgrade queue", "Upgrades bought as soon as you can afford them.")
+do
+	local sc = App.PUQ.Scroll
+	local hero = U.Panel(sc, 1, 10)
+	local _, slot = U.OptionRow(hero, "Buy queued upgrades", "Top of the list first, one level at a time. Replacing dead towers always goes first.", 1, 44)
+	App.BindSwitch("UpgradeQueue", (U.Switch(slot, Cfg.UpgradeQueue, function(v) App.SetOption("UpgradeQueue", v, true) end)))
+	App.UQCount = U.Text({ Parent = hero, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 2 })
+	local list = U.Panel(sc, 2, 4)
+	local _, qslot = U.Section(list, "Queue", 0, true)
+	U.Button(qslot, "Clear", "ghost", function()
+		if #UQ.List == 0 then return end
+		local n = #UQ.List
+		UQ.List = {}
+		App.QTarget = nil
+		App.SelSig = nil
+		App.Flash("Cleared the upgrade queue (" .. U.Plural(n, "tower") .. ")", T.Sub)
+	end, nil, 1)
+	App.UQList = U.Frame({ Parent = list, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 })
+	U.List(Enum.FillDirection.Vertical, 4).Parent = App.UQList
+	App.UQRows, App.UQSig = {}, nil
+	local how = U.Panel(sc, 3, 6)
+	U.Section(how, "Adding a tower", 0)
+	U.Text({ Parent = how, Text = "Open one of your towers on the Towers page, pick the level you want on each path under Upgrade queue, then press Add to queue. A tower that's sold or dies leaves the queue.",
+		Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 1 })
+end
+function App.RenderUpgradeQueue()
+	for _, x in ipairs(App.UQRows) do x.Row:Destroy() end
+	App.UQRows = {}
+	if #UQ.List == 0 then
+		local f = U.Empty(App.UQList, "Nothing queued", "Open a tower on the Towers page and add it from there.", 1, 92)
+		table.insert(App.UQRows, { Row = f })
+		return
+	end
+	for i, q in ipairs(UQ.List) do
+		local r = U.Frame({ Parent = App.UQList, BackgroundColor3 = T.Raised, BackgroundTransparency = 0.5, Size = UDim2.new(1, 0, 0, 48), LayoutOrder = i })
+		U.Corner(10).Parent = r
+		U.Avatar(r, tostring(i), T.HashColor(q.Hash), 30, { Position = UDim2.new(0, 10, 0.5, -15) })
+		U.Text({ Parent = r, Text = q.Name .. "  #" .. tostring(q.Hash), Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(50, 7), Size = UDim2.new(1, -260, 0, 17) })
+		local sub = U.Text({ Parent = r, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(50, 25), Size = UDim2.new(1, -260, 0, 15) })
+		local right = U.Frame({ Parent = r, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(200, 30) })
+		U.List(Enum.FillDirection.Horizontal, 6, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center).Parent = right
+		local h = q.Hash
+		local function moveBy(d)
+			local _, at = UQ.Find(h)
+			if at then UQ.Move(at, d) end
+			App.UQSig = nil
+			pcall(App.PageUpdate.Upgrades)
+		end
+		if i > 1 then U.Button(right, "Up", "ghost", function() moveBy(-1) end, 40, 1) end
+		if i < #UQ.List then U.Button(right, "Down", "ghost", function() moveBy(1) end, 52, 2) end
+		U.Button(right, "Remove", "danger", function()
+			UQ.Remove(h)
+			App.SelSig = nil
+			App.UQSig = nil
+			pcall(App.PageUpdate.Upgrades)
+		end, 70, 3)
+		table.insert(App.UQRows, { Row = r, Sub = sub, Q = q })
+	end
+end
+App.PageUpdate.Upgrades = function()
+	local keys = {}
+	for _, q in ipairs(UQ.List) do table.insert(keys, tostring(q.Hash)) end
+	local sig = table.concat(keys, "|")
+	if sig ~= App.UQSig then
+		App.UQSig = sig
+		App.RenderUpgradeQueue()
+	end
+	for _, x in ipairs(App.UQRows) do
+		local q = x.Q
+		if q and x.Sub then
+			local cur = AR.FindByHash(q.Hash)
+			x.Sub.Text = string.format("%s  →  %s  ·  %s", cur and App.LevelText(cur.Level) or "?", UQ.Text(q.Target), Cfg.UpgradeQueue and (q.Why or "waiting") or "paused")
+		end
+	end
+	App.UQCount.Text = U.Plural(UQ.Bought, "level") .. " bought from the queue this match" .. (Cfg.UpgradeQueue and "" or "  ·  paused")
 end
 
 --// ==========================================================
@@ -5023,6 +5277,12 @@ function App.Report()
 	table.insert(out, "")
 	table.insert(out, string.format("ABILITIES  on=%s  used=%d", tostring(Cfg.AutoAbility), AB.Used))
 	table.insert(out, "")
+	table.insert(out, string.format("UPGRADE QUEUE  on=%s  bought=%d", tostring(Cfg.UpgradeQueue), UQ.Bought))
+	for i, q in ipairs(UQ.List) do
+		local cur = AR.FindByHash(q.Hash)
+		table.insert(out, string.format("  %d. %s #%s  %s -> %s  (%s)", i, q.Name, tostring(q.Hash), cur and tostring(cur.Level) or "?", UQ.Text(q.Target), tostring(q.Why)))
+	end
+	table.insert(out, "")
 	table.insert(out, "WAVE SOURCES" .. (Cfg.WaveSource and ("  (pinned: " .. Cfg.WaveSource .. ")") or ""))
 	for _, c in ipairs(Tele.WaveCands) do
 		local ok, v = pcall(c.Get)
@@ -5176,6 +5436,7 @@ function App.Tick()
 	App.NavBadge("Auto-replace", (Cfg.AutoReplace and #AR.Queue > 0) and tostring(#AR.Queue) or nil, T.Warn)
 	App.NavDot("Auto-replace", Cfg.AutoReplace and T.Good or T.Muted)
 	App.NavDot("Abilities", Cfg.AutoAbility and T.Good or T.Muted)
+	App.NavBadge("Upgrades", #UQ.List > 0 and tostring(#UQ.List) or nil, (#UQ.List > 0 and Cfg.UpgradeQueue) and T.Accent or nil)
 	local nC = AR.Count(D.Containers)
 	local hasList = Hash.HasList()
 	App.SideList.Dot.BackgroundColor3 = (hasList and Hash.Stats.Live > 0) and T.Good or (nC > 0 and T.Warn or T.Bad)
@@ -5244,7 +5505,7 @@ G.Eleven = {
 		for _, g in ipairs({ App.Root, App.ToastGui, App.Hud, App.World }) do pcall(function() g:Destroy() end) end
 		print("[Eleven] unloaded")
 	end,
-	Hash = Hash, Registry = Reg, Containers = D.Containers, Version = VERSION, AR = AR, AB = AB, App = App, Con = Con, Cfg = Cfg, Tele = Tele, D = D,
+	Hash = Hash, Registry = Reg, Containers = D.Containers, Version = VERSION, AR = AR, AB = AB, App = App, Con = Con, Cfg = Cfg, Tele = Tele, D = D, UQ = UQ,
 }
 
 App.Root.Parent = App.Host
@@ -5285,6 +5546,7 @@ U.Tween(App.Scale, 0.5, { Scale = App.BaseScale or 1 }, Enum.EasingStyle.Back)
 task.delay(0.6, function() App.Flash("Eleven " .. VERSION .. " is ready. " .. Cfg.ToggleKey .. " hides the window.", T.Good) end)
 task.delay(1.5, function() if Live.Alive then Hash.DeepScan(true) end end)
 task.spawn(function() if Live.Alive then AR.ScanLoadout() end end)
+task.spawn(UQ.Loop)
 -- the game fills in / changes the loadout slots on you: pick that up straight away
 On(LP.AttributeChanged, function(attr)
 	if string.match(attr, "^Loadout") then

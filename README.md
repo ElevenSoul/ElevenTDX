@@ -18,6 +18,7 @@ Run it in a TDX match. Eleven only runs in Tower Defense X: in the lobby or in a
 - **Towers**: your towers with level, health and stats. Sort by hash, name, level or stats, search by name or `#hash`, and click a row to open the inspector.
 - **Loadout**: your loadout towers and which ones auto-replace may place.
 - **Auto-replace** and **Abilities**: the switches, this session's numbers and what's waiting and why.
+- **Upgrades**: the upgrade queue. Line up towers and the levels you want, and Eleven buys them as soon as you can afford them.
 - **Match** and **Players**: the match right now and everyone in your server.
 - **Settings**: accent colour, interface size, tags, glow, status card, notifications, keys, troubleshooting and reset.
 - **About**: version, what your executor supports, and **Copy report**.
@@ -31,6 +32,21 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.1.0
+The upgrade queue. Tested in a test copy of a TDX match, not in a live match yet.
+
+**New**
+- **Upgrade queue:** line up upgrades like "Medic to 4 · 1, then Oil Derrick to 3 · 1", and Eleven buys each level the moment you can afford it.
+  - **Adding a tower:** open one of your towers on the Towers page. Under **Upgrade queue**, pick the level you want on each path with − and +, then press **Add to queue**. Open it again to change the levels (**Update**) or **Remove** it.
+  - **Upgrades page** (new in the sidebar, under Automation): the queue in order, with each tower's level now, its target and what it's waiting for. **Up** / **Down** reorder it, **Remove** takes one off and **Clear** empties it. The switch at the top pauses or resumes buying. The sidebar badge shows how many towers are queued.
+  - **How it buys:** top of the list first, one level at a time, path 1 before path 2. Before each level it runs the game's own checks (cash with discounts, rebuilding, ability in use), so nothing is sent until the game would take it. While you're short of cash it shows "waiting for cash ($X more)". It waits for the new level to show before buying the next, so it never buys two by accident.
+  - **Auto-replace goes first:** while a dead tower is being replaced or re-upgraded, the queue waits.
+  - **When it stops:** a tower that reaches its target, is sold or dies leaves the queue with a notification. If the game refuses a level 4 times in a row while its checks pass (usually a maxed path), that tower is taken off the queue.
+  - The queue lasts for the match, since towers get new hashes every match. It's listed in Copy Report.
+
+**Fixed**
+- **Doubled upgrade history:** with the remote hook, each re-upgrade was recorded twice. When a tower's level couldn't be read, re-upgrading a dead tower again could then buy too many levels.
 
 ### 1.0.5
 Tower Defense X only. Not tested in a live match yet.

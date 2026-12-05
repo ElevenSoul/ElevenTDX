@@ -21,7 +21,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "0.5.1-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "0.6.0-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -36,7 +36,7 @@ local function On(sig, fn) local c = sig:Connect(fn) table.insert(Live.Conns, c)
 --// CONFIG
 --// ==========================================================
 local Cfg = {
-	ToggleKey = "RightShift", UnloadKey = "End", Tags = true, Glow = true, SpyLog = false, AutoReplace = false, ReUpgrade = true, ReplaceSold = false, WaveSource = false, PlaceFormat = false, AutoAbility = false, AbilityOff = {}, StatusHud = true,
+	ToggleKey = "RightShift", UnloadKey = "End", Tags = true, Glow = true, SpyLog = false, AutoReplace = false, ReUpgrade = true, ReplaceSold = false, WaveSource = false, PlaceFormat = false, AutoAbility = false, AbilityOff = {}, StatusHud = true, HudPos = false,
 	ARSkip = {}, LoadoutExtra = {},
 	Pinned = false, WinPos = false, Page = "Towers",
 }
@@ -1124,7 +1124,7 @@ end
 AR.GameMods, AR.GameModsAt = nil, -math.huge
 function AR.Game()
 	if AR.GameMods then return AR.GameMods end
-	if os.clock() - AR.GameModsAt < 10 then return nil end
+	if os.clock() - AR.GameModsAt < 10 then return AR.GamePartial end
 	AR.GameModsAt = os.clock()
 	local ps = LP:FindFirstChildOfClass("PlayerScripts")
 	local client = ps and ps:FindFirstChild("Client")
@@ -1142,7 +1142,8 @@ function AR.Game()
 		PC = req(client, "PlayerClass"), GC = req(client, "GameClass"), TC = req(gc, "TowerClass"),
 	}
 	if not (g.RM or g.PC) then return nil end
-	AR.GameMods = g
+	-- keep looking until the match's own modules are there (Eleven can load before the game is set up)
+	if g.RM and g.PC then AR.GameMods = g else AR.GamePartial = g end
 	return g
 end
 function AR.Wrapper()
@@ -1162,14 +1163,28 @@ function AR.TowerCost(name)
 	end
 	return cost
 end
-function AR.Cash()
+-- your cash straight from the game's own player stats (nil outside a match)
+function AR.GameCash()
 	local w = AR.Wrapper()
 	if w and type(w.Stats) == "table" then
 		local ok, c = pcall(function() return w.Stats:GetCash() end)
 		if ok and type(c) == "number" then return c end
 	end
+	return nil
+end
+function AR.Cash()
+	local c = AR.GameCash()
+	if c then return c end
 	local ok, _, cash = pcall(Tele.Read)
 	return ok and tonumber(cash) or nil
+end
+-- replacements come before re-upgrades: while a tower is being placed or waits for cash, upgrades hold
+function AR.PlacingFirst()
+	if AR.Placing then return true end
+	for _, q in ipairs(AR.Queue) do
+		if q.Why and string.find(q.Why, "cash", 1, true) then return true end
+	end
+	return false
 end
 -- the checks TDX runs before it lets you place a tower. ok, or false + the real reason
 function AR.CanPlace(name)
@@ -1239,42 +1254,51 @@ function AR.Reupgrade(q, e)
 				Con.Log("WARN", q.Name .. " disappeared while re-upgrading")
 				break
 			end
-			local lv = AR.ParseLevel(cur.Level)
-			local path
-			if target and lv and #lv == #target then
-				-- level-driven: keep going until every path matches the old tower
-				local wantHist = hist and hist[idx]
-				if wantHist and lv[wantHist] and lv[wantHist] < target[wantHist] then
-					path = wantHist
+			if AR.PlacingFirst() then
+				job.Why = "waiting - replacing towers first"
+				task.wait(1)
+			else
+				local lv = AR.ParseLevel(cur.Level)
+				local path
+				if target and lv and #lv == #target then
+					-- level-driven: keep going until every path matches the old tower
+					local wantHist = hist and hist[idx]
+					if wantHist and lv[wantHist] and lv[wantHist] < target[wantHist] then
+						path = wantHist
+					else
+						for p = 1, #target do if lv[p] < target[p] then path = p break end end
+					end
+					if not path then break end
+				elseif hist and hist[idx] then
+					path = hist[idx]            -- level unreadable: replay your old clicks in order
 				else
-					for p = 1, #target do if lv[p] < target[p] then path = p break end end
+					break
 				end
-				if not path then break end
-			elseif hist and hist[idx] then
-				path = hist[idx]            -- level unreadable: replay your old clicks in order
-			else
-				break
-			end
-			local beforeLv, beforeCash = cur.Level, AR.Cash()
-			AR.Upgrade(h, path)
-			task.wait(1.2)
-			pcall(Reg.Rebuild)
-			local after = AR.FindByHash(h)
-			local afterCash = AR.Cash()
-			local leveled = after and after.Level ~= nil and after.Level ~= beforeLv
-			local paid = beforeCash and afterCash and afterCash < beforeCash
-			local unknown = (beforeLv == nil) and (beforeCash == nil)
-			if leveled or paid or unknown then
-				job.Why = "upgrading"
-				idx += 1
-				done += 1
-				AR.Stats.Upgrades += 1
-				local key = tostring(h)
-				AR.Hist[key] = AR.Hist[key] or {}
-				table.insert(AR.Hist[key], path)
-			else
-				job.Why = "upgrading, waiting for cash"
-				task.wait(3)                -- not enough cash yet: try again in a moment
+				local beforeLv, beforeCash = cur.Level, AR.Cash()
+				AR.Upgrade(h, path)
+				task.wait(1.2)
+				pcall(Reg.Rebuild)
+				local after = AR.FindByHash(h)
+				local afterCash = AR.Cash()
+				local leveled = after and after.Level ~= nil and after.Level ~= beforeLv
+				local paid = beforeCash and afterCash and afterCash < beforeCash
+				local unknown = (beforeLv == nil) and (beforeCash == nil)
+				-- when the level can be read, only a level change counts: cash can drop for other reasons
+				-- (a replacement being placed), and counting that would skip a step of the upgrade path
+				local success
+				if beforeLv ~= nil and after and after.Level ~= nil then success = leveled else success = leveled or paid or unknown end
+				if success then
+					job.Why = "upgrading"
+					idx += 1
+					done += 1
+					AR.Stats.Upgrades += 1
+					local key = tostring(h)
+					AR.Hist[key] = AR.Hist[key] or {}
+					table.insert(AR.Hist[key], path)
+				else
+					job.Why = "waiting for cash"
+					task.wait(3)                -- not enough cash yet: try again in a moment
+				end
 			end
 		end
 		AR.UpJobs[job] = nil
@@ -1745,6 +1769,7 @@ function AR.Step()
 end
 function AR.PlaceOne(q)
 	local ok, err = pcall(function()
+		if not (Live.Alive and Cfg.AutoReplace) then return end
 		q.Tries += 1
 		local before = AR.Snapshot()
 		local answered, okP, res = false, nil, nil
@@ -2082,7 +2107,7 @@ function AB.Step()
 						AB.Busy[ab] = true
 						task.spawn(function()
 							local ok, res = pcall(function() return ab:Use() end)
-							if ok and res then
+							if ok and res ~= false then
 								AB.Used += 1
 								Con.Log("INFO", "used " .. g.Name .. " (" .. g.Tower .. ")")
 							elseif not ok then
@@ -2797,17 +2822,36 @@ App.PM = App.ScrollPage("Match", "What Eleven reads from the game right now.")
 App.PP = App.ScrollPage("Players", "Everyone in this server and the towers they brought.")
 App.PS = App.ScrollPage("Settings", "Saved automatically.")
 App.PAb = App.ScrollPage("About", "")
+App.Switches, App.SwitchAfter = {}, {}
 function App.SwitchRow(box, title, desc, key, after)
 	local r = U.Row(box, 50)
 	U.Text({ Parent = r, Text = title, Font = T.Font, TextSize = 13, TextColor3 = T.Label, Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -80, 0, 17) })
 	U.Text({ Parent = r, Text = desc, Font = T.Regular, TextSize = 11, TextColor3 = T.Sec, Position = UDim2.fromOffset(12, 26), Size = UDim2.new(1, -80, 0, 14) })
 	local holder = U.New("Frame", { Parent = r, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(38, 22) })
-	U.Switch(holder, Cfg[key], function(v)
-		Cfg[key] = v
-		Store.Save()
-		Reg.Dirty = true
-		if after then after(v) end
-	end)
+	App.SwitchAfter[key] = after
+	App.Switches[key] = U.Switch(holder, Cfg[key], function(v) App.SetOption(key, v, true) end)
+end
+-- change a saved on/off option from anywhere (a switch, the status HUD) and keep its switch in step
+function App.SetOption(key, v, fromSwitch)
+	Cfg[key] = v
+	Store.Save()
+	Reg.Dirty = true
+	if not fromSwitch and App.Switches[key] then App.Switches[key](v) end
+	local after = App.SwitchAfter[key]
+	if after then U.Safe("option " .. key, after, v) end
+end
+-- a keyboard shortcut you can change: click, then press the new key
+App.KeyBtns = {}
+function App.KeyRow(box, title, key)
+	local r = U.Row(box, 40)
+	U.Text({ Parent = r, Text = title, Font = T.Regular, TextSize = 12, TextColor3 = T.Sec, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -150, 1, 0) })
+	local b = U.Push(r, Cfg[key], nil, function(btn)
+		App.Binding = { Key = key, Btn = btn }
+		btn.Text = "Press a key..."
+	end, 120)
+	b.AnchorPoint = Vector2.new(1, 0.5)
+	b.Position = UDim2.new(1, -12, 0.5, 0)
+	App.KeyBtns[key] = b
 end
 --// ==========================================================
 --// PAGE: PLAYERS  (everyone in the server and their loadouts)
@@ -2935,6 +2979,18 @@ do
 	App.SwitchRow(arg, "Re-upgrade to its old level", "Follows the upgrade path you took on the old tower. Waits for cash as long as it takes.", "ReUpgrade")
 	App.ARCount = U.KV(arg, "This session", "")
 	App.ARWait = U.KV(arg, "Waiting", "")
+	local qRow = U.Row(arg, 46)
+	local qActs = U.New("Frame", { Parent = qRow, BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 10), Size = UDim2.new(1, -24, 0, 26) })
+	U.List(Enum.FillDirection.Horizontal, 8).Parent = qActs
+	U.Push(qActs, "Retry now", nil, function()
+		for _, q in ipairs(AR.Queue) do q.Next = 0 end
+		App.Flash(#AR.Queue > 0 and ("Retrying " .. #AR.Queue .. " waiting tower" .. (#AR.Queue == 1 and "" or "s")) or "Nothing is waiting", T.Sec)
+	end)
+	U.Push(qActs, "Clear waiting list", "danger", function()
+		local n = #AR.Queue
+		AR.Queue = {}
+		App.Flash(n > 0 and ("Cleared " .. n .. " waiting tower" .. (n == 1 and "" or "s")) or "Nothing is waiting", T.Sec)
+	end)
 
 	-- loadout: which towers auto-replace may re-place
 	local lg = U.Group(App.PL.Scroll, "Auto-replace these towers", 1)
@@ -3122,8 +3178,8 @@ do
 	App.SwitchRow(world, "Status HUD", "Small status card while the window is hidden or minimised", "StatusHud", function() pcall(App.UpdateHud) end)
 
 	local keys = U.Group(App.PS.Scroll, "Keyboard", 2)
-	U.KV(keys, "Show / hide", Cfg.ToggleKey)
-	U.KV(keys, "Quit Eleven", Cfg.UnloadKey)
+	App.KeyRow(keys, "Show / hide", "ToggleKey")
+	App.KeyRow(keys, "Quit Eleven", "UnloadKey")
 	U.KV(keys, "Cancel pick · unfocus · close inspector", "Esc")
 
 	local about = U.Group(App.PAb.Scroll, "Eleven", 1)
@@ -3235,11 +3291,64 @@ function App.HudRow(order, title)
 		Parent = row, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Label, TextWrapped = true,
 		Position = UDim2.fromOffset(14, 15), Size = UDim2.new(1, -14, 0, 15), AutomaticSize = Enum.AutomaticSize.Y,
 	})
-	return { Dot = dot, Value = value }
+	return { Row = row, Dot = dot, Value = value }
 end
 App.HudMatch = App.HudRow(1, "Match")
 App.HudAR = App.HudRow(2, "Auto-replace")
 App.HudAB = App.HudRow(3, "Abilities")
+U.Text({
+	Parent = App.HudCard, Text = "Click a row to turn it on / off  ·  drag to move", Font = T.Regular, TextSize = 10, TextColor3 = T.Ter,
+	Size = UDim2.new(1, 0, 0, 12), LayoutOrder = 9,
+})
+if type(Cfg.HudPos) == "table" and type(Cfg.HudPos[1]) == "number" and type(Cfg.HudPos[2]) == "number" then
+	local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1920, 1080)
+	App.HudCard.Position = UDim2.fromOffset(math.clamp(Cfg.HudPos[1], 0, math.max(0, vp.X - 120)), math.clamp(Cfg.HudPos[2], 0, math.max(0, vp.Y - 60)))
+end
+-- the pointer in full-screen coordinates (the HUD ignores the top bar inset)
+function App.Pointer(input)
+	if input.UserInputType == Enum.UserInputType.Touch then
+		return Vector2.new(input.Position.X, input.Position.Y) + S.GuiService:GetGuiInset()
+	end
+	return S.UserInputService:GetMouseLocation()
+end
+function App.Inside(gui, p)
+	local a, sz = gui.AbsolutePosition, gui.AbsoluteSize
+	return p.X >= a.X and p.X <= a.X + sz.X and p.Y >= a.Y and p.Y <= a.Y + sz.Y
+end
+On(S.UserInputService.InputBegan, function(input)
+	if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+	if not App.Hud.Enabled then return end
+	local p = App.Pointer(input)
+	if App.Inside(App.HudCard, p) then App.HudDrag = { From = p, Pos = App.HudCard.Position, Moved = false } end
+end)
+On(S.UserInputService.InputChanged, function(input)
+	local d = App.HudDrag
+	if d and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		local delta = App.Pointer(input) - d.From
+		if delta.Magnitude > 5 then d.Moved = true end
+		if d.Moved then App.HudCard.Position = UDim2.fromOffset(d.Pos.X.Offset + delta.X, d.Pos.Y.Offset + delta.Y) end
+	end
+end)
+On(S.UserInputService.InputEnded, function(input)
+	local d = App.HudDrag
+	if not d or (input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch) then return end
+	App.HudDrag = nil
+	if d.Moved then
+		local pos = App.HudCard.Position
+		Cfg.HudPos = { pos.X.Offset, pos.Y.Offset }
+		Store.Save()
+		return
+	end
+	-- a click (no drag) on a row switches that feature
+	for _, x in ipairs({ { App.HudAR, "AutoReplace", "Auto-replace" }, { App.HudAB, "AutoAbility", "Auto-ability" } }) do
+		if App.Inside(x[1].Row, d.From) then
+			App.SetOption(x[2], not Cfg[x[2]])
+			App.Flash(x[3] .. (Cfg[x[2]] and " on" or " off"), Cfg[x[2]] and T.Green or T.Sec)
+			pcall(App.UpdateHud)
+			return
+		end
+	end
+end)
 function App.UpdateHud(wave, cash)
 	if wave ~= nil then App.HudWave = wave end
 	if cash ~= nil then App.HudCash = cash end
@@ -3259,8 +3368,14 @@ function App.UpdateHud(wave, cash)
 	else
 		local work = {}
 		for _, q in ipairs(AR.Queue) do table.insert(work, (q == AR.Placing and "placing " or "to place: ") .. q.Name .. (q ~= AR.Placing and q.Why and (" (" .. q.Why .. ")") or "")) end
-		for job in pairs(AR.UpJobs) do table.insert(work, "upgrading " .. job.Name .. (string.find(job.Why, "cash", 1, true) and " (needs cash)" or "")) end
+		for job in pairs(AR.UpJobs) do table.insert(work, "upgrading " .. job.Name .. (job.Why ~= "upgrading" and (" (" .. job.Why .. ")") or "")) end
 		if #work > 0 then
+			-- at most 4 lines, so a long queue can't cover the screen
+			local extra = #work - 4
+			if extra > 0 then
+				for _ = 1, extra do table.remove(work) end
+				table.insert(work, "+" .. extra .. " more")
+			end
 			App.HudAR.Value.Text = table.concat(work, "\n")
 			App.HudAR.Dot.BackgroundColor3 = T.Yellow
 		else
@@ -3546,6 +3661,16 @@ function App.Report()
 	table.insert(out, "LOADOUT (" .. tostring(AR.LoadoutFrom) .. ")")
 	for _, n in ipairs(AR.Loadout) do table.insert(out, "  " .. n .. (AR.Allowed(n) and "" or "  (auto-replace off)")) end
 	table.insert(out, "")
+	table.insert(out, string.format("AUTO-REPLACE  on=%s  re-upgrade=%s  replace-sold=%s  format=%s  hook=%s  game-checks=%s",
+		tostring(Cfg.AutoReplace), tostring(Cfg.ReUpgrade), tostring(Cfg.ReplaceSold), AR.Tpl and (AR.TplSaved and "saved" or "learned") or "none",
+		tostring(AR.Hooked()), AR.GameMods and "yes" or "no"))
+	table.insert(out, string.format("  %d replaced  %d upgrades  %d died  %d sold  ·  tracking %d  ·  limbo %d  ·  cash %s",
+		AR.Stats.Replaced, AR.Stats.Upgrades, AR.Stats.Died, AR.Stats.Sold, AR.Count(AR.Known), AR.Count(AR.Limbo), tostring(AR.Cash())))
+	for _, q in ipairs(AR.Queue) do
+		table.insert(out, string.format("  waiting: %s (%s)  tries=%d  %s", q.Name, tostring(q.PlaceName), q.Tries, q == AR.Placing and "placing now" or tostring(q.Why)))
+	end
+	for job in pairs(AR.UpJobs) do table.insert(out, "  upgrading: " .. job.Name .. " (" .. job.Why .. ")") end
+	table.insert(out, "")
 	table.insert(out, "WAVE SOURCES" .. (Cfg.WaveSource and ("  (pinned: " .. Cfg.WaveSource .. ")") or ""))
 	for _, c in ipairs(Tele.WaveCands) do
 		local ok, v = pcall(c.Get)
@@ -3574,6 +3699,23 @@ end
 --// INPUT
 --// ==========================================================
 On(S.UserInputService.InputBegan, function(input, gp)
+	local bind = App.Binding
+	if bind and input.UserInputType == Enum.UserInputType.Keyboard then
+		App.Binding = nil
+		local name = input.KeyCode.Name
+		local other = bind.Key == "ToggleKey" and "UnloadKey" or "ToggleKey"
+		if name == "Escape" or name == "Unknown" then
+			App.Flash("Key unchanged", T.Sec)
+		elseif name == Cfg[other] then
+			App.Flash(name .. " is already the key to " .. (other == "ToggleKey" and "show / hide" or "quit"), T.Yellow)
+		else
+			Cfg[bind.Key] = name
+			Store.Save()
+			App.Flash((bind.Key == "ToggleKey" and "Show / hide" or "Quit") .. " is now " .. name, T.Green)
+		end
+		pcall(function() bind.Btn.Text = Cfg[bind.Key] end)
+		return
+	end
 	if input.KeyCode.Name == Cfg.UnloadKey and not gp then
 		G.Eleven.Unload()
 		return
@@ -3628,6 +3770,8 @@ On(S.RunService.Heartbeat, function()
 	if now - App.T.Stats > 0.5 then
 		App.T.Stats = now
 		local okT, wave, cash, hp, max = pcall(Tele.Read)
+		local exact = AR.GameCash()
+		if exact then okT, cash = true, exact end
 		local okH, errH = pcall(App.UpdateHud, okT and wave or nil, okT and cash or nil)
 		if not okH then Con.Log("WARN", "status hud: " .. tostring(errH)) end
 		local bits = {}

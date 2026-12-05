@@ -20,6 +20,27 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
 
+### 0.6.0-alpha
+Quality-of-life update. Not tested in a live match yet.
+
+**New**
+- **Status HUD you can use:**
+  - Click the Auto-replace or Abilities row to turn that feature on or off without opening the window.
+  - Drag the card anywhere; Eleven remembers where you put it.
+  - The waiting list shows at most 4 lines ("+3 more"), so it can't cover your screen.
+- **Change your keys:** Settings → Keyboard → click the show/hide or quit key, then press the new key. Esc keeps the old one.
+- **Auto-replace page:** **Retry now** tries every waiting tower straight away. **Clear waiting list** forgets them.
+- **Exact cash:** cash in the status bar, the Match page and the HUD now comes from the game's own numbers, not the text on your screen.
+- **Copy Report** now includes auto-replace's state (what's waiting and why, totals, placement format), which makes problems much easier to track down.
+
+**Fixed**
+- **Re-upgrade skipping a step:** re-upgrading could skip a step of your upgrade path when your cash dropped for another reason at the same moment (for example a replacement being placed). When the tower's level can be read, only a real level change counts now.
+- **Replacements before upgrades:** re-upgrades now wait while a tower is being placed or is waiting for cash, so a missing tower always comes first.
+- **Placing after switch-off:** a replacement that was about to be sent is no longer placed after you unload Eleven or turn auto-replace off.
+- **Ability count:** abilities the game uses without replying are now counted.
+- **Switches in step:** switches stay in step everywhere. Turning a feature on from the HUD flips its switch in the window too.
+- **Late game setup:** if Eleven loads before the match has finished setting up, it keeps looking for the game's cash and tower-limit data instead of giving up.
+
 ### 0.5.1-alpha
 Auto-replace rebuilt so it doesn't lose towers. Not tested in a live match yet.
 - **One at a time:** replacements go one at a time, oldest first. Before, every waiting tower was placed at once, so when two dead towers stood next to each other, the first new tower could be counted as both and the second was forgotten.

@@ -20,6 +20,18 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
 
+### 0.6.2-alpha
+Auto-replace watched in a live match for 8 minutes:
+- An EDJ died 4 times; each time it was queued about 2.7s after the game removed it and placed again within half a second, with no doubles.
+- Towers you sold weren't replaced.
+- A Shield Tower that rebuilds itself was left alone.
+- Upgrades were never mistaken for deaths.
+
+Re-upgrading a replaced tower that had upgrades hasn't been watched yet.
+
+**Fixed**
+- **Slow re-upgrade start:** re-upgrade waited an extra second after every replacement, because the placement still counted as running when the re-upgrade began.
+
 ### 0.6.1-alpha
 Fixes auto-replace losing the tower hash and trying to place towers that don't exist. Checked in a live match: all your towers get their hash and nothing phantom is queued. A real death and replacement hasn't been watched yet.
 

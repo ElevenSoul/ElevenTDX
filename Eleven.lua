@@ -21,7 +21,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "0.6.1-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "0.6.2-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -1846,6 +1846,7 @@ function AR.PlaceOne(q)
 			if waited > 10 then break end
 		end
 		if placed then
+			AR.Placing = nil   -- done placing: its re-upgrade can start straight away
 			AR.Adopt(q, placed)
 			return
 		end

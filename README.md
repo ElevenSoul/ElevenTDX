@@ -20,6 +20,22 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
 
+### 0.7.0-alpha
+Auto-replace that places every tower it should, re-upgrades to exactly the old level, and costs far less to run. Checked in a live match on wave 80.
+
+**Fixed**
+- **Replacements refused as "spot blocked":** Eleven worked out where to place a tower from the bottom of the dead tower's model, which often sat 0.2–0.5 studs under the ground, so the game refused it. It now uses the game's own ground height, and the exact spot you clicked when it saw you place it. After the fix, 8 waiting towers were placed within a second.
+- **Forgotten replacements:** a refused spot no longer drops the tower from the waiting list. Before anything is sent, Eleven runs the same placement check the game does. A spot that's taken (say, you put another tower there) waits as "spot taken - waiting for it to clear" without sending anything to the game. Only a live tower of yours on that exact spot ends the entry.
+- **Death animation:** a replacement now waits until the dead tower's model has finished its death animation and is gone (up to 10s) before it's placed.
+- **Re-upgrade overshooting:** Eleven copied your last upgrade call, including how many levels it bought. After a max-upgrade it bought 2 levels per step, so a 1 | 1 EDJ came back as 2 | 2. It now always buys exactly one level. Upgrades bought several at a time with max are also counted level by level.
+- **Re-upgrade spending blind:** before each upgrade Eleven runs the game's own checks (rebuilding, reviving, ability in use, exact cost with discounts), and shows "waiting for cash ($X more)" instead of sending requests the game would refuse. It waits for the new level to show before it sends the next one.
+- **Lost targets:** a replacement keeps its old tower's target level even after an upgrade swaps its model, so if it dies again mid-re-upgrade it still climbs all the way back.
+
+**Faster**
+- **Rebuild trigger:** the tower list was rebuilt about 4 times a second, because every model added anywhere in the match (about 170 a second: enemies, shots, effects) marked it as changed. It now refreshes twice a second.
+- **Folder reading:** while the game's own tower list works, Eleven no longer also reads the tower folders, which only added copies and pieces of models (90 entries for 30 towers). Each rebuild went from 5.3 ms to 1.7 ms, so about 4 times less work overall.
+- **Learned folders:** Eleven learns TDX's shared tower folder once, instead of one folder per tower, which also stops the "tower folder" spam in the Console.
+
 ### 0.6.2-alpha
 Auto-replace watched in a live match for 8 minutes:
 - An EDJ died 4 times; each time it was queued about 2.7s after the game removed it and placed again within half a second, with no doubles.

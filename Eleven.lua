@@ -21,7 +21,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "0.6.2-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "0.7.0-alpha"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -900,11 +900,18 @@ function Reg.Rebuild()
 			table.insert(list, Reg.Entry(m, why, snap[m]))
 		end
 	end
+	local fromList = false
 	for m in pairs(snap) do
+		fromList = true
 		add(m, "game list")
-		if m.Parent then D.Learn(m.Parent, "game list") end
+		-- remember where towers live, for when the list is missing. TDX gives every tower its own folder
+		-- inside Game.Towers: learn the shared folder once, not one folder per tower
+		local p = m.Parent
+		if p and not D.Containers[p] and not (p.Parent and D.Containers[p.Parent]) then D.Learn(p, "game list") end
 	end
-	for c, why in pairs(D.Containers) do
+	-- the game's own list is complete (every player's towers): the folder read only adds copies and
+	-- pieces of models, so it's the fallback for when the list can't be read
+	for c, why in pairs(fromList and {} or D.Containers) do
 		if c.Parent then
 			for _, ch in ipairs(c:GetChildren()) do
 				if D.Grouping(ch) then
@@ -1098,6 +1105,7 @@ end
 AR.Known = {}                                    -- [Model] = info about one of your towers (strong: a weak table could lose a dead tower before it was judged)
 AR.Limbo = {}                                    -- [Model] = towers that left the game's list while their model was still dying / fading out
 AR.Gone = setmetatable({}, { __mode = "k" })     -- [Model] = towers already judged gone (a fading model is never "your tower" again)
+AR.Targets = {}   -- [tostring(hash)] = { Target, THist } of replacements: an upgrade swaps the model, the hash stays
 AR.Ours = setmetatable({}, { __mode = "k" })     -- [Model] = towers Eleven placed as replacements (claimed by exactly one dead tower)
 AR.Placing = nil                                 -- the queue entry being placed right now (one at a time)
 AR.Pending = {}                                  -- placements seen, waiting for their model
@@ -1139,8 +1147,35 @@ function AR.Upgrade(h, path)
 	local args = table.clone(t.Args)
 	args[t.Hash] = h
 	args[t.Path] = path
+	-- TDX sends TowerUpgradeRequest(hash, path, levels). The call Eleven learned from may have been a
+	-- max-upgrade of several levels: always buy exactly one, so re-upgrading never overshoots the old tower
+	local c = t.Path + 1
+	if type(args[c]) == "number" or (t.Remote.Name == "TowerUpgradeRequest" and (args.n or 0) < c) then
+		args[c] = 1
+		if (args.n or 0) < c then args.n = c end
+	end
 	local fn = t.Method == "InvokeServer" and t.Remote.InvokeServer or t.Remote.FireServer
 	return pcall(fn, t.Remote, table.unpack(args, 1, args.n))
+end
+-- the checks TDX runs before it sends an upgrade (UpgradePathClass:UpgradePressed): rebuilding, reviving,
+-- an ability in use, and the exact cost of one level with discounts. true, false + why, or nil if the game can't be asked
+function AR.UpCheck(obj, name, path)
+	if type(obj) ~= "table" then return nil end
+	local ok, res, why = pcall(function()
+		if obj:IsRebuilding() then return false, "tower is rebuilding" end
+		if type(obj.IsReviving) == "function" and obj:IsReviving() then return false, "tower is reviving" end
+		if obj.AbilityHandler and not obj.AbilityHandler:CanUpgrade() then return false, "waiting - ability in use" end
+		local g = AR.Game()
+		local mult = (g and g.GC and type(g.GC.GetTowerCostMultiplier) == "function") and g.GC.GetTowerCostMultiplier(name) or 1
+		local cost = obj.LevelHandler:GetLevelUpgradeCost(path, 1, obj.BuffHandler:GetDiscount(), mult, obj:GetDynamicPriceScalingData())
+		local w = AR.Wrapper()
+		if w and type(cost) == "number" and not w.Stats:HasCash(cost) then
+			return false, "waiting for cash ($" .. U.Short(math.ceil(cost - w.Stats:GetCash())) .. " more)"
+		end
+		return true
+	end)
+	if not ok then return nil end
+	return res, why
 end
 -- TDX's own modules, for the same checks the game runs before you place a tower:
 -- cost = ResourceManager.GetTowerConfig(name).UpgradePathData.BaseLevelData.Cost * GameClass.GetTowerCostMultiplier(name)
@@ -1164,6 +1199,7 @@ function AR.Game()
 	local g = {
 		RM = req(common, "ResourceManager"), Enums = req(common, "Enums"),
 		PC = req(client, "PlayerClass"), GC = req(client, "GameClass"), TC = req(gc, "TowerClass"),
+		PH = req(common, "PlacementHandler"),
 	}
 	if not (g.RM or g.PC) then return nil end
 	-- keep looking until the match's own modules are there (Eleven can load before the game is set up)
@@ -1298,9 +1334,21 @@ function AR.Reupgrade(q, e)
 				else
 					break
 				end
+				local can, cantWhy = AR.UpCheck(cur.Obj, cur.Name, path)
+				if can == false then
+					-- the game would refuse it right now: don't send anything, look again in a second
+					job.Why = cantWhy
+					task.wait(1)
+				else
 				local beforeLv, beforeCash = cur.Level, AR.Cash()
 				AR.Upgrade(h, path)
-				task.wait(1.2)
+				-- wait for the new level to show (up to 4s). Never send another request meanwhile:
+				-- a second one would buy a second level
+				local t0 = os.clock()
+				repeat
+					task.wait(0.3)
+					local okL, l = pcall(Hash.ObjLevel, cur.Obj)
+				until (okL and l ~= nil and l ~= beforeLv) or os.clock() - t0 > ((type(cur.Obj) == "table" and okL) and 4 or 1.2)
 				pcall(Reg.Rebuild)
 				local after = AR.FindByHash(h)
 				local afterCash = AR.Cash()
@@ -1319,9 +1367,13 @@ function AR.Reupgrade(q, e)
 					local key = tostring(h)
 					AR.Hist[key] = AR.Hist[key] or {}
 					table.insert(AR.Hist[key], path)
+				elseif can then
+					job.Why = "the game didn't take the upgrade - trying again"
+					task.wait(2)
 				else
 					job.Why = "waiting for cash"
 					task.wait(3)                -- not enough cash yet: try again in a moment
+				end
 				end
 			end
 		end
@@ -1335,7 +1387,15 @@ end
 
 function AR.Flat(a, b) return Vector2.new(a.X - b.X, a.Z - b.Z).Magnitude end
 function AR.Hooked() return Hash.Stats.Spy == "armed" end
+-- the ground under a tower, as the game measures it (PlacementHandler.GetGroundHeight); the bottom of
+-- the model is only a fallback - it can sit a little under the ground, and the game refuses those spots
 function AR.Ground(m)
+	local p = D.Pivot(m)
+	local g = AR.Game()
+	if p and g and g.PH and type(g.PH.GetGroundHeight) == "function" then
+		local okG, v = pcall(g.PH.GetGroundHeight, p)
+		if okG and typeof(v) == "Vector3" then return v end
+	end
 	local ok, cf, size = pcall(function()
 		if m:IsA("Model") then return m:GetBoundingBox() end
 		return m.CFrame, m.Size
@@ -1399,7 +1459,10 @@ function AR.OnRemote(remote, method, args)
 			AR.UpTpl = { Remote = remote, Method = method, Args = copy, Hash = hIdx, Path = pIdx }
 			local key = tostring(args[hIdx])
 			AR.Hist[key] = AR.Hist[key] or {}
-			table.insert(AR.Hist[key], args[pIdx])
+			-- a max-upgrade buys several levels in one call (the number after the path): count each one
+			local levels = tonumber(args[pIdx + 1])
+			levels = levels and math.clamp(math.floor(levels), 1, 10) or 1
+			for _ = 1, levels do table.insert(AR.Hist[key], args[pIdx]) end
 		end
 		return
 	end
@@ -1549,6 +1612,12 @@ function AR.Track()
 			-- never lose what the game told us: a folder-only read has no hash and a rougher name
 			if e.Obj ~= nil or not k.Name then k.Name = e.Name end
 			if e.Hash ~= nil then k.Hash = e.Hash end
+			-- a replacement keeps the old tower's target and stays claimed even after an upgrade swapped its model
+			local tg = k.Hash ~= nil and AR.Targets[tostring(k.Hash)]
+			if tg then
+				k.Target, k.THist = k.Target or tg.Target, k.THist or tg.THist
+				AR.Ours[e.M] = true
+			end
 			k.Pos = pos or k.Pos
 			k.PlacePos = k.PlacePos or AR.Ground(e.M)
 			k.PlaceName = k.PlaceName or e.Name
@@ -1695,7 +1764,7 @@ function AR.Judge(k)
 	local hist = k.THist or (k.Hash ~= nil and AR.Hist[tostring(k.Hash)]) or nil
 	table.insert(AR.Queue, {
 		Name = k.Name, PlaceName = k.PlaceName, Pos = spot, Raw = k.Raw, Rot = k.Rot,
-		Since = os.clock(), Next = 0, Tries = 0, Before = k.Before or AR.Snapshot(),
+		Since = os.clock(), Next = 0, Tries = 0, Before = k.Before or AR.Snapshot(), Old = k.M,
 		Levels = AR.MaxLevels(AR.ParseLevel(k.Level), k.Target), Hist = hist and table.clone(hist) or nil,
 	})
 	Con.Log("PLACE", k.Name .. " " .. how .. " - queued for replacement")
@@ -1729,6 +1798,7 @@ function AR.Adopt(q, e, how)
 	end
 	k.PlaceName, k.Raw, k.PlacePos, k.Rot = q.PlaceName, q.Raw, q.Pos, q.Rot
 	k.Target, k.THist = q.Levels, q.Hist
+	if e.Hash ~= nil then AR.Targets[tostring(e.Hash)] = { Target = q.Levels, THist = q.Hist } end
 	AR.Stats.Replaced += 1
 	Con.Log("HASH", "replaced " .. q.Name .. (how and (" (" .. how .. ")") or ""))
 	App.Flash("Replaced " .. q.Name, T.Green)
@@ -1760,16 +1830,36 @@ function AR.Occupied(pos)
 	end
 	return nil
 end
+-- where to place: the exact spot you clicked when Eleven saw it, else the game's own ground height there
+function AR.Spot(q)
+	if typeof(q.Raw) == "Vector3" then return q.Raw end
+	if typeof(q.Raw) == "CFrame" then return q.Raw.Position end
+	local g = AR.Game()
+	if g and g.PH and type(g.PH.GetGroundHeight) == "function" then
+		local ok, v = pcall(g.PH.GetGroundHeight, q.Pos)
+		if ok and typeof(v) == "Vector3" then return v end
+	end
+	return q.Pos
+end
+-- the game's own placement check (PlacementHandler.Check, the one the server runs): true / false, nil if it can't be asked
+function AR.SpotOk(q, pos)
+	local g = AR.Game()
+	if not (g and g.PH and g.RM and type(g.PH.Check) == "function") then return nil end
+	local ok, res = pcall(function() return g.PH.Check(pos, g.RM.GetTowerConfig(q.PlaceName)) end)
+	if ok then return res == true end
+	return nil
+end
 function AR.Place(q)
 	local tpl = AR.Tpl
 	local r = tpl and tpl.Remote
 	if not r or not r.Parent then return false, "placement remote missing" end
 	local args = table.clone(tpl.Args)
 	args[tpl.Name] = q.PlaceName
+	local spot = AR.Spot(q)
 	if typeof(tpl.Args[tpl.Pos]) == "CFrame" then
-		args[tpl.Pos] = (typeof(q.Raw) == "CFrame" and q.Raw) or CFrame.new(q.Pos)
+		args[tpl.Pos] = (typeof(q.Raw) == "CFrame" and q.Raw) or CFrame.new(spot)
 	else
-		args[tpl.Pos] = (typeof(q.Raw) == "Vector3" and q.Raw) or q.Pos
+		args[tpl.Pos] = spot
 	end
 	if tpl.Time then args[tpl.Time] = os.clock() + (AR.TimeOffset or 0) end
 	if tpl.Rot and q.Rot ~= nil then args[tpl.Rot] = q.Rot end
@@ -1813,13 +1903,24 @@ function AR.Step()
 	local now = os.clock()
 	for _, q in ipairs(AR.Queue) do
 		if now >= q.Next then
-			local ok, why = AR.CanPlace(q.PlaceName)
-			if ok then
-				AR.Placing = q
-				task.spawn(AR.PlaceOne, q)
-				return
+			-- the dead tower's model still stands there playing its death (the game won't let anything be
+			-- placed on it): wait until it's gone, up to 10s
+			local old = q.Old
+			if old and old.Parent and old:IsDescendantOf(workspace) and now - q.Since < 10 then
+				q.Why = "waiting for its death animation"
+			elseif AR.SpotOk(q, AR.Spot(q)) == false then
+				-- the game's own check says no (another tower overlaps it, or its model hasn't cleared):
+				-- don't send anything, look again next second
+				q.Why = "spot taken - waiting for it to clear"
+			else
+				local ok, why = AR.CanPlace(q.PlaceName)
+				if ok then
+					AR.Placing = q
+					task.spawn(AR.PlaceOne, q)
+					return
+				end
+				q.Why = why
 			end
-			q.Why = why
 		end
 	end
 end
@@ -1861,21 +1962,23 @@ function AR.PlaceOne(q)
 			local can, reason = AR.CanPlace(q.PlaceName)
 			why = can and "the game refused it (spot blocked?)" or reason
 			if can then
-				-- the game's own checks pass and it still says no: the spot is taken. Someone's tower on it,
-				-- or 5 refusals in a row, means there is nothing to replace there
+				-- the game's own checks pass and it still says no: usually the old tower's model is still
+				-- playing its death there. Only a live tower of yours on the spot ends the entry; otherwise
+				-- keep trying, a little slower each time (never forgotten)
 				q.Refused = (q.Refused or 0) + 1
-				local blocker = AR.Occupied(q.Pos)
-				if (blocker and blocker.M and not AR.Gone[blocker.M] and AR.Flat(D.Pivot(blocker.M) or q.Pos, q.Pos) < 1.5) or q.Refused >= 5 then
+				local blocker = AR.Occupant(q.Pos, 1.5)
+				if blocker then
 					local idx = table.find(AR.Queue, q)
 					if idx then table.remove(AR.Queue, idx) end
-					Con.Log("INFO", "gave up replacing " .. q.Name .. " - the game says its spot is taken" .. (blocker and (" (by " .. blocker.Name .. ")") or ""))
+					Con.Log("INFO", blocker.Name .. " is standing where " .. q.Name .. " was - not replacing it")
 					return
 				end
+				why = "spot still blocked - trying again"
 			end
 		end
 		q.Why = why
 		-- the game said yes but the tower hasn't shown up: give it time before placing again (no doubles)
-		q.Next = os.clock() + ((answered and okP and res) and 20 or (q.Tries <= 2 and 1.5 or 3))
+		q.Next = os.clock() + ((answered and okP and res) and 20 or (q.Refused and math.min(2 + q.Refused, 8)) or (q.Tries <= 2 and 1.5 or 3))
 		if q.Tries == 1 then Con.Log("INFO", "couldn't replace " .. q.Name .. " yet (" .. why .. ") - will keep trying") end
 	end)
 	AR.Placing = nil
@@ -3822,8 +3925,9 @@ On(S.UserInputService.InputBegan, function(input, gp)
 end)
 
 -- refresh sooner when models come and go (the rebuild itself is throttled)
-On(workspace.DescendantAdded, function(d) if d:IsA("Model") then Reg.Dirty = true end end)
-On(workspace.DescendantRemoving, function(d) if Reg.Set[d] then Reg.Dirty = true end end)
+-- (no workspace-wide DescendantAdded here: a match adds ~170 parts a second - enemies, shots, effects -
+-- and each one used to force a full rebuild. The list refreshes twice a second instead, sooner when
+-- Eleven itself changes something)
 
 --// ==========================================================
 --// LOOP
@@ -3908,7 +4012,7 @@ On(S.RunService.Heartbeat, function()
 		App.T.Scan = now
 		pcall(D.Scan)
 	end
-	if (Reg.Dirty and now - Reg.Last > 0.25) or now - Reg.Last > 1 then
+	if (Reg.Dirty and now - Reg.Last > 0.25) or now - Reg.Last > 0.5 then
 		local ok, err = pcall(Reg.Rebuild)
 		if not ok then Con.Log("WARN", "rebuild: " .. tostring(err)) end
 		ok, err = pcall(App.Sync)

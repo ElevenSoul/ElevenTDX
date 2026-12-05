@@ -1,6 +1,6 @@
 # Eleven
 
-A HUD for Tower Defense X: your towers with live stats, auto-replace for towers that die, automatic abilities, notifications, and a small status card while the window is hidden.
+A HUD for Tower Defense X: your towers with live stats, auto-replace for towers that die, automatic abilities, an upgrade queue, a strategy recorder that plays your matches back, notifications, and a small status card while the window is hidden.
 
 ## Load it
 
@@ -19,6 +19,7 @@ Run it in a TDX match. Eleven only runs in Tower Defense X: in the lobby or in a
 - **Loadout**: your loadout towers and which ones auto-replace may place.
 - **Auto-replace** and **Abilities**: the switches, this session's numbers and what's waiting and why.
 - **Upgrades**: the upgrade queue. Line up towers and the levels you want, and Eleven buys them as soon as you can afford them.
+- **Strategy**: record a match (every place, upgrade and sell, with its wave and cash) and play a saved strategy back in another match, with pause, resume and stop.
 - **Match** and **Players**: the match right now, your cash goals, and everyone in your server.
 - **Settings**: accent colour, interface size, tags, glow, status card, notifications, keys, troubleshooting and reset.
 - **About**: version, what your executor supports, and **Copy report**.
@@ -32,6 +33,34 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.3.0
+The strategy recorder: record a match, then play it back in another. Tested in a test copy of a TDX match, not in a live match yet.
+
+**New: recording**
+- **Strategy page** (new in the sidebar, under Automation): press **Record**, play the match as usual, and press **Stop** when you're done. You can type a name first; otherwise it's named after the map and the time.
+  - **What's saved:** every tower you place (type, exact spot and rotation), every upgrade (which tower and which path, one step per level, so a max-upgrade of 3 levels is 3 steps) and every sell. Each step keeps the wave, your cash and the time when you did it.
+  - **Towers are saved by step, not by hash.** An upgrade is saved as "upgrade the tower from step 12, path 1". Hashes change every match, steps don't, which is what lets replay work in a new match.
+  - **Started mid-match?** The towers you already have become the first steps, with their current levels, so the recording is still complete.
+  - **Left out:** auto-replace putting a dead tower back and re-upgrading it isn't your plan, so it isn't recorded. The tower it puts back keeps its step, so your later upgrades on it still count. Teammates' towers are ignored. Upgrades the upgrade queue buys are kept, since you queued them.
+  - **Saved as it goes:** while recording, Eleven saves an "(auto-saved)" copy every 10 seconds when something changed, so a match that ends while recording isn't lost. Pressing Stop replaces that copy with the finished recording. Unloading Eleven (End) also stops and saves.
+  - Recording needs the remote hook (shown as "Remote hook · armed" in the sidebar). Without it, Record says why and doesn't start.
+
+**New: replay**
+- **Play** on a saved strategy plays it back from its first step. Start it at the beginning of a match, on the map it was recorded on. If Eleven can tell the map is different, it warns you and Play needs a second click.
+  - **In order, one step at a time.** Each step waits for your cash and the game's own checks (cost with discounts, tower limits, whether the spot is free), then is sent once and checked: a placement counts once its tower shows up, an upgrade once the level goes up, a sell once the tower is gone. Nothing is sent while you're short of cash.
+  - **Follow the waves** (switch under Saved strategies, on by default): no step runs before the wave it was recorded in, so the replay keeps the recording's pace. Turn it off to do every step as soon as you can afford it. Towers you already had when the recording started go down right away either way.
+  - **Towers that are already there are used.** If one of your towers of the right type already stands on a step's spot (you placed it, or you restarted the replay), Eleven takes it for that step instead of placing another. An upgrade step the tower already has (you bought it, or the upgrade queue did) is counted as done, so nothing is bought twice.
+  - **When a step can't be done** it's skipped after a while, with a notification, and the later steps for the same tower are skipped too: a spot that stays blocked for 30 seconds, a tower limit that doesn't clear in 30 seconds, a placement the game refuses 3 times, a path the game won't take 4 times in a row (usually maxed), or a tower that died and isn't being replaced.
+  - **Auto-replace goes first.** While a dead tower is being put back or re-upgraded, the replay waits. A tower auto-replace puts back keeps its step, so the replay carries on with the new one. Towers the replay places get their exact spot handed to auto-replace, and towers it sells are never put back.
+  - **Pause**, **Resume** and **Stop replay** sit at the top of the page, with a progress bar and what it's waiting for ("waiting for wave 12", "needs $300 more cash"). The step list shows the last few steps done or skipped, the one it's on, and what's next.
+  - The status card (while the window is hidden) shows "Replaying · step 12 of 40" and what it's waiting for. Click it to pause or resume. It shows "Recording" while you record. The sidebar dot on Strategy is red while recording, green while replaying and yellow when paused.
+  - Replay places towers with the placement call Eleven learned from you (kept in `Eleven.json`), and falls back on TDX's own PlaceTower call if it hasn't seen one yet. Sells use the sell call it learned from your own sells, or the game's sell remote.
+- **Saved strategies** are kept in `Eleven_strategies.json` in your executor's workspace folder, next to `Eleven.json`. Each shows its map, towers, upgrades and sells, and how far it went. **Delete** asks for a second click.
+- **Copy report** has a STRATEGY section: recording and replay state, skipped steps and why, and which placement and sell calls are in use.
+
+**Fixed**
+- **Eleven's own remote calls and the hook:** whether the remote hook sees Eleven's own calls depends on the executor. Eleven now recognises its own call by its exact arguments and skips it in the hook, and records it where it sends it. Before, on executors where the hook doesn't see them, levels the upgrade queue bought were left out of the re-upgrade history. That only mattered when a dead tower's level couldn't be read.
 
 ### 1.2.0
 Ability chaining and cash goals. Tested in a test copy of a TDX match, not in a live match yet.

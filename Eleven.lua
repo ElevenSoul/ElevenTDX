@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.2.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.3.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -31,7 +31,7 @@ local S = setmetatable({}, { __index = function(t, k) local s = game:GetService(
 while not S.Players.LocalPlayer do S.Players:GetPropertyChangedSignal("LocalPlayer"):Wait() end
 local LP = S.Players.LocalPlayer
 local Live = { Conns = {}, Alive = true, Start = os.clock() }
-local Con, Hash, D, Reg, Tele, App, AR, AB, UQ = {}, {}, {}, {}, {}, {}, {}, {}, {}
+local Con, Hash, D, Reg, Tele, App, AR, AB, UQ, SR = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
 local function On(sig, fn) local c = sig:Connect(fn) table.insert(Live.Conns, c) return c end
 -- what Eleven costs: its own work each frame (ms) and the requests it sends the game, over the last minute.
 -- Shown on the About page and in Copy Report.
@@ -70,14 +70,14 @@ end
 --// ==========================================================
 local Cfg = {
 	ToggleKey = "RightShift", UnloadKey = "End", Tags = true, Glow = true, SpyLog = false, AutoReplace = false, ReUpgrade = true, ReplaceSold = false,
-	WaveSource = false, PlaceFormat = false, AutoAbility = false, AbilityOff = {}, StatusHud = true, HudPos = false,
+	WaveSource = false, PlaceFormat = false, SellFormat = false, AutoAbility = false, AbilityOff = {}, StatusHud = true, HudPos = false,
 	ARSkip = {}, LoadoutExtra = {}, Pinned = false, WinPos = false, Page = "Overview",
-	Accent = "Iris", UIScale = 1, Toasts = true, Sort = "Hash", Zoomed = false, UpgradeQueue = true, ChainAbilities = true,
+	Accent = "Iris", UIScale = 1, Toasts = true, Sort = "Hash", Zoomed = false, UpgradeQueue = true, ChainAbilities = true, ReplayWaves = true,
 }
 local DEFAULTS = {}
 for k, v in pairs(Cfg) do DEFAULTS[k] = type(v) == "table" and table.clone(v) or v end
 -- options whose "off" value is false but whose real value is a table or a string
-local FLEX = { WaveSource = "string", PlaceFormat = "table", HudPos = "table", Pinned = "table", WinPos = "table" }
+local FLEX = { WaveSource = "string", PlaceFormat = "table", SellFormat = "table", HudPos = "table", Pinned = "table", WinPos = "table" }
 local LISTS = { AbilityOff = true, ARSkip = true, LoadoutExtra = true }
 local Store = { File = "Eleven.json", OldFile = "PrismHolo.json" }
 Store.Can = typeof(writefile) == "function" and typeof(readfile) == "function" and typeof(isfile) == "function"
@@ -1412,7 +1412,7 @@ function AR.DefaultUp()
 	if not r then return nil end
 	return { Remote = r, Method = r:IsA("RemoteFunction") and "InvokeServer" or "FireServer", Args = { n = 2 }, Hash = 1, Path = 2 }
 end
-function AR.Upgrade(h, path)
+function AR.Upgrade(h, path, who)
 	local t = AR.UpTpl or AR.DefaultUp()
 	if not t or not t.Remote.Parent then return false, "upgrade remote not found" end
 	local args = table.clone(t.Args)
@@ -1427,7 +1427,24 @@ function AR.Upgrade(h, path)
 	end
 	local fn = t.Method == "InvokeServer" and t.Remote.InvokeServer or t.Remote.FireServer
 	Perf.Sent()
-	return pcall(fn, t.Remote, table.unpack(args, 1, args.n))
+	AR.MarkOwn(t.Remote, args, who)
+	local res = table.pack(pcall(fn, t.Remote, table.unpack(args, 1, args.n)))
+	AR.Own = nil
+	return table.unpack(res, 1, res.n)
+end
+-- Eleven's own remote calls. Whether the remote hook sees them depends on the executor (they aren't namecalls),
+-- so bookkeeping for them is done where they're sent, and the hook skips a call that matches the one being sent:
+-- otherwise an upgrade would be counted twice, and auto-replace's work would land in a strategy recording
+function AR.MarkOwn(remote, args, who)
+	AR.Own = { R = remote, A = args, For = who }
+end
+function AR.IsOwn(remote, args)
+	local own = AR.Own
+	if not own or own.R ~= remote then return false end
+	local n = math.min(tonumber(own.A.n) or 4, 4)
+	for i = 1, n do if own.A[i] ~= args[i] then return false end end
+	AR.Own = nil
+	return true
 end
 -- the checks TDX runs before it sends an upgrade (UpgradePathClass:UpgradePressed): rebuilding, reviving,
 -- an ability in use, and the exact cost of one level with discounts. true, false + why, or nil if the game can't be asked
@@ -1560,10 +1577,9 @@ function AR.MaxLevels(a, b)
 	for i = 1, #a do out[i] = math.max(a[i], b[i]) end
 	return out
 end
--- remember an upgrade Eleven bought, for re-upgrading the tower if it dies. With the remote hook the game's call was
--- already recorded (AR.OnRemote sees Eleven's own calls too), so only record it here without one
+-- remember an upgrade Eleven bought, for re-upgrading the tower if it dies (the remote hook skips Eleven's own calls,
+-- so this is the only place they're recorded)
 function AR.NoteUpgrade(h, path)
-	if AR.Hooked() then return end
 	local key = tostring(h)
 	AR.Hist[key] = AR.Hist[key] or {}
 	table.insert(AR.Hist[key], path)
@@ -1620,7 +1636,7 @@ function AR.Reupgrade(q, e)
 					task.wait(1)
 				else
 				local beforeLv, beforeCash = cur.Level, AR.Cash()
-				AR.Upgrade(h, path)
+				AR.Upgrade(h, path, "reupgrade")
 				-- wait for the new level to show (up to 4s). Never send another request meanwhile:
 				-- a second one would buy a second level
 				local t0 = os.clock()
@@ -1743,7 +1759,7 @@ function UQ.Step()
 	if can == false then q.Why = why return 0.5 end   -- the game would refuse it: nothing is sent
 	q.Why = "buying path " .. path .. " level " .. (lv[path] + 1)
 	local before = cur.Level
-	AR.Upgrade(q.Hash, path)
+	AR.Upgrade(q.Hash, path, "queue")
 	-- wait for the new level to show before anything else is sent, so one step never buys two levels
 	local t0 = os.clock()
 	repeat
@@ -1756,6 +1772,7 @@ function UQ.Step()
 		q.Refused, q.Misses = 0, 0
 		UQ.Bought += 1
 		AR.NoteUpgrade(q.Hash, path)
+		if SR.Recording then pcall(SR.OnUpgrade, q.Hash, path, 1) end   -- you queued it, so it's part of your plan
 		Con.Log("HASH", string.format("upgrade queue: %s #%s path %d -> %s", q.Name, tostring(q.Hash), path, tostring(after.Level)))
 		return 0.1
 	end
@@ -1779,6 +1796,504 @@ function UQ.Loop()
 		local ok, wait = pcall(UQ.Step)
 		if not ok then
 			Con.Log("WARN", "upgrade queue: " .. tostring(wait))
+			wait = 2
+		end
+		task.wait(type(wait) == "number" and wait or 0.5)
+	end
+end
+
+--// ----------------------------------------------------------
+--// STRATEGY RECORDER
+--// ----------------------------------------------------------
+-- Records what you do in a match (place, upgrade, sell) with the wave and cash at the time, and saves it. Towers
+-- are referred to by the step that placed them, never by hash: hashes are new every match, steps aren't.
+-- Eleven's own auto-replace work is left out (it puts towers back, it isn't part of your plan). Upgrades bought by
+-- the upgrade queue are your plan, so they're kept.
+SR.File = "Eleven_strategies.json"
+SR.Recording, SR.Rec, SR.ByHash, SR.Pending = false, nil, {}, {}
+SR.Saved, SR.Loaded = {}, false
+function SR.MapName()
+	local function str(v) return type(v) == "string" and v ~= "" and v or nil end
+	for _, holder in ipairs({ workspace, S.ReplicatedStorage, workspace:FindFirstChild("Game") }) do
+		if holder then
+			for _, k in ipairs({ "Map", "MapName", "CurrentMap" }) do
+				local v = str(holder:GetAttribute(k))
+				if v then return v end
+				local c = holder:FindFirstChild(k)
+				if c and c:IsA("StringValue") and str(c.Value) then return c.Value end
+			end
+		end
+	end
+	local m = workspace:FindFirstChild("Map")
+	if m then
+		local models = {}
+		for _, c in ipairs(m:GetChildren()) do if c:IsA("Model") or c:IsA("Folder") then table.insert(models, c) end end
+		if #models == 1 then return models[1].Name end
+		local v = str(m:GetAttribute("Name"))
+		if v then return v end
+	end
+	return "unknown map"
+end
+function SR.Now()
+	local d = App.Data or {}
+	return d.Wave, AR.Cash(), SR.Rec and (os.clock() - SR.Rec.Started) or 0
+end
+function SR.Add(step)
+	local rec = SR.Rec
+	if not rec then return end
+	step.Wave, step.Cash, step.T = SR.Now()
+	step.T = math.floor(step.T * 10 + 0.5) / 10
+	table.insert(rec.Steps, step)
+	step.I = #rec.Steps
+	SR.Rev = (SR.Rev or 0) + 1
+	return step
+end
+function SR.OnPlace(name, raw, rot)
+	if type(name) ~= "string" then return end
+	local pos = typeof(raw) == "CFrame" and raw.Position or raw
+	if typeof(pos) ~= "Vector3" then return end
+	local step = SR.Add({ K = "place", Tower = name, Pos = AR.Enc(raw), Rot = rot })
+	if step then table.insert(SR.Pending, { Step = step.I, Name = name, Pos = pos, T = os.clock() }) end
+end
+function SR.OnUpgrade(h, path, levels)
+	local ref = SR.ByHash[tostring(h)]
+	if not ref then return end   -- a tower that isn't part of this recording (a teammate's, or not matched yet)
+	for _ = 1, levels or 1 do SR.Add({ K = "upgrade", Ref = ref, Path = path }) end
+end
+function SR.OnSell(h)
+	local ref = SR.ByHash[tostring(h)]
+	if not ref then return end
+	SR.Add({ K = "sell", Ref = ref })
+	SR.ByHash[tostring(h)] = nil
+end
+-- a tower auto-replace put back gets a new hash: keep it tied to the same step
+function SR.Remap(old, new)
+	local ref = SR.ByHash[tostring(old)]
+	if ref then
+		SR.ByHash[tostring(old)] = nil
+		SR.ByHash[tostring(new)] = ref
+	end
+	if SR.OnRemap then SR.OnRemap(old, new) end
+end
+-- tie each recorded placement to the tower that appeared for it (same type, same spot, just placed)
+function SR.Track()
+	if not SR.Recording or #SR.Pending == 0 then return end
+	local now = os.clock()
+	for i = #SR.Pending, 1, -1 do
+		local p = SR.Pending[i]
+		if now - p.T > 15 then
+			table.remove(SR.Pending, i)
+			Con.Log("WARN", "strategy recorder: no tower appeared for step " .. p.Step .. " (" .. p.Name .. ")")
+		else
+			for _, e in ipairs(Reg.List) do
+				if e.Mine and e.Hash ~= nil and not SR.ByHash[tostring(e.Hash)] and not SR.Before[tostring(e.Hash)] then
+					local pos = D.Pivot(e.M)
+					if pos and AR.Flat(pos, p.Pos) < 4 and (AR.Key(e.Name) == AR.Key(p.Name) or AR.Flat(pos, p.Pos) < 1.5) then
+						SR.ByHash[tostring(e.Hash)] = p.Step
+						table.remove(SR.Pending, i)
+						break
+					end
+				end
+			end
+		end
+	end
+end
+function SR.Start()
+	if SR.Recording then return end
+	pcall(Reg.Rebuild)
+	SR.Rec = { Version = 1, Map = SR.MapName(), Place = game.PlaceId, Started = os.clock(), Created = os.date("%Y-%m-%d %H:%M"), Steps = {} }
+	SR.ByHash, SR.Pending, SR.Before = {}, {}, {}
+	for _, e in ipairs(Reg.List) do if e.Hash ~= nil then SR.Before[tostring(e.Hash)] = true end end
+	SR.Recording = true
+	-- towers you already have become the first steps, so a recording started mid-match still replays whole
+	local have = 0
+	for _, e in ipairs(Reg.List) do
+		if e.Mine and e.Hash ~= nil and not e.Blocked then
+			local k = AR.Known[e.M]
+			local raw = (k and k.Raw) or (k and k.PlacePos) or AR.Ground(e.M) or D.Pivot(e.M)
+			if raw then
+				local step = SR.Add({ K = "place", Tower = (k and k.PlaceName) or e.Name, Pos = AR.Enc(raw), Rot = k and k.Rot or nil, Start = true })
+				SR.ByHash[tostring(e.Hash)] = step.I
+				local lv = AR.ParseLevel(e.Level)
+				for p, n in ipairs(lv or {}) do
+					for _ = 1, n do SR.Add({ K = "upgrade", Ref = step.I, Path = p, Start = true }) end
+				end
+				have += 1
+			end
+		end
+	end
+	Con.Log("INFO", "strategy recorder: started on " .. SR.Rec.Map .. (have > 0 and (" with " .. have .. " towers already placed") or ""))
+	return have
+end
+function SR.Stop(name)
+	if not SR.Recording then return nil end
+	SR.Recording = false
+	local rec = SR.Rec
+	SR.Rec = nil
+	if not rec or #rec.Steps == 0 then return nil end
+	rec.Started = nil
+	local waves = 0
+	for _, s in ipairs(rec.Steps) do if type(s.Wave) == "number" and s.Wave > waves then waves = s.Wave end end
+	rec.Waves = waves
+	rec.Name = (name and name ~= "") and name or (rec.Map .. "  ·  " .. rec.Created)
+	SR.Load()
+	table.insert(SR.Saved, 1, rec)
+	SR.Write()
+	Con.Event("info", "Saved strategy " .. rec.Name .. "  ·  " .. #rec.Steps .. " steps")
+	return rec
+end
+function SR.Load()
+	if SR.Loaded then return end
+	SR.Loaded = true
+	if not (Store.Can and isfile(SR.File)) then return end
+	local ok, data = pcall(function() return S.HttpService:JSONDecode(readfile(SR.File)) end)
+	if ok and type(data) == "table" and type(data.Strategies) == "table" then
+		for _, r in ipairs(data.Strategies) do
+			if type(r) == "table" and type(r.Steps) == "table" and type(r.Name) == "string" then table.insert(SR.Saved, r) end
+		end
+	elseif not ok then
+		Con.Log("WARN", "couldn't read " .. SR.File .. ": " .. tostring(data))
+	end
+end
+function SR.Write()
+	if not Store.Can then return false end
+	local ok, err = pcall(function() writefile(SR.File, S.HttpService:JSONEncode({ Version = 1, Strategies = SR.Saved })) end)
+	if not ok then Con.Log("WARN", "couldn't save " .. SR.File .. ": " .. tostring(err)) end
+	return ok
+end
+-- the match ending (you get teleported out) is the usual way a recording ends, so it's saved as it goes:
+-- every 10 seconds while something changed, as "(auto-saved)". Stopping replaces it with the finished one.
+function SR.Autosave()
+	if not SR.Recording or not SR.Rec or #SR.Rec.Steps == 0 then return end
+	if SR.Rev == SR.AutoRev or os.clock() - (SR.AutoAt or 0) < 10 then return end
+	SR.AutoRev, SR.AutoAt = SR.Rev, os.clock()
+	SR.Load()
+	local snap = table.clone(SR.Rec)
+	snap.Started = nil
+	snap.Name = snap.Map .. "  ·  " .. snap.Created .. "  (auto-saved)"
+	snap.Unfinished = true
+	local list = { snap }
+	for _, r in ipairs(SR.Saved) do table.insert(list, r) end
+	if Store.Can then pcall(function() writefile(SR.File, S.HttpService:JSONEncode({ Version = 1, Strategies = list })) end) end
+end
+function SR.Delete(rec)
+	local i = table.find(SR.Saved, rec)
+	if i then table.remove(SR.Saved, i) SR.Write() end
+end
+-- "Place Farm", "Upgrade Farm (step 3) path 1", "Sell Farm (step 3)"
+function SR.Describe(rec, s)
+	local function towerOf(ref) local p = rec.Steps[ref] return p and p.Tower or "?" end
+	if s.K == "place" then return "Place " .. tostring(s.Tower) end
+	if s.K == "upgrade" then return "Upgrade " .. towerOf(s.Ref) .. " (step " .. tostring(s.Ref) .. ")  path " .. tostring(s.Path) end
+	if s.K == "sell" then return "Sell " .. towerOf(s.Ref) .. " (step " .. tostring(s.Ref) .. ")" end
+	return tostring(s.K)
+end
+
+--// ----------------------------------------------------------
+--// STRATEGY REPLAY
+--// ----------------------------------------------------------
+-- Plays a saved strategy back in the order it was recorded, one step at a time. A step waits for its wave (when
+-- following the waves) and for the game's own checks (cash, tower limits, the spot), then is sent once and
+-- checked: a placement counts once its tower shows up, an upgrade once the level changes, a sell once the tower
+-- is gone. Each tower placed is tied to the step that placed it, so later steps find it by step, never by hash.
+-- A step that can't be done is skipped after a while, along with the later steps for the same tower.
+SR.Play = nil
+function SR.Playing()
+	local P = SR.Play
+	return P ~= nil and (P.State == "running" or P.State == "paused")
+end
+function SR.MapDiffers(rec)
+	local now = SR.MapName()
+	return rec.Map ~= nil and rec.Map ~= now and rec.Map ~= "unknown map" and now ~= "unknown map", now
+end
+function SR.Begin(rec)
+	if SR.Playing() then return false, "a replay is already running" end
+	if SR.Recording then return false, "stop recording first" end
+	if type(rec) ~= "table" or type(rec.Steps) ~= "table" or #rec.Steps == 0 then return false, "this strategy has no steps" end
+	if not (AR.Tpl or AR.DefaultTpl()) then return false, "Eleven doesn't know how to place towers here yet: place one tower by hand first" end
+	SR.Play = {
+		Rec = rec, I = 1, Map = {}, Bound = {}, Want = {}, Skipped = {}, Gone = {}, Done = 0, SkipCount = 0, Placed = 0,
+		State = "running", Started = os.clock(), Why = "starting",
+	}
+	SR.PlayRev = (SR.PlayRev or 0) + 1
+	Con.Log("INFO", "replay: started " .. rec.Name .. " (" .. #rec.Steps .. " steps, " .. (Cfg.ReplayWaves and "following the waves" or "as fast as cash allows") .. ")")
+	Con.Event("info", "Replaying " .. rec.Name)
+	return true
+end
+function SR.Pause()
+	local P = SR.Play
+	if P and P.State == "running" then P.State, P.Why = "paused", "paused" SR.PlayRev = (SR.PlayRev or 0) + 1 end
+end
+function SR.Resume()
+	local P = SR.Play
+	if P and P.State == "paused" then P.State, P.Why = "running", "resuming" SR.PlayRev = (SR.PlayRev or 0) + 1 end
+end
+function SR.Halt()
+	local P = SR.Play
+	if not SR.Playing() then return end
+	P.State, P.Why = "stopped", "stopped at step " .. P.I .. " of " .. #P.Rec.Steps
+	SR.PlayRev = (SR.PlayRev or 0) + 1
+	Con.Log("INFO", "replay: " .. P.Why)
+	Con.Event("info", "Stopped replaying " .. P.Rec.Name .. " at step " .. P.I .. " of " .. #P.Rec.Steps)
+end
+function SR.NextStep(P)
+	P.Done += 1
+	P.I += 1
+	P.Cur = nil
+	SR.PlayRev = (SR.PlayRev or 0) + 1
+	return 0.05
+end
+-- quiet: the later steps of a tower that was skipped or is gone (one notice for the tower is enough)
+function SR.SkipStep(P, why, quiet)
+	local s = P.Rec.Steps[P.I]
+	P.Skipped[P.I] = why
+	P.SkipCount += 1
+	local text = "skipped step " .. P.I .. " (" .. (s and SR.Describe(P.Rec, s) or "?") .. "): " .. why
+	Con.Log("INFO", "replay: " .. text)
+	if not quiet then
+		Con.Event("warn", "Replay " .. text)
+		App.Flash("Replay " .. text, T.Warn)
+	end
+	P.I += 1
+	P.Cur = nil
+	SR.PlayRev = (SR.PlayRev or 0) + 1
+	return 0.05
+end
+-- a tower of yours of this type standing on the spot that no step has claimed yet
+function SR.FreeTowerAt(P, pos, name, radius)
+	local best, bd
+	for _, e in ipairs(Reg.List) do
+		if e.Mine and e.Hash ~= nil and not P.Bound[tostring(e.Hash)] and not AR.Gone[e.M] and not AR.Limbo[e.M] then
+			local p = D.Pivot(e.M)
+			local d = p and AR.Flat(p, pos)
+			if d and d < (radius or 1.5) and (AR.Key(e.Name) == AR.Key(name) or d < 1) and (not bd or d < bd) then best, bd = e, d end
+		end
+	end
+	return best
+end
+-- tie a tower to the step that placed it. placed: Eleven placed it, so hand auto-replace the exact spot too
+function SR.Bind(P, i, e, raw, s, placed)
+	P.Map[i] = e.Hash
+	P.Bound[tostring(e.Hash)] = i
+	local lv = AR.ParseLevel(e.Level)
+	local want = {}
+	for p = 1, (lv and #lv or 2) do want[p] = 0 end
+	P.Want[i] = want
+	if placed then
+		local k = AR.Known[e.M]
+		if not k then
+			k = { M = e.M }
+			AR.Known[e.M] = k
+		end
+		k.PlaceName, k.Raw, k.PlacePos, k.Rot = s.Tower, raw, (typeof(raw) == "CFrame" and raw.Position or raw), s.Rot
+	end
+end
+-- auto-replace put a tower back: it has a new hash but it's still the same step
+function SR.OnRemap(old, new)
+	local P = SR.Play
+	if not P then return end
+	local i = P.Bound[tostring(old)]
+	if i then
+		P.Bound[tostring(old)] = nil
+		P.Bound[tostring(new)] = i
+		P.Map[i] = new
+	end
+end
+function SR.BeingReplaced(h)
+	if AR.Placing and Hash.Same(AR.Placing.OldHash, h) then return true end
+	for _, q in ipairs(AR.Queue) do if Hash.Same(q.OldHash, h) then return true end end
+	return false
+end
+-- the step's tower, or nil + what to do: "wait" (auto-replace is putting it back) or "gone"
+function SR.StepTower(P, s, cur)
+	local h = P.Map[s.Ref]
+	if h == nil then return nil, "gone" end
+	local e = AR.FindByHash(h)
+	if e then return e, h end
+	if SR.BeingReplaced(h) then cur.Since = os.clock() return nil, "wait" end
+	-- it may have just died: give auto-replace a moment to notice before writing it off
+	if Cfg.AutoReplace and os.clock() - cur.Since < 15 then return nil, "wait" end
+	return nil, "gone"
+end
+function SR.DoPlace(P, s, cur)
+	local raw = AR.Dec(s.Pos)
+	local pos = typeof(raw) == "CFrame" and raw.Position or raw
+	if typeof(pos) ~= "Vector3" then return SR.SkipStep(P, "no spot was saved for it") end
+	-- already standing there (you placed it, it showed up late, or you restarted the replay): use it
+	local have = SR.FreeTowerAt(P, pos, s.Tower)
+	if have then
+		SR.Bind(P, P.I, have, raw, s, cur.Sent)
+		if cur.Sent then P.Placed += 1 end
+		return SR.NextStep(P)
+	end
+	if cur.Hold and os.clock() < cur.Hold then P.Why = "placed, waiting for it to show up" return 0.5 end
+	if cur.Sent and cur.Tries >= 3 then return SR.SkipStep(P, "the game took it but the tower never showed up") end
+	local ok, why = AR.CanPlace(s.Tower)
+	if not ok then
+		if string.find(why, "cash", 1, true) then
+			cur.Since = os.clock()   -- waiting for cash never counts towards giving up
+			P.Why = why
+			return 0.5
+		end
+		if os.clock() - cur.Since > 30 then return SR.SkipStep(P, why) end
+		P.Why = why
+		return 1
+	end
+	local q = { Name = s.Tower, PlaceName = s.Tower, Raw = raw, Pos = pos, Rot = s.Rot, For = "replay" }
+	if AR.SpotOk(q, AR.Spot(q)) == false then
+		if os.clock() - cur.Since > 30 then return SR.SkipStep(P, "its spot stayed blocked") end
+		P.Why = "spot taken - waiting for it to clear"
+		return 1
+	end
+	cur.Tries += 1
+	P.Why = "placing " .. s.Tower
+	local before = AR.Snapshot()
+	local tpl = AR.Tpl or AR.DefaultTpl()
+	local okP, res = AR.Place(q)
+	if okP and tpl and tpl.Method == "FireServer" then res = true end   -- a RemoteEvent never answers
+	local t0, placed = os.clock(), nil
+	repeat
+		task.wait(0.25)
+		pcall(Reg.Rebuild)
+		placed = AR.NewNear(pos, before, 2.5, s.Tower) or SR.FreeTowerAt(P, pos, s.Tower, 1)
+	until placed or not Live.Alive or os.clock() - t0 > ((okP and res) and 6 or 1.5)
+	if placed then
+		SR.Bind(P, P.I, placed, raw, s, true)
+		P.Placed += 1
+		return SR.NextStep(P)
+	end
+	if okP and res then
+		-- the game said yes: give the tower time to show up before ever placing again (no doubles)
+		cur.Sent, cur.Hold = true, os.clock() + 10
+		P.Why = "placed, waiting for it to show up"
+		return 0.5
+	end
+	cur.Refused += 1
+	if cur.Refused >= 3 then return SR.SkipStep(P, okP and "the game refused it 3 times" or ("error: " .. tostring(res))) end
+	P.Why = "the game refused it - trying again"
+	return 2
+end
+function SR.DoUpgrade(P, s, cur)
+	local e, h = SR.StepTower(P, s, cur)
+	if not e then
+		if h == "wait" then P.Why = "waiting for its tower to be put back" return 1 end
+		P.Gone[s.Ref] = true
+		return SR.SkipStep(P, "its tower (step " .. s.Ref .. ") is gone")
+	end
+	local lv = AR.ParseLevel(e.Level)
+	if not lv then
+		if os.clock() - cur.Since > 20 then return SR.SkipStep(P, "can't read its level") end
+		P.Why = "can't read its level"
+		return 1
+	end
+	local want = P.Want[s.Ref] or {}
+	P.Want[s.Ref] = want
+	local target = (want[s.Path] or 0) + 1
+	-- it already has this level (you bought it, the upgrade queue did, or auto-replace re-upgraded it): done
+	if (lv[s.Path] or 0) >= target then
+		want[s.Path] = target
+		return SR.NextStep(P)
+	end
+	local can, why = AR.UpCheck(e.Obj, e.Name, s.Path)
+	if can == false then P.Why = why return 0.5 end
+	P.Why = "upgrading " .. e.Name .. " path " .. s.Path
+	local before = e.Level
+	AR.Upgrade(h, s.Path, "replay")
+	local t0 = os.clock()
+	repeat
+		task.wait(0.3)
+		local okL, l = pcall(Hash.ObjLevel, e.Obj)
+	until not Live.Alive or (okL and l ~= nil and l ~= before) or os.clock() - t0 > ((type(e.Obj) == "table" and okL) and 4 or 1.2)
+	pcall(Reg.Rebuild)
+	local after = AR.FindByHash(h)
+	if after and after.Level ~= nil and after.Level ~= before then
+		AR.NoteUpgrade(h, s.Path)
+		local lv2 = AR.ParseLevel(after.Level)
+		if lv2 and (lv2[s.Path] or 0) >= target then
+			want[s.Path] = target
+			return SR.NextStep(P)
+		end
+		return 0.1
+	end
+	if can == true then
+		cur.Refused += 1
+		if cur.Refused >= 4 then return SR.SkipStep(P, "the game didn't take path " .. s.Path .. " (it may be maxed)") end
+		P.Why = "the game didn't take it - trying again"
+		return 2
+	end
+	cur.Misses += 1
+	P.Why = "waiting for cash"
+	return math.min(2 + cur.Misses, 8)
+end
+function SR.DoSell(P, s, cur)
+	local e, h = SR.StepTower(P, s, cur)
+	if not e then
+		if h == "wait" then P.Why = "waiting for its tower to be put back" return 1 end
+		return SR.NextStep(P)   -- already gone: nothing to sell
+	end
+	if cur.Tries >= 3 then return SR.SkipStep(P, "the game didn't sell it") end
+	cur.Tries += 1
+	P.Why = "selling " .. e.Name
+	local okS, err = AR.Sell(h, "replay")
+	if not okS then return SR.SkipStep(P, tostring(err)) end
+	local t0 = os.clock()
+	repeat
+		task.wait(0.25)
+		pcall(Reg.Rebuild)
+	until not AR.FindByHash(h) or not Live.Alive or os.clock() - t0 > 4
+	if not AR.FindByHash(h) then
+		P.Bound[tostring(h)] = nil
+		P.Map[s.Ref] = nil
+		return SR.NextStep(P)
+	end
+	P.Why = "the game didn't sell it yet - trying again"
+	return 2
+end
+-- one step. Returns how long to wait before the next one
+function SR.PlayStep()
+	local P = SR.Play
+	if not P or P.State ~= "running" then return 0.5 end
+	local rec = P.Rec
+	local s = rec.Steps[P.I]
+	if not s then
+		P.State, P.Why = "done", "finished"
+		SR.PlayRev = (SR.PlayRev or 0) + 1
+		local text = "Finished replaying " .. rec.Name .. "  ·  " .. U.Plural(P.Done, "step") .. (P.SkipCount > 0 and (", " .. P.SkipCount .. " skipped") or "")
+		Con.Log("INFO", "replay: " .. text)
+		Con.Event("info", text)
+		App.Flash(text, T.Good)
+		return 0.5
+	end
+	local cur = P.Cur
+	if not cur or cur.I ~= P.I then
+		cur = { I = P.I, Since = os.clock(), Tries = 0, Refused = 0, Misses = 0 }
+		P.Cur = cur
+	end
+	if s.K ~= "place" then
+		if type(s.Ref) ~= "number" or P.Skipped[s.Ref] or P.Gone[s.Ref] then return SR.SkipStep(P, "its tower (step " .. tostring(s.Ref) .. ") isn't there", true) end
+	end
+	-- replacing dead towers comes first
+	if AR.PlacingFirst() or next(AR.UpJobs) ~= nil then P.Why = "waiting - auto-replace goes first" return 1 end
+	-- following the waves: nothing before the wave it was done in. Towers you already had when the recording
+	-- started were placed before that wave, so they go as soon as you can afford them
+	if Cfg.ReplayWaves and not s.Start and type(s.Wave) == "number" then
+		local w = tonumber((App.Data or {}).Wave)
+		if w and w < s.Wave then
+			cur.Since = os.clock()
+			P.Why = "waiting for wave " .. s.Wave
+			return 0.5
+		end
+	end
+	if s.K == "place" then return SR.DoPlace(P, s, cur) end
+	if s.K == "upgrade" then return SR.DoUpgrade(P, s, cur) end
+	if s.K == "sell" then return SR.DoSell(P, s, cur) end
+	return SR.SkipStep(P, "unknown step type " .. tostring(s.K), true)
+end
+function SR.PlayLoop()
+	while Live.Alive do
+		local ok, wait = pcall(SR.PlayStep)
+		if not ok then
+			Con.Log("WARN", "replay: " .. tostring(wait))
 			wait = 2
 		end
 		task.wait(type(wait) == "number" and wait or 0.5)
@@ -1840,6 +2355,7 @@ end
 
 -- called from the remote hook (cheap; only sell + place calls matter here)
 function AR.OnRemote(remote, method, args)
+	if AR.IsOwn(remote, args) then return end
 	local l = string.lower(remote.Name)
 	local now = os.clock()
 	if string.find(l, "upgrade", 1, true) then
@@ -1863,11 +2379,14 @@ function AR.OnRemote(remote, method, args)
 			local levels = tonumber(args[pIdx + 1])
 			levels = levels and math.clamp(math.floor(levels), 1, 10) or 1
 			for _ = 1, levels do table.insert(AR.Hist[key], args[pIdx]) end
+			if SR.Recording then pcall(SR.OnUpgrade, args[hIdx], args[pIdx], levels) end
 		end
 		return
 	end
 	if string.find(l, "sell", 1, true) then
 		if Hash.Looks(args[1]) then
+			if SR.Recording then pcall(SR.OnSell, args[1]) end
+			pcall(AR.LearnSell, remote, method, args)
 			AR.Sold[tostring(args[1])] = now
 		else
 			AR.LastSell = now   -- sell call without a recognisable hash: fall back to timing
@@ -1898,6 +2417,7 @@ function AR.OnRemote(remote, method, args)
 		end
 		pcall(AR.SaveTpl)
 		local raw = copy[posIdx]
+		if SR.Recording then pcall(SR.OnPlace, copy[nameIdx], raw, rotIdx and copy[rotIdx] or nil) end
 		table.insert(AR.Pending, {
 			Name = copy[nameIdx], Raw = raw, Pos = typeof(raw) == "CFrame" and raw.Position or raw,
 			Rot = rotIdx and copy[rotIdx] or nil, T = now,
@@ -2172,7 +2692,7 @@ function AR.Judge(k)
 	local hist = k.THist or (k.Hash ~= nil and AR.Hist[tostring(k.Hash)]) or nil
 	table.insert(AR.Queue, {
 		Name = k.Name, PlaceName = k.PlaceName, Pos = spot, Raw = k.Raw, Rot = k.Rot,
-		Since = os.clock(), Next = 0, Tries = 0, Before = k.Before or AR.Snapshot(), Old = k.M,
+		Since = os.clock(), Next = 0, Tries = 0, Before = k.Before or AR.Snapshot(), Old = k.M, OldHash = k.Hash,
 		Levels = AR.MaxLevels(AR.ParseLevel(k.Level), k.Target), Hist = hist and table.clone(hist) or nil,
 	})
 	Con.Log("PLACE", k.Name .. " " .. how .. " - queued for replacement")
@@ -2208,6 +2728,7 @@ function AR.Adopt(q, e, how)
 	k.PlaceName, k.Raw, k.PlacePos, k.Rot = q.PlaceName, q.Raw, q.Pos, q.Rot
 	k.Target, k.THist = q.Levels, q.Hist
 	if e.Hash ~= nil then AR.Targets[tostring(e.Hash)] = { Target = q.Levels, THist = q.Hist } end
+	if q.OldHash ~= nil and e.Hash ~= nil then pcall(SR.Remap, q.OldHash, e.Hash) end
 	AR.Stats.Replaced += 1
 	Con.Log("HASH", "replaced " .. q.Name .. (how and (" (" .. how .. ")") or ""))
 	Con.Event("replaced", "Replaced " .. q.Name)
@@ -2260,8 +2781,74 @@ function AR.SpotOk(q, pos)
 	if ok then return res == true end
 	return nil
 end
+-- TDX's own placement call, PlaceTower:InvokeServer(os.clock(), towerName, position, rotation). Only replay falls
+-- back on it, when no placement has been seen yet (auto-replace waits to learn the real one from you)
+function AR.DefaultTpl()
+	local rem = S.ReplicatedStorage:FindFirstChild("Remotes")
+	local r = rem and rem:FindFirstChild("PlaceTower")
+	if not (r and (r:IsA("RemoteFunction") or r:IsA("RemoteEvent"))) then return nil end
+	return { Remote = r, Method = r:IsA("RemoteFunction") and "InvokeServer" or "FireServer", Args = { n = 4, 0, "", Vector3.zero, 0 }, Time = 1, Name = 2, Pos = 3, Rot = 4 }
+end
+-- the sell call: learned from your own sells (and kept in Eleven.json), else the game's remote with "sell" in its name
+function AR.SellCall()
+	local t = AR.SellTpl
+	if t and t.Remote.Parent then return t end
+	local fmt = Cfg.SellFormat
+	if type(fmt) == "table" and type(fmt.Remote) == "string" then
+		local inst = game
+		for part in string.gmatch(fmt.Remote, "[^%.]+") do inst = inst and inst:FindFirstChild(part) end
+		if inst and (inst:IsA("RemoteFunction") or inst:IsA("RemoteEvent")) then
+			local args = { n = tonumber(fmt.N) or 1 }
+			for i = 1, args.n do
+				local e = type(fmt.Args) == "table" and (fmt.Args[i] or fmt.Args[tostring(i)])
+				if type(e) == "table" then args[i] = AR.Dec(e) end
+			end
+			AR.SellTpl = { Remote = inst, Method = fmt.Method, Args = args, Hash = tonumber(fmt.Hash) or 1 }
+			return AR.SellTpl
+		end
+	end
+	local rem = S.ReplicatedStorage:FindFirstChild("Remotes")
+	local r = rem and rem:FindFirstChild("SellTower")
+	if not r then
+		for _, d in ipairs((rem or S.ReplicatedStorage):GetDescendants()) do
+			if (d:IsA("RemoteEvent") or d:IsA("RemoteFunction")) and string.find(string.lower(d.Name), "sell", 1, true) then r = d break end
+		end
+	end
+	if not r then return nil end
+	return { Remote = r, Method = r:IsA("RemoteFunction") and "InvokeServer" or "FireServer", Args = { n = 1 }, Hash = 1 }
+end
+function AR.LearnSell(remote, method, args)
+	local n = args.n or #args
+	local copy, enc = { n = n }, {}
+	for i = 1, n do
+		copy[i] = args[i]
+		enc[i] = AR.Enc(args[i])
+	end
+	AR.SellTpl = { Remote = remote, Method = method, Args = copy, Hash = 1 }
+	local sig = remote:GetFullName() .. "|" .. method .. "|" .. n
+	if sig ~= AR.SellSig then
+		AR.SellSig = sig
+		Cfg.SellFormat = { Remote = remote:GetFullName(), Method = method, N = n, Hash = 1, Args = enc }
+		Store.Save()
+	end
+end
+-- sell one of your towers (auto-replace is told first, so it never puts a sold tower back)
+function AR.Sell(h, who)
+	local t = AR.SellCall()
+	if not t then return false, "sell remote not found" end
+	local args = table.clone(t.Args)
+	args[t.Hash] = h
+	if (args.n or 0) < t.Hash then args.n = t.Hash end
+	AR.Sold[tostring(h)] = os.clock()
+	local fn = t.Method == "InvokeServer" and t.Remote.InvokeServer or t.Remote.FireServer
+	Perf.Sent()
+	AR.MarkOwn(t.Remote, args, who)
+	local res = table.pack(pcall(fn, t.Remote, table.unpack(args, 1, args.n)))
+	AR.Own = nil
+	return table.unpack(res, 1, res.n)
+end
 function AR.Place(q)
-	local tpl = AR.Tpl
+	local tpl = AR.Tpl or (q.For == "replay" and AR.DefaultTpl()) or nil
 	local r = tpl and tpl.Remote
 	if not r or not r.Parent then return false, "placement remote missing" end
 	local args = table.clone(tpl.Args)
@@ -2276,7 +2863,10 @@ function AR.Place(q)
 	if tpl.Rot and q.Rot ~= nil then args[tpl.Rot] = q.Rot end
 	local fn = tpl.Method == "InvokeServer" and r.InvokeServer or r.FireServer
 	Perf.Sent()
-	return pcall(fn, r, table.unpack(args, 1, args.n))
+	AR.MarkOwn(r, args, q.For or "replace")
+	local res = table.pack(pcall(fn, r, table.unpack(args, 1, args.n)))
+	AR.Own = nil
+	return table.unpack(res, 1, res.n)
 end
 -- runs once a second. Replacements go one at a time, oldest first, so two placements can never
 -- be mixed up, and each one waits for the game's own checks (cash, tower limits) before it is sent.
@@ -3135,6 +3725,7 @@ function App.ICONS.loadout(b) return { iconPart(b, 0, 1, 3, 3, 1), iconPart(b, 5
 function App.ICONS.replace(b) return { iconPart(b, 1.5, 1.5, 13, 13, UDim.new(1, 0), 2), iconPart(b, 10, 0, 6, 6, UDim.new(1, 0)) } end
 function App.ICONS.abilities(b) return { iconPart(b, 0.5, 0.5, 15, 15, UDim.new(1, 0), 1.5), iconPart(b, 4.5, 4.5, 7, 7, UDim.new(1, 0)) } end
 function App.ICONS.upgrades(b) return { iconPart(b, 0.75, 0.75, 14.5, 14.5, 4, 1.5), iconPart(b, 7, 3.5, 2, 9, 1), iconPart(b, 3.5, 7, 9, 2, 1) } end
+function App.ICONS.strategy(b) return { iconPart(b, 0, 0.5, 6, 6, UDim.new(1, 0)), iconPart(b, 8.5, 2.5, 7.5, 2, 1), iconPart(b, 0, 9, 16, 2, 1), iconPart(b, 0, 13.5, 11, 2, 1) } end
 function App.ICONS.match(b) return { iconPart(b, 2, 1, 2, 14, 1), iconPart(b, 4, 1, 10, 7, 2) } end
 function App.ICONS.players(b) return { iconPart(b, 4.5, 0, 7, 7, UDim.new(1, 0)), iconPart(b, 1.5, 9, 13, 7, 3) } end
 function App.ICONS.settings(b)
@@ -3307,12 +3898,12 @@ end
 --// ----------------------------------------------------------
 App.NAV = {
 	{ "Overview", "overview", "General" }, { "Towers", "towers" }, { "Loadout", "loadout" },
-	{ "Auto-replace", "replace", "Automation" }, { "Abilities", "abilities" }, { "Upgrades", "upgrades" },
+	{ "Auto-replace", "replace", "Automation" }, { "Abilities", "abilities" }, { "Upgrades", "upgrades" }, { "Strategy", "strategy" },
 	{ "Match", "match", "Match" }, { "Players", "players" },
 	{ "Settings", "settings", "Eleven" }, { "About", "about" },
 }
 App.NavList = U.Frame({ Parent = App.Side, Position = UDim2.fromOffset(10, 104), Size = UDim2.new(1, -20, 1, -180), ClipsDescendants = true })
-App.NavSel = U.Frame({ Parent = App.NavList, BackgroundColor3 = T.Accent, BackgroundTransparency = 0.84, Size = UDim2.new(1, 0, 0, 28), ZIndex = 1 })
+App.NavSel = U.Frame({ Parent = App.NavList, BackgroundColor3 = T.Accent, BackgroundTransparency = 0.84, Size = UDim2.new(1, 0, 0, 26), ZIndex = 1 })
 U.Corner(8).Parent = App.NavSel
 Theme.Bind(App.NavSel, "BackgroundColor3", function() return T.Accent end)
 do
@@ -3323,11 +3914,11 @@ do
 	for i, spec in ipairs(App.NAV) do
 		local name, icon, group = spec[1], spec[2], spec[3]
 		if group then
-			if i > 1 then y += 6 end
+			if i > 1 then y += 5 end
 			U.Text({ Parent = App.NavList, Text = string.upper(group), Font = T.Bold, TextSize = 10, TextColor3 = T.Muted, Position = UDim2.fromOffset(10, y), Size = UDim2.new(1, -20, 0, 16), ZIndex = 2 })
 			y += 18
 		end
-		local b = U.Text({ Class = "TextButton", Parent = App.NavList, Text = "", BackgroundColor3 = T.White, BackgroundTransparency = 1, Position = UDim2.fromOffset(0, y), Size = UDim2.new(1, 0, 0, 28), ZIndex = 2 })
+		local b = U.Text({ Class = "TextButton", Parent = App.NavList, Text = "", BackgroundColor3 = T.White, BackgroundTransparency = 1, Position = UDim2.fromOffset(0, y), Size = UDim2.new(1, 0, 0, 26), ZIndex = 2 })
 		U.Corner(8).Parent = b
 		local _, setIcon = App.Icon(icon, b, { Position = UDim2.new(0, 11, 0.5, -8), ZIndex = 3 })
 		local label = U.Text({ Parent = b, Text = name, Font = T.Font, TextSize = 13, TextColor3 = T.Sub, Position = UDim2.fromOffset(36, 0), Size = UDim2.new(1, -84, 1, 0), ZIndex = 3 })
@@ -3345,7 +3936,7 @@ do
 		b.MouseEnter:Connect(function() item.Hover = true App.PaintNav() end)
 		b.MouseLeave:Connect(function() item.Hover = false App.PaintNav() end)
 		b.MouseButton1Click:Connect(function() App.Go(name) end)
-		y += 30
+		y += 28
 	end
 	App.NavHeight = y
 end
@@ -4412,6 +5003,212 @@ App.PageUpdate.Upgrades = function()
 end
 
 --// ==========================================================
+--// PAGE: STRATEGY (recorder)
+--// ==========================================================
+App.PSR = App.ScrollPage("Strategy", "Strategy", "Record a match, then play it back.")
+do
+	local sc = App.PSR.Scroll
+	local hero = U.Panel(sc, 1, 10)
+	local top = U.Frame({ Parent = hero, Size = UDim2.new(1, 0, 0, 40), LayoutOrder = 1 })
+	App.SRDot = U.Frame({ Parent = top, BackgroundColor3 = T.Muted, BackgroundTransparency = 0, Position = UDim2.fromOffset(0, 5), Size = UDim2.fromOffset(10, 10) })
+	U.Corner(UDim.new(1, 0)).Parent = App.SRDot
+	App.SRTitle = U.Text({ Parent = top, Text = "Not recording", Font = T.Bold, TextSize = 14, TextColor3 = T.Text, Position = UDim2.fromOffset(18, 0), Size = UDim2.new(1, -300, 0, 20), TextTruncate = Enum.TextTruncate.AtEnd })
+	App.SRSub = U.Text({ Parent = top, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(18, 21), Size = UDim2.new(1, -300, 0, 16), TextTruncate = Enum.TextTruncate.AtEnd })
+	local right = U.Frame({ Parent = top, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 4), Size = UDim2.fromOffset(290, 30) })
+	U.List(Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center).Parent = right
+	App.SRName = U.Field(right, "Name (optional)", 180, 1)
+	App.SRRec = U.Button(right, "Record", "primary", function()
+		if SR.Playing() then App.Flash("Stop the replay first", T.Warn) return end
+		if not AR.Hooked() then App.Flash("Recording needs the remote hook, and this executor doesn't have one", T.Warn) return end
+		SR.Play = nil
+		local have = SR.Start()
+		App.Flash(have and have > 0 and ("Recording. Your " .. U.Plural(have, "tower") .. " already placed are the first steps.") or "Recording. Place, upgrade and sell as usual.", T.Bad)
+		pcall(App.PageUpdate.Strategy)
+	end, 90, 2)
+	App.SRStop = U.Button(right, "Stop", "danger", function()
+		local rec = SR.Stop(App.SRName.Text)
+		App.SRName.Text = ""
+		App.SRSavedSig = nil
+		App.Flash(rec and ("Saved " .. rec.Name .. " (" .. U.Plural(#rec.Steps, "step") .. ")") or "Nothing was recorded", rec and T.Good or T.Sub)
+		pcall(App.PageUpdate.Strategy)
+	end, 90, 3)
+	App.SRStop.Visible = false
+	-- while a replay runs
+	App.SRPause = U.Button(right, "Pause", nil, function()
+		local P = SR.Play
+		if P and P.State == "paused" then SR.Resume() else SR.Pause() end
+		pcall(App.PageUpdate.Strategy)
+	end, 90, 4)
+	App.SRHalt = U.Button(right, "Stop replay", "danger", function()
+		SR.Halt()
+		App.Flash("Replay stopped", T.Sub)
+		pcall(App.PageUpdate.Strategy)
+	end, 110, 5)
+	App.SRPause.Visible, App.SRHalt.Visible = false, false
+	App.SRBarSet, App.SRBar = U.Progress(hero, { LayoutOrder = 2 })
+	App.SRBar.Visible = false
+	App.SRHint = U.Text({ Parent = hero, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 3 })
+	local cur = U.Panel(sc, 2, 4)
+	local sec = U.Section(cur, "This recording", 0)
+	App.SRCurTitle = sec:FindFirstChildWhichIsA("TextLabel")
+	App.SRSteps = U.Frame({ Parent = cur, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 })
+	U.List(Enum.FillDirection.Vertical, 2).Parent = App.SRSteps
+	local saved = U.Panel(sc, 3, 4)
+	U.Section(saved, "Saved strategies", 0)
+	App.OptionSwitch(saved, "Follow the waves", "On: no step before the wave it was recorded in. Off: every step as soon as you can afford it.", "ReplayWaves", 1)
+	App.SRSaved = U.Frame({ Parent = saved, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
+	U.List(Enum.FillDirection.Vertical, 4).Parent = App.SRSaved
+	U.Text({ Parent = saved, Text = "Play starts from the first step. Start it at the beginning of a match, on the map it was recorded on.", Font = T.Regular, TextSize = 12, TextColor3 = T.Muted,
+		TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 3 })
+	App.SRStepsRev, App.SRSavedSig = nil, nil
+end
+App.SR_HINT_REC = "Start at the beginning of a match. Every place, upgrade and sell is saved with its wave and cash. Auto-replace putting towers back isn't recorded; upgrades from the upgrade queue are. It saves as it goes, so a match that ends mid-recording keeps it."
+App.SR_HINT_PLAY = "Steps run in order. Each one waits for its wave and your cash, then is checked: a tower has to show up, a level has to go up. A step that can't be done is skipped after a while. Auto-replace still goes first."
+-- one recorded step. note: what's shown on the right instead of the wave and cash (replay status)
+function App.SRStepRow(parent, rec, s, order, state, note)
+	local now = state == "now"
+	local r = U.Frame({ Parent = parent, BackgroundColor3 = now and T.Accent or T.Raised, BackgroundTransparency = now and 0.82 or 0.6, Size = UDim2.new(1, 0, 0, 28), LayoutOrder = order })
+	U.Corner(7).Parent = r
+	local col = s.K == "place" and T.Good or (s.K == "sell" and T.Bad or T.AccentHi)
+	if state == "done" or state == "skipped" then col = T.Muted end
+	U.Text({ Parent = r, Text = "#" .. tostring(s.I), Font = T.Bold, TextSize = 12, TextColor3 = T.Muted, Position = UDim2.fromOffset(10, 0), Size = UDim2.new(0, 40, 1, 0) })
+	U.Text({ Parent = r, Text = SR.Describe(rec, s) .. (s.Start and "  (already placed)" or ""), Font = T.Font, TextSize = 12, TextColor3 = col, Position = UDim2.fromOffset(50, 0), Size = UDim2.new(1, -330, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd })
+	local right = note or ((s.Wave ~= nil and ("wave " .. tostring(s.Wave)) or "wave ?") .. (s.Cash and ("  ·  $" .. U.Short(s.Cash)) or ""))
+	local rc = state == "skipped" and T.Warn or (now and T.Text or (state == "done" and T.Muted or T.Sub))
+	local lbl = U.Text({ Parent = r, Text = right, Font = T.Regular, TextSize = 12, TextColor3 = rc, TextTruncate = Enum.TextTruncate.AtEnd,
+		TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 0), Size = UDim2.fromOffset(270, 28) })
+	return r, lbl
+end
+function App.SRRenderSteps()
+	for _, c in ipairs(App.SRSteps:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
+	App.SRNowLbl = nil
+	local P = SR.Play
+	if not SR.Recording and P then
+		-- the replay: the last few steps done, the one it's on, and what's next
+		App.SRCurTitle.Text = "REPLAY  ·  " .. string.upper(P.Rec.Name)
+		local rec, n = P.Rec, #P.Rec.Steps
+		local from, to = math.max(1, P.I - 3), math.min(n, P.I + 8)
+		local order = 0
+		for i = from, to do
+			local s = rec.Steps[i]
+			local state, note
+			if P.Skipped[i] then state, note = "skipped", "skipped: " .. P.Skipped[i]
+			elseif i < P.I then state, note = "done", "done"
+			elseif i == P.I and P.State ~= "done" then state = "now"
+			else state = "next" end
+			order += 1
+			local _, lbl = App.SRStepRow(App.SRSteps, rec, s, order, state, note)
+			if state == "now" then App.SRNowLbl = lbl end
+		end
+		if to < n then
+			order += 1
+			U.Text({ Parent = App.SRSteps, Text = "+" .. U.Plural(n - to, "more step"), Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, Size = UDim2.new(1, 0, 0, 22), Position = UDim2.fromOffset(10, 0), LayoutOrder = order })
+		end
+		return
+	end
+	App.SRCurTitle.Text = "THIS RECORDING"
+	local rec = SR.Rec
+	if not rec or #rec.Steps == 0 then
+		U.Empty(App.SRSteps, SR.Recording and "Waiting for your first move" or "Nothing recorded yet", SR.Recording and "Place a tower and it shows up here." or "Press Record, then play as usual.", 1, 80)
+	else
+		-- newest steps first (up to 40)
+		for i = #rec.Steps, math.max(1, #rec.Steps - 39), -1 do App.SRStepRow(App.SRSteps, rec, rec.Steps[i], #rec.Steps - i + 1) end
+	end
+end
+App.PageUpdate.Strategy = function()
+	local rec, P = SR.Rec, SR.Play
+	local playing = SR.Playing()
+	App.SRRec.Visible = not SR.Recording and not playing
+	App.SRStop.Visible = SR.Recording
+	App.SRName.Visible = not playing
+	App.SRPause.Visible, App.SRHalt.Visible = playing, playing
+	App.SRBar.Visible = P ~= nil and not SR.Recording
+	App.SRHint.Text = (P and not SR.Recording) and App.SR_HINT_PLAY or App.SR_HINT_REC
+	if SR.Recording and rec then
+		local secs = math.floor(os.clock() - rec.Started)
+		App.SRDot.BackgroundColor3 = T.Bad
+		App.SRTitle.Text = string.format("Recording  ·  %s  ·  %d:%02d", U.Plural(#rec.Steps, "step"), secs // 60, secs % 60)
+		App.SRSub.Text = "Map: " .. rec.Map .. ((#SR.Pending > 0) and ("  ·  matching " .. U.Plural(#SR.Pending, "new tower")) or "")
+	elseif P then
+		local n = #P.Rec.Steps
+		local at = math.min(P.I, n)
+		App.SRBarSet((P.I - 1) / n, P.State == "done" and T.Good or (P.State == "running" and T.Accent or T.Muted))
+		local skipped = P.SkipCount > 0 and ("  ·  " .. P.SkipCount .. " skipped") or ""
+		if playing then
+			App.SRDot.BackgroundColor3 = P.State == "paused" and T.Warn or T.Good
+			App.SRPause.Text = P.State == "paused" and "Resume" or "Pause"
+			App.SRTitle.Text = string.format("%s  ·  step %d of %d%s", P.State == "paused" and "Replay paused" or "Replaying", at, n, skipped)
+			App.SRSub.Text = P.Rec.Name .. "  ·  " .. tostring(P.Why or "")
+		else
+			App.SRDot.BackgroundColor3 = P.State == "done" and T.Good or T.Muted
+			App.SRTitle.Text = (P.State == "done" and "Replay finished" or "Replay stopped") .. "  ·  " .. U.Plural(P.Done, "step") .. " done" .. skipped
+			App.SRSub.Text = P.Rec.Name .. "  ·  map: " .. SR.MapName()
+		end
+		if App.SRNowLbl then App.SRNowLbl.Text = tostring(P.Why or "") end
+	else
+		App.SRDot.BackgroundColor3 = T.Muted
+		App.SRTitle.Text = "Not recording"
+		App.SRSub.Text = "Map: " .. SR.MapName()
+	end
+	local rev = (SR.Rev or 0) .. "|" .. tostring(rec) .. "|" .. tostring(P) .. "|" .. (SR.PlayRev or 0) .. "|" .. tostring(SR.Recording)
+	if App.SRStepsRev ~= rev then
+		App.SRStepsRev = rev
+		App.SRRenderSteps()
+		if P and App.SRNowLbl then App.SRNowLbl.Text = tostring(P.Why or "") end
+	end
+	SR.Load()
+	local keys = {}
+	for _, r in ipairs(SR.Saved) do table.insert(keys, r.Name .. #r.Steps) end
+	local sig = table.concat(keys, "|")
+	if sig ~= App.SRSavedSig then
+		App.SRSavedSig = sig
+		for _, c in ipairs(App.SRSaved:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
+		if #SR.Saved == 0 then
+			U.Empty(App.SRSaved, "No saved strategies", "Record a match and it's saved here.", 1, 80)
+		end
+		for i, r in ipairs(SR.Saved) do
+			local row = U.Frame({ Parent = App.SRSaved, BackgroundColor3 = T.Raised, BackgroundTransparency = 0.5, Size = UDim2.new(1, 0, 0, 48), LayoutOrder = i })
+			U.Corner(10).Parent = row
+			U.Text({ Parent = row, Text = r.Name, Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(12, 7), Size = UDim2.new(1, -190, 0, 17), TextTruncate = Enum.TextTruncate.AtEnd })
+			local places, ups, sells = 0, 0, 0
+			for _, s in ipairs(r.Steps) do
+				if s.K == "place" then places += 1 elseif s.K == "upgrade" then ups += 1 elseif s.K == "sell" then sells += 1 end
+			end
+			U.Text({ Parent = row, Text = string.format("%s  ·  %s, %s, %s  ·  up to wave %s", tostring(r.Map), U.Plural(places, "tower"), U.Plural(ups, "upgrade"), U.Plural(sells, "sell"), tostring(r.Waves or "?")),
+				Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(12, 25), Size = UDim2.new(1, -190, 0, 15), TextTruncate = Enum.TextTruncate.AtEnd })
+			local armedPlay = 0
+			local play = U.Button(row, "Play", "primary", function()
+				local differs, now = SR.MapDiffers(r)
+				if differs and os.clock() - armedPlay > 3 then
+					armedPlay = os.clock()
+					App.Flash("Recorded on " .. tostring(r.Map) .. ", this is " .. tostring(now) .. ". Click Play again to play it anyway", T.Warn)
+					return
+				end
+				local ok, why = SR.Begin(r)
+				if not ok then App.Flash("Can't replay: " .. tostring(why), T.Warn) return end
+				App.Flash("Replaying " .. r.Name, T.Good)
+				pcall(App.PageUpdate.Strategy)
+			end, 64, nil)
+			play.Position = UDim2.new(1, -160, 0.5, -15)
+			local armed = 0
+			local del = U.Button(row, "Delete", "danger", function()
+				if SR.Play and SR.Play.Rec == r and SR.Playing() then App.Flash("Stop the replay before deleting it", T.Warn) return end
+				if os.clock() - armed > 3 then
+					armed = os.clock()
+					App.Flash("Click Delete again to delete " .. r.Name, T.Warn)
+					return
+				end
+				SR.Delete(r)
+				App.SRSavedSig = nil
+				App.Flash("Deleted " .. r.Name, T.Sub)
+				pcall(App.PageUpdate.Strategy)
+			end, 76, nil)
+			del.Position = UDim2.new(1, -88, 0.5, -15)
+		end
+	end
+end
+
+--// ==========================================================
 --// PAGE: MATCH
 --// ==========================================================
 App.PM = App.ScrollPage("Match", "Match", "What Eleven reads from the game right now.")
@@ -5031,6 +5828,24 @@ function App.HudRow(order, title, key)
 end
 App.HudAR = App.HudRow(2, "Auto-replace", "AutoReplace")
 App.HudAB = App.HudRow(3, "Auto-ability", "AutoAbility")
+-- strategy: shown only while recording or replaying. Clicking it pauses or resumes a replay
+do
+	local row = U.Text({ Class = "TextButton", Parent = App.HudCard, Text = "", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 4, Visible = false })
+	U.List(Enum.FillDirection.Vertical, 3).Parent = row
+	local top = U.Frame({ Parent = row, Size = UDim2.new(1, 0, 0, 18), LayoutOrder = 1 })
+	local dot = U.Frame({ Parent = top, BackgroundColor3 = T.Muted, BackgroundTransparency = 0, Position = UDim2.new(0, 0, 0.5, -3.5), Size = UDim2.fromOffset(7, 7) })
+	U.Corner(UDim.new(1, 0)).Parent = dot
+	local title = U.Text({ Parent = top, Text = "Strategy", Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(15, 0), Size = UDim2.new(1, -15, 1, 0) })
+	local value = U.Text({ Parent = row, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextWrapped = true, Size = UDim2.new(1, -15, 0, 15), Position = UDim2.fromOffset(15, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
+	U.Pad(0, 0, 0, 15).Parent = value
+	row.MouseButton1Click:Connect(function()
+		local P = SR.Play
+		if not SR.Playing() then return end
+		if P.State == "paused" then SR.Resume() else SR.Pause() end
+		pcall(App.UpdateHud)
+	end)
+	App.HudSR = { Row = row, Dot = dot, Title = title, Value = value }
+end
 U.Text({ Parent = App.HudCard, Text = "Click a row to switch it  ·  drag the top to move", Font = T.Regular, TextSize = 11, TextColor3 = T.Muted, Size = UDim2.new(1, 0, 0, 14), LayoutOrder = 9 })
 function App.ClampHud()
 	local cam = workspace.CurrentCamera
@@ -5104,6 +5919,21 @@ function App.UpdateHud()
 			App.HudAR.Value.Text = string.format("On  ·  %d replaced  ·  %d upgrades", AR.Stats.Replaced, AR.Stats.Upgrades)
 			App.HudAR.Dot.BackgroundColor3 = T.Good
 		end
+	end
+	-- strategy recorder / replay
+	local P = SR.Play
+	if SR.Recording and SR.Rec then
+		App.HudSR.Row.Visible = true
+		App.HudSR.Title.Text = "Recording"
+		App.HudSR.Dot.BackgroundColor3 = T.Bad
+		App.HudSR.Value.Text = U.Plural(#SR.Rec.Steps, "step") .. " so far"
+	elseif SR.Playing() then
+		App.HudSR.Row.Visible = true
+		App.HudSR.Title.Text = P.State == "paused" and "Replay paused" or "Replaying"
+		App.HudSR.Dot.BackgroundColor3 = P.State == "paused" and T.Warn or T.Good
+		App.HudSR.Value.Text = string.format("Step %d of %d  ·  %s", math.min(P.I, #P.Rec.Steps), #P.Rec.Steps, tostring(P.Why or ""))
+	else
+		App.HudSR.Row.Visible = false
 	end
 	-- abilities: how many fired, and when the next one is ready
 	if not Cfg.AutoAbility then
@@ -5432,6 +6262,15 @@ function App.Report()
 		table.insert(out, string.format("  %d. %s #%s  %s -> %s  (%s)", i, q.Name, tostring(q.Hash), cur and tostring(cur.Level) or "?", UQ.Text(q.Target), tostring(q.Why)))
 	end
 	table.insert(out, "")
+	local P = SR.Play
+	table.insert(out, string.format("STRATEGY  recording=%s  saved=%d  follow-waves=%s  place-call=%s  sell-call=%s", tostring(SR.Recording), #SR.Saved, tostring(Cfg.ReplayWaves),
+		AR.Tpl and "learned" or (AR.DefaultTpl() and "default" or "none"), AR.SellTpl and "learned" or (AR.SellCall() and "default" or "none")))
+	if SR.Rec then table.insert(out, string.format("  recording %s: %d steps, %d waiting to match", tostring(SR.Rec.Map), #SR.Rec.Steps, #SR.Pending)) end
+	if P then
+		table.insert(out, string.format("  replay %s: %s, step %d of %d, %d done, %d skipped  (%s)", P.Rec.Name, P.State, P.I, #P.Rec.Steps, P.Done, P.SkipCount, tostring(P.Why)))
+		for i, why in pairs(P.Skipped) do table.insert(out, string.format("    skipped %d: %s", i, why)) end
+	end
+	table.insert(out, "")
 	table.insert(out, "WAVE SOURCES" .. (Cfg.WaveSource and ("  (pinned: " .. Cfg.WaveSource .. ")") or ""))
 	for _, c in ipairs(Tele.WaveCands) do
 		local ok, v = pcall(c.Get)
@@ -5587,6 +6426,8 @@ function App.Tick()
 	App.NavDot("Auto-replace", Cfg.AutoReplace and T.Good or T.Muted)
 	App.NavDot("Abilities", Cfg.AutoAbility and T.Good or T.Muted)
 	App.NavBadge("Upgrades", #UQ.List > 0 and tostring(#UQ.List) or nil, (#UQ.List > 0 and Cfg.UpgradeQueue) and T.Accent or nil)
+	App.NavDot("Strategy", SR.Recording and T.Bad or (SR.Playing() and (SR.Play.State == "paused" and T.Warn or T.Good)) or nil)
+	pcall(SR.Autosave)
 	local nC = AR.Count(D.Containers)
 	local hasList = Hash.HasList()
 	App.SideList.Dot.BackgroundColor3 = (hasList and Hash.Stats.Live > 0) and T.Good or (nC > 0 and T.Warn or T.Bad)
@@ -5627,6 +6468,7 @@ function App.Beat()
 		if not ok then Con.Log("WARN", "sync: " .. tostring(err)) end
 		ok, err = pcall(AR.Track)
 		if not ok then Con.Log("WARN", "auto-replace: " .. tostring(err)) end
+		if SR.Recording then pcall(SR.Track) end
 	end
 end
 On(S.RunService.Heartbeat, function()
@@ -5649,13 +6491,14 @@ G.Eleven = {
 		G.ElevenCapture = nil
 		G.ElevenWatch = nil
 		for _, q in ipairs(AR.Queue) do q.Cancelled = true end
+		if SR.Recording then pcall(SR.Stop) end
 		pcall(App.Unfocus)
 		pcall(Store.Flush)
 		for _, t in pairs(App.Tags) do pcall(function() t.Gui:Destroy() end) end
 		for _, g in ipairs({ App.Root, App.ToastGui, App.Hud, App.World }) do pcall(function() g:Destroy() end) end
 		print("[Eleven] unloaded")
 	end,
-	Hash = Hash, Registry = Reg, Containers = D.Containers, Version = VERSION, AR = AR, AB = AB, App = App, Con = Con, Cfg = Cfg, Tele = Tele, D = D, UQ = UQ,
+	Hash = Hash, Registry = Reg, Containers = D.Containers, Version = VERSION, AR = AR, AB = AB, App = App, Con = Con, Cfg = Cfg, Tele = Tele, D = D, UQ = UQ, SR = SR,
 }
 
 App.Root.Parent = App.Host
@@ -5697,6 +6540,7 @@ task.delay(0.6, function() App.Flash("Eleven " .. VERSION .. " is ready. " .. Cf
 task.delay(1.5, function() if Live.Alive then Hash.DeepScan(true) end end)
 task.spawn(function() if Live.Alive then AR.ScanLoadout() end end)
 task.spawn(UQ.Loop)
+task.spawn(SR.PlayLoop)
 -- the game fills in / changes the loadout slots on you: pick that up straight away
 On(LP.AttributeChanged, function(attr)
 	if string.match(attr, "^Loadout") then

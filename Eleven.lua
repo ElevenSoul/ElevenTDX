@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.0.1"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.0.2"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
 if G.PrismHolo and G.PrismHolo.Unload then pcall(G.PrismHolo.Unload) end  -- old name
@@ -299,6 +299,60 @@ function U.Ago(t)
 	if d < 60 then return math.floor(d) .. "s" end
 	if d < 3600 then return math.floor(d / 60) .. "m" end
 	return math.floor(d / 3600) .. "h"
+end
+
+-- where Eleven's windows go: the executor's hidden folder, else CoreGui, else PlayerGui
+function App.Parent()
+	if typeof(gethui) == "function" then
+		local ok, h = pcall(gethui)
+		if ok and typeof(h) == "Instance" then return h end
+	end
+	local probe = Instance.new("Folder")
+	local ok = pcall(function() probe.Parent = S.CoreGui end)
+	probe:Destroy()
+	if ok then return S.CoreGui end
+	return LP:WaitForChild("PlayerGui")
+end
+
+--// ==========================================================
+--// LOBBY  (TDX's lobby and its matches are different places)
+--// ==========================================================
+-- Eleven only has work to do in a match. In the lobby it doesn't load: it just says where you are.
+-- Any other place (a match, a new mode) loads as normal.
+local PLACE = { Lobby = 9503261072, Match = 11739766412 }
+if game.PlaceId == PLACE.Lobby then
+	local msg = "Eleven only runs in a match, so it didn't load here. Run it again once you're in one."
+	print("[Eleven] " .. VERSION .. "  ·  " .. msg)
+	local shown = pcall(function()
+		local host = App.Parent()
+		local old = host:FindFirstChild("ElevenLobby")
+		if old then old:Destroy() end
+		local gui = U.New("ScreenGui", { Name = "ElevenLobby", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 62 })
+		local col = T.Accent
+		local f = U.Frame({ Parent = gui, BackgroundColor3 = T.Card, BackgroundTransparency = 0.04, AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, 360, 0, 16), Size = UDim2.fromOffset(330, 62), ClipsDescendants = true })
+		U.Corner(12).Parent = f
+		U.Stroke(0.88).Parent = f
+		local logo = U.Frame({ Parent = f, BackgroundColor3 = col, BackgroundTransparency = 0, Position = UDim2.new(0, 14, 0.5, -15), Size = UDim2.fromOffset(30, 30) })
+		U.Corner(9).Parent = logo
+		U.Text({ Parent = logo, Text = "11", Font = T.Black, TextSize = 14, TextColor3 = T.White, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.fromScale(1, 1) })
+		U.Text({ Parent = f, Text = "Eleven  ·  In the lobby", Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(56, 10), Size = UDim2.new(1, -70, 0, 16) })
+		U.Text({ Parent = f, Text = msg, Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top,
+			Position = UDim2.fromOffset(56, 28), Size = UDim2.new(1, -70, 0, 30) })
+		local bar = U.Frame({ Parent = f, BackgroundColor3 = col, BackgroundTransparency = 0.3, AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 2) })
+		gui.Parent = host
+		U.Tween(f, 0.35, { Position = UDim2.new(1, -16, 0, 16) }, Enum.EasingStyle.Back)
+		U.Tween(bar, 8, { Size = UDim2.new(0, 0, 0, 2) }, Enum.EasingStyle.Linear)
+		task.delay(8, function()
+			U.Tween(f, 0.3, { Position = UDim2.new(1, 360, 0, 16) })
+			task.wait(0.35)
+			gui:Destroy()
+		end)
+	end)
+	if not shown then
+		pcall(function() S.StarterGui:SetCore("SendNotification", { Title = "Eleven", Text = msg, Duration = 8 }) end)
+	end
+	return
 end
 --// ==========================================================
 --// TOWER GEOMETRY / OWNERSHIP
@@ -2469,20 +2523,9 @@ function App.Own(o)
 	end
 	return false
 end
-function App.Parent()
-	if typeof(gethui) == "function" then
-		local ok, h = pcall(gethui)
-		if ok and typeof(h) == "Instance" then return h end
-	end
-	local probe = Instance.new("Folder")
-	local ok = pcall(function() probe.Parent = S.CoreGui end)
-	probe:Destroy()
-	if ok then return S.CoreGui end
-	return LP:WaitForChild("PlayerGui")
-end
 App.Host = App.Parent()
 do
-	local OLD = { Eleven = 1, ElevenHud = 1, ElevenToasts = 1, ElevenWorld = 1, ElevenTag = 1, PrismHolo = 1, PrismHoloWorld = 1, PrismTag = 1, PrismHUD = 1 }
+	local OLD = { Eleven = 1, ElevenLobby = 1, ElevenHud = 1, ElevenToasts = 1, ElevenWorld = 1, ElevenTag = 1, PrismHolo = 1, PrismHoloWorld = 1, PrismTag = 1, PrismHUD = 1 }
 	for _, old in ipairs(App.Host:GetChildren()) do if OLD[old.Name] then pcall(function() old:Destroy() end) end end
 end
 App.Root = U.New("ScreenGui", { Name = "Eleven", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 60 })

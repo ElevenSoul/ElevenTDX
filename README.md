@@ -10,7 +10,7 @@ Run this in your executor while in TDX:
 loadstring(game:HttpGet("https://raw.githubusercontent.com/ElevenSoul/ElevenTDX/main/Eleven.lua"))()
 ```
 
-It always loads the newest version. Right after an update, GitHub can serve the old copy for a few minutes. Press **RightShift** to show or hide the window and **End** to unload Eleven. Your settings are saved in `Eleven.json` in your executor's workspace folder, so updates don't reset them.
+Run it in a match, not the lobby: in the lobby Eleven doesn't load and only shows a notification saying you're in the lobby. It always loads the newest version. Right after an update, GitHub can serve the old copy for a few minutes. Press **RightShift** to show or hide the window and **End** to unload Eleven. Your settings are saved in `Eleven.json` in your executor's workspace folder, so updates don't reset them.
 
 ## The window
 
@@ -31,6 +31,12 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.0.2
+Lobby detection. Not tested in a live match yet.
+
+**New**
+- **Lobby:** Eleven only loads in a match. Run it in the lobby (place 9503261072) and it doesn't start anything, no remote hook, no tower scan, no window. It just shows a notification that you're in the lobby for 8 seconds. Every other place, including the match place 11739766412, loads as before. The place IDs are the `PLACE` line near the top of `Eleven.lua`.
 
 ### 1.0.1
 Fixes the game not loading its data when Eleven runs from auto-execute or the moment you join. Not tested in a live match yet.

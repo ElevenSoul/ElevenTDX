@@ -41,6 +41,15 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
 
+### 1.8.1
+Fixes renaming profiles.
+
+**Fixed**
+- **Renaming a profile was buggy:** the Profiles page redrew itself twice a second, so the name box was thrown away while you typed, half-typed names got saved, and the second press of Delete was forgotten. The page now only redraws when something changed, and never while you're typing a name or notes.
+- After a rename the card updates in place, so the click that took you out of the name box isn't lost.
+- The name box now looks like a box while you edit it and selects the old name, so you can type straight over it. **Esc** puts the old name back, and an empty name isn't saved.
+- A rename or new profile made in another Roblox window shows up within 2 seconds.
+
 ### 1.8.0
 Profiles. Tested in a test copy of TDX, not in a live match yet.
 

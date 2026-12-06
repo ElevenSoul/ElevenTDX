@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.8.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.8.1"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 -- one copy at a time: auto-execute and the copy queued for a teleport can both start Eleven in the same server.
 -- The second one to arrive while the first is still starting leaves it alone
@@ -8203,7 +8203,6 @@ function App.ProfCard(e, order, idx)
 	end
 	-- name, dates, where it's in use
 	local head = U.Frame({ Parent = card, Size = UDim2.new(1, 0, 0, 40), LayoutOrder = 1 })
-	U.Avatar(head, U.Initials(e.Name), col, 40)
 	local pills = U.Frame({ Parent = head, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(0, 240, 0, 20) })
 	U.List(Enum.FillDirection.Horizontal, 6, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center).Parent = pills
 	if isCur then U.Pill(pills, "IN USE", T.Good, 9) end
@@ -8214,22 +8213,49 @@ function App.ProfCard(e, order, idx)
 			U.Pill(pills, uid == Prof.UserKey() and "This account" or ("@" .. tostring(idx.Names[uid] or uid)), T.Info, n)
 		end
 	end
+	local _, initials = U.Avatar(head, U.Initials(e.Name), col, 40)
 	local nameBox = U.New("TextBox", {
 		Parent = head, Text = e.Name, PlaceholderText = "Name", PlaceholderColor3 = T.Muted, Font = T.Bold, TextSize = 15, TextColor3 = T.Text,
-		TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false, BackgroundTransparency = 1, BorderSizePixel = 0,
-		Position = UDim2.fromOffset(52, 0), Size = UDim2.new(1, -300, 0, 20), TextTruncate = Enum.TextTruncate.AtEnd,
-	})
+		TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false, BackgroundColor3 = T.Raised, BackgroundTransparency = 1, BorderSizePixel = 0,
+		Position = UDim2.fromOffset(46, -2), Size = UDim2.new(1, -290, 0, 24), ClipsDescendants = true,
+	}, { U.Corner(6), U.Pad(0, 6, 0, 6) })
+	local nameSt = U.Stroke(1)
+	nameSt.Parent = nameBox
 	App.ProfNames[e.Id] = nameBox
-	nameBox.FocusLost:Connect(function()
-		if nameBox.Text == e.Name then return end
+	local gen = App.ProfGen
+	nameBox.Focused:Connect(function()
+		nameBox.BackgroundTransparency = 0
+		nameSt.Color = T.Accent
+		nameSt.Transparency = 0.2
+		pcall(function()
+			nameBox.CursorPosition = #nameBox.Text + 1
+			nameBox.SelectionStart = 1
+		end)
+	end)
+	nameBox.FocusLost:Connect(function(_, input)
+		nameBox.BackgroundTransparency = 1
+		nameSt.Transparency = 1
+		if gen ~= App.ProfGen or not nameBox.Parent then return end   -- the page was redrawn: nothing to save from this box
+		local okK, key = pcall(function() return input.KeyCode end)
+		local esc = okK and key == Enum.KeyCode.Escape
+		if esc or nameBox.Text == e.Name then
+			nameBox.Text = e.Name
+			return
+		end
 		local name, why = Prof.Rename(e.Id, nameBox.Text)
 		if not name then
 			nameBox.Text = e.Name
 			App.Flash(why or "Couldn't rename it", T.Warn)
 			return
 		end
+		-- update this card in place (redrawing would eat the click that took the cursor out of the box)
+		e.Name = name
+		nameBox.Text = name
+		initials.Text = U.Initials(name)
+		App.ProfDrawn = App.ProfSig(Prof.Idx)
+		pcall(App.PaintProfLabel)
+		if App.SetProfRow then pcall(App.SetProfRow) end
 		App.Flash("Renamed to " .. name, T.Good)
-		App.RenderProfiles()
 	end)
 	local runs = U.Plural(e.Uses, "start") .. "  ·  " .. U.Plural(e.Matches, "match", "matches")
 	U.Text({
@@ -8254,11 +8280,13 @@ function App.ProfCard(e, order, idx)
 	notes.Focused:Connect(function() U.Tween(nst, 0.15, { Color = T.Accent, Transparency = 0.2 }) end)
 	notes.FocusLost:Connect(function()
 		U.Tween(nst, 0.2, { Color = T.White, Transparency = 0.9 })
+		if gen ~= App.ProfGen or not notes.Parent then return end
 		if notes.Text == (e.Notes or "") then return end
 		local saved = Prof.SetNotes(e.Id, notes.Text)
 		if saved then
 			e.Notes = saved
 			if notes.Text ~= saved then notes.Text = saved end
+			App.ProfDrawn = App.ProfSig(Prof.Idx)
 			App.Flash("Notes saved", T.Sub)
 		end
 	end)
@@ -8289,19 +8317,51 @@ function App.ProfCard(e, order, idx)
 	end
 	return card
 end
-function App.RenderProfiles()
+-- what the page shows; it's only redrawn when this changes
+function App.ProfSig(idx)
+	local parts = { Prof.Cur, tostring(Cfg.AutoReplace), tostring(Cfg.AutoAbility), tostring(Cfg.AutoSkip), tostring(Cfg.SkipMode),
+		tostring(Cfg.AutoJoin), tostring(Cfg.JoinPick), tostring(Cfg.Accent) }
+	for _, e in ipairs(idx.List) do
+		table.insert(parts, table.concat({ e.Id, e.Name, e.Notes or "", e.Created, e.LastUsed, e.Uses, e.Matches }, ","))
+	end
+	local links = {}
+	for uid, id in pairs(idx.Accounts) do table.insert(links, uid .. "=" .. id .. "=" .. tostring(idx.Names[uid])) end
+	table.sort(links)
+	table.insert(parts, table.concat(links, ","))
+	return table.concat(parts, "|")
+end
+function App.ProfTyping()
+	local ok, box = pcall(function() return S.UserInputService:GetFocusedTextBox() end)
+	return ok and box ~= nil and box:IsDescendantOf(App.PPr.Frame)
+end
+-- every refresh of the page: look at the file every 2 seconds (another Roblox window may change it), redraw only if
+-- something changed, and never while you're typing a name or notes
+function App.RefreshProfiles()
+	if App.ProfTyping() then return end
+	local idx = Prof.Idx
+	if os.clock() - (App.ProfReadAt or -99) >= 2 then
+		idx = Prof.Read()
+		App.ProfReadAt = os.clock()
+	end
+	if idx and App.ProfSig(idx) == App.ProfDrawn then return end
+	App.RenderProfiles(idx)
+end
+function App.RenderProfiles(idx)
+	App.ProfGen = (App.ProfGen or 0) + 1
 	App.ProfNames = {}
 	for _, ch in ipairs(App.ProfList:GetChildren()) do if ch:IsA("GuiObject") then ch:Destroy() end end
-	local idx = Prof.Read()
+	idx = idx or Prof.Read()
 	Prof.Idx = idx
-	if not Prof.Find(idx, Prof.Cur) then   -- deleted from another window: keep showing it until Eleven starts again
-		table.insert(idx.List, { Id = Prof.Cur, Name = "Profile", Notes = "", Created = os.time(), LastUsed = os.time(), Uses = 1, Matches = 0 })
-	end
+	App.ProfReadAt = os.clock()
+	App.ProfDrawn = App.ProfSig(idx)
 	if not Store.Can then
 		U.Empty(App.ProfList, "Profiles need file saving", "This executor has no writefile, so Eleven can't keep more than one profile.", 1)
 	end
 	-- the one in use first, then the most recently used
 	local list = table.clone(idx.List)
+	if not Prof.Find(idx, Prof.Cur) then   -- deleted from another window: keep showing it until Eleven starts again
+		table.insert(list, { Id = Prof.Cur, Name = "Profile", Notes = "", Created = os.time(), LastUsed = os.time(), Uses = 1, Matches = 0 })
+	end
 	table.sort(list, function(a, b)
 		if (a.Id == Prof.Cur) ~= (b.Id == Prof.Cur) then return a.Id == Prof.Cur end
 		if a.LastUsed ~= b.LastUsed then return a.LastUsed > b.LastUsed end
@@ -8317,7 +8377,7 @@ function App.RenderProfiles()
 	if App.SetProfRow then pcall(App.SetProfRow) end
 end
 App.ProfNames = {}
-App.PageUpdate.Profiles = App.RenderProfiles
+App.PageUpdate.Profiles = App.RefreshProfiles
 pcall(App.RenderProfiles)
 
 --// ==========================================================

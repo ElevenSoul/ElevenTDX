@@ -21,12 +21,12 @@ Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in a
 - **Upgrades**: the upgrade queue. Line up towers and the levels you want, and Eleven buys them as soon as you can afford them.
 - **Strategy** (beta): record a match (every place, upgrade and sell, with its wave and cash), play a saved strategy back in another match, and share strategies with friends as a code.
 - **Match** and **Players**: the match right now, auto skip, your cash goals, and everyone in your server.
-- **Settings**: accent colour, interface size, tags, glow, status card, notifications, keys, troubleshooting and reset.
+- **Settings**: **Back to the lobby**, accent colour, interface size, tags, glow, status card, notifications, keys, troubleshooting and reset.
 - **About**: version, what your executor supports, and **Copy report**.
 
 In the lobby the window only has the pages that make sense there:
 
-- **Auto join**: teach Eleven how you start a match once, then it joins for you after a short countdown.
+- **Auto join** (beta): pick Matchmaking, Party or Solo and a mode, and Eleven joins for you after a short countdown. Teach it once, or use a join someone shared as a code.
 - **Strategy** (beta): look at, share and import strategies. Recording and playing need a match.
 - **Settings** and **About**.
 
@@ -39,6 +39,23 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.6.0
+Auto join through Play Group, sharing what you taught, and a Back to the lobby button. Tested in a test copy of the TDX lobby, not in the live game yet.
+
+**New**
+- **Play Group is now the main way to join.** The Auto join page has a **Play** choice: **Matchmaking**, **Party** or **Solo**. Matchmaking · Easy is picked by default. The list under it shows the Play Group modes (Easy, Intermediate, Elite, Expert, Tower Battles Part 2), and you can teach any other mode by typing its name as the game shows it, for example "Halloween 2026".
+- **Teaching Play Group:** press **Teach** next to the mode, then do it in the game: Play Group, the Matchmaking or Party tab, Change mode, the mode, then Start Game. Press **Done** once you've pressed Start Game, or let the teleport finish it (you have two minutes).
+  - The game can need a few calls in a row (make a group, set the mode, start), so Eleven keeps every call you made, in order, with the same pauses, and sends them again the same way.
+  - Left out: things the game sends all the time, mouse and chat, double clicks, leaving, and anything that buys, gifts, trades or invites.
+  - If the game hands back an id (a group id), Eleven uses the new one each time instead of the old one. Your own player, name and UserId are saved as "you", so a taught join works for anyone.
+  - As with Solo, teaching one difficulty works out the other three when the game sends the mode by name, and Party from Matchmaking (or the other way round) when it sends that by name too. Anything you teach by hand always wins over one that was worked out.
+  - **Cancel** while teaching keeps what you had before.
+- **Matchmaking waits longer:** finding 3 other players takes a while, so Eleven waits 3 minutes for the teleport before trying again (30 seconds for Party and Solo). The status shows "looking for players (try 1 of 3, next in 2:41)".
+- **Share what you taught:** **Copy code** copies everything you've taught as one code (it starts with `ELEVENJOIN1:`). Whoever pastes it in the box and presses **Import** can join without teaching. Every call in a code is checked first, and only game remote calls are allowed.
+- **Joins built into Eleven:** codes added to Eleven itself show as "built into Eleven", so players can use auto join without teaching anything. Teaching your own replaces a built-in one, and Forget brings it back.
+- **Back to the lobby** (Settings → This match): leaves the match and takes you to the TDX lobby, where Eleven starts again. Press it twice, so a stray click doesn't end your match.
+- **Beta tag** on Auto join, in the sidebar and on the page title.
 
 ### 1.5.0
 Lobby mode and auto join, the first part of full automation (map voting and the match loop come next). Tested in a test copy of the TDX lobby, not in the live game yet.

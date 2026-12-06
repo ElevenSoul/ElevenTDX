@@ -17,7 +17,7 @@ Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in a
 - **Overview**: wave, cash, base health and your towers at a glance, auto-replace and auto-ability with their switches, recent activity, and whether Eleven found the game's tower list and remotes.
 - **Towers**: your towers with level, health and stats. Sort by hash, name, level or stats, search by name or `#hash`, and click a row to open the inspector.
 - **Loadout**: your loadout towers and which ones auto-replace may place.
-- **Auto-replace** and **Abilities**: the switches, this session's numbers and what's waiting and why.
+- **Auto-replace** and **Abilities**: the switches, this session's numbers and what's waiting and why. Abilities you aim (Goo Gunner, airstrikes) are taught once on the Abilities page, then aimed for you.
 - **Upgrades**: the upgrade queue. Line up towers and the levels you want, and Eleven buys them as soon as you can afford them.
 - **Strategy** (beta): record a match (every place, upgrade and sell, with its wave and cash), play a saved strategy back in another match, and share strategies with friends as a code.
 - **Match** and **Players**: the match right now, auto skip, your cash goals, and everyone in your server with their loadout as tower pictures.
@@ -40,6 +40,24 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.9.0
+Aimed abilities. Tested in a test copy of TDX with a made-up Goo Gunner, not in a live match yet.
+
+**New**
+- **Auto-ability now uses abilities you have to aim**, like Goo Gunner's or an airstrike. Before, it skipped them. Abilities aimed at the path, at the ground, at an enemy or at a tower all work. Abilities that move, turn or directly control a tower stay manual.
+- **Teach it once:** on the Abilities page an aimed ability shows **Teach**. Press it, then use the ability by hand once and aim it like normal. Eleven's window moves out of the way while you do, and its bar says what to do. Eleven keeps the call the game sends, with where the tower, the spot and the game's clock go in it. One teach per ability, shared by every profile.
+- **Pick where it aims**, per ability, on its row:
+  - **Biggest group**: the middle of the most enemies close together. This is the default.
+  - **First enemy**: the enemy closest to the end of the path.
+  - **Same spot**: always where you aimed when you taught it. Good for a chokepoint.
+  - **Strongest**: for abilities aimed at an enemy, the one with the most health.
+  Spots for path abilities are put on the path. Only enemies inside the tower's range count, when the game says what the range is. It only fires while there are enemies.
+- **Enemies and the path:** Eleven now reads the enemies on the map (from the game's own enemy list or its enemy folder) and the map's path, to work out who's in front and where the groups are.
+- **Several towers with the same aimed ability take turns**, like other chained abilities.
+- **If the game turns it down twice in a row**, Eleven stops that ability, shows **stopped** on its row and asks you to teach it again.
+- **Backup when the game's call can't be seen** (an executor without a remote hook): Eleven keeps the spot you clicked while teaching, and later presses the ability and clicks the spot on your screen for you. The spot has to be on screen and not behind Eleven's window.
+- Copy report has an **AIMED** line: how many enemies Eleven sees and where from, the path it found, and each taught ability.
 
 ### 1.8.1
 Fixes renaming profiles.

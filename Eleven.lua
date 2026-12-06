@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.8.1"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.9.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 -- one copy at a time: auto-execute and the copy queued for a teleport can both start Eleven in the same server.
 -- The second one to arrive while the first is still starting leaves it alone
@@ -43,7 +43,7 @@ local LP = S.Players.LocalPlayer
 local Live = { Conns = {}, Alive = true, Start = os.clock() }
 -- this script itself, so switching profiles can start it again in the same server (see App.Restart)
 if type(debug) == "table" and type(debug.info) == "function" then Live.Main = debug.info(1, "f") end
-local Con, Hash, D, Reg, Tele, App, AR, AB, UQ, SR, VS, AJ = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
+local Con, Hash, D, Reg, Tele, App, AR, AB, UQ, SR, VS, AJ, AA = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
 local function On(sig, fn) local c = sig:Connect(fn) table.insert(Live.Conns, c) return c end
 -- what Eleven costs: its own work each frame (ms) and the requests it sends the game, over the last minute.
 -- Shown on the About page and in Copy Report.
@@ -87,17 +87,19 @@ local Cfg = {
 	Accent = "Iris", UIScale = 1, Toasts = true, Sort = "Hash", Zoomed = false, UpgradeQueue = true, ChainAbilities = true, ReplayWaves = true, LoadAfterTeleport = true,
 	AutoSkip = false, SkipMode = "all", SkipWaves = "", SkipFormat = false,
 	LobbyWindow = true, AutoJoin = false, JoinPick = "Matchmaking · Easy", JoinDelay = 10, JoinCalls = false, LobbyPage = "Auto join",
+	AimCalls = false, AimMode = {},
 }
 local DEFAULTS = {}
 for k, v in pairs(Cfg) do DEFAULTS[k] = type(v) == "table" and table.clone(v) or v end
 -- options whose "off" value is false but whose real value is a table or a string
-local FLEX = { WaveSource = "string", PlaceFormat = "table", SellFormat = "table", SkipFormat = "table", JoinCalls = "table", HudPos = "table", Pinned = "table", WinPos = "table" }
+local FLEX = { WaveSource = "string", PlaceFormat = "table", SellFormat = "table", SkipFormat = "table", JoinCalls = "table", HudPos = "table", Pinned = "table", WinPos = "table", AimCalls = "table" }
 local LISTS = { AbilityOff = true, ARSkip = true, LoadoutExtra = true }
+local MAPS = { AimMode = true }   -- text -> text
 local Store = { File = "Eleven.json", OldFile = "PrismHolo.json" }
 -- profiles: each keeps its own settings. Eleven.json is the "Main" profile's file and also keeps the shared settings
 local Prof = {
 	SHARED = {
-		JoinCalls = true, PlaceFormat = true, SellFormat = true, SkipFormat = true, WaveSource = true,   -- what Eleven learned about the game
+		JoinCalls = true, PlaceFormat = true, SellFormat = true, SkipFormat = true, WaveSource = true, AimCalls = true,   -- what Eleven learned about the game
 		HudPos = true, WinPos = true, Pinned = true, Page = true, LobbyPage = true, Zoomed = true,        -- where things are on screen
 		ToggleKey = true, UnloadKey = true,                                                              -- the keys
 	},
@@ -112,6 +114,11 @@ function Store.Accept(k, v)
 	if LISTS[k] then
 		if type(v) ~= "table" then return false end
 		for i, x in pairs(v) do if type(i) ~= "number" or type(x) ~= "string" then return false end end
+		return true
+	end
+	if MAPS[k] then
+		if type(v) ~= "table" then return false end
+		for i, x in pairs(v) do if type(i) ~= "string" or type(x) ~= "string" then return false end end
 		return true
 	end
 	return type(v) == type(def)
@@ -1369,7 +1376,7 @@ function Hash.InstallSpy()
 	-- match makes (chat, effects, input) pass straight through instead of each starting a thread
 	local watch = setmetatable({}, { __mode = "k" })
 	G.ElevenWatch = function(remote)
-		if G.ElevenTeach or G.ElevenJoinWatch then return true end   -- teaching / joining: every call counts
+		if G.ElevenTeach or G.ElevenJoinWatch or G.ElevenAimTeach then return true end   -- teaching / joining: every call counts
 		local w = watch[remote]
 		if w == nil then
 			local ok, res = pcall(Hash.Watched, remote)
@@ -1384,6 +1391,7 @@ function Hash.InstallSpy()
 			pcall(AR.OnRemote, remote, method, args)   -- sell / place / upgrade bookkeeping for auto-replace
 			pcall(VS.OnRemote, remote, method, args)   -- your skip vote: auto skip learns it
 			if G.ElevenTeach then pcall(AJ.OnCall, remote, method, args, res) end
+			if G.ElevenAimTeach then pcall(AA.OnCall, remote, method, args) end
 			if G.ElevenJoinWatch and AJ.Seen then AJ.Seen[remote] = { T = os.clock(), Res = res } end
 		end
 		if Cfg.SpyLog then pcall(Hash.OnRemote, remote, method, args, res) end
@@ -5135,10 +5143,9 @@ function AB.List(obj)
 	if type(abs) ~= "table" then return out end
 	for key, ab in pairs(abs) do
 		if type(ab) == "table" and not rawget(ab, "Passive") and not rawget(ab, "CustomTriggered") then
-			local aim = false
-			for _, k in ipairs(AB.AIM_KEYS) do if rawget(ab, k) then aim = true break end end
+			local aim = AA.KindOf(ab)
 			local name = rawget(ab, "DisplayName") or rawget(ab, "Name") or key
-			table.insert(out, { Name = tostring(name), Ab = ab, Auto = not aim })
+			table.insert(out, { Name = tostring(name), Ab = ab, Auto = aim == nil, Aim = aim, Key = key })
 		end
 	end
 	table.sort(out, function(a, b) return a.Name < b.Name end)
@@ -5171,11 +5178,12 @@ function AB.Collect()
 				local key = AB.Key(e.Name, a.Name)
 				local g = groups[key]
 				if not g then
-					g = { Key = key, Tower = e.Name, Name = a.Name, Auto = a.Auto, Items = {} }
+					g = { Key = key, Tower = e.Name, Name = a.Name, Auto = a.Auto, Aim = a.Aim, AbKey = a.Key, Items = {}, Owners = {} }
 					groups[key] = g
 					table.insert(order, g)
 				end
 				table.insert(g.Items, a.Ab)
+				table.insert(g.Owners, e)
 			end
 		end
 	end
@@ -5210,8 +5218,14 @@ function AB.ChainGap(g)
 end
 -- runs twice a second: fire every ready, affordable, allowed ability that needs no aiming
 function AB.Step()
+	local okT, done, msg = pcall(AA.TeachStep)
+	if okT and done ~= nil then pcall(App.AimTaught, done, msg) end
 	if not Cfg.AutoAbility then return end
 	for _, g in ipairs(AB.Collect()) do
+		if g.Aim and g.Aim ~= "manual" then
+			local okS, errS = pcall(AA.StepGroup, g)
+			if not okS then Con.Log("WARN", "aimed ability: " .. tostring(errS)) end
+		end
 		local gap = g.Auto and AB.ChainGap(g)
 		local last = AB.ChainLast[g.Key]
 		local wait = gap and last and os.clock() - last < gap
@@ -5250,9 +5264,646 @@ function AB.Step()
 		end
 	end
 end
+--// ----------------------------------------------------------
+--// AIMED ABILITIES  (Goo Gunner, airstrikes: aimed at the path, the ground, an enemy or a tower)
+--// Taught once: you use the ability by hand, and Eleven keeps the call the game sent, with where the tower's hash,
+--// the spot and the clock are in it. After that it sends that call again with a new spot. If the game's call can't
+--// be seen (no remote hook), it keeps the spot you clicked, and later presses the ability and clicks for you.
+--// ----------------------------------------------------------
+AA.KINDS = {
+	IsManualAimAtPath = "path", IsManualAimAtGround = "ground", IsManualAimAtGroundDirectional = "ground",
+	IsManualAimAtEnemy = "enemy", IsManualAimAtTower = "tower",
+}
+-- where each kind can aim: { saved key, label }. The first one is used until you pick another
+AA.MODES = {
+	path = { { "group", "Biggest group" }, { "first", "First enemy" }, { "spot", "Same spot" } },
+	ground = { { "group", "Biggest group" }, { "first", "First enemy" }, { "spot", "Same spot" } },
+	enemy = { { "group", "Biggest group" }, { "first", "First enemy" }, { "strong", "Strongest" } },
+	tower = { { "tower", "Same tower" } },
+}
+AA.ENEMY_DIRS = { enemies = true, enemy = true, mobs = true, mob = true, npcs = true, zombies = true, bosses = true, enemyfolder = true, enemymodels = true, cliententities = true }
+AA.PATH_WORDS = { path = true, paths = true, waypoints = true, nodes = true, track = true, route = true, routes = true, pathnodes = true, enemypath = true, enemypaths = true, checkpoints = true }
+AA.PROG_KEYS = { "Progress", "PathProgress", "DistanceTraveled", "TraveledDistance", "Traveled", "DistanceAlongPath", "NodeProgress" }
+AA.RANGE_KEYS = { "Range", "MaxRange", "AimRange", "AbilityRange", "TargetRange" }
+AA.RADIUS_KEYS = { "Radius", "AoeRadius", "AOERadius", "BlastRadius", "AreaRadius", "EffectRadius", "SplashRadius" }
+AA.NOISE = { "chat", "mouse", "camera", "input", "ping", "emote", "sound", "effect", "log", "replicat" }
+AA.Fails, AA.Broken, AA.Why, AA.Shots = {}, {}, {}, 0
+AA.SeenAt = setmetatable({}, { __mode = "k" })
+-- what an ability needs to be aimed at, or nil if it needs no aiming ("manual": moving / turning a tower, never automatic)
+function AA.KindOf(ab)
+	for _, k in ipairs(AB.AIM_KEYS) do
+		if rawget(ab, k) then return AA.KINDS[k] or "manual" end
+	end
+	return nil
+end
+function AA.Field(t, k)
+	if type(t) ~= "table" then return nil end
+	local ok, v = pcall(function() return t[k] end)
+	return ok and v or nil
+end
+function AA.NumIn(t, keys)
+	for _, k in ipairs(keys) do
+		local v = AA.Field(t, k)
+		if type(v) == "number" and v > 0 and v < 2000 then return v end
+	end
+	return nil
+end
+function AA.PosOf(v)
+	local t = typeof(v)
+	if t == "Vector3" then return v end
+	if t == "CFrame" then return v.Position end
+	if t == "Instance" then
+		if v:IsA("BasePart") then return v.Position end
+		if v:IsA("Model") then
+			local ok, cf = pcall(function() return v:GetPivot() end)
+			return ok and cf.Position or nil
+		end
+		if v:IsA("Attachment") then return v.WorldPosition end
+	end
+	return nil
+end
+function AA.Flat(v) return math.sqrt(v.X * v.X + v.Z * v.Z) end
+
+-- the game's own enemy list, like its tower list: a GetEnemies()-style module function (looked for in the background)
+function AA.ScanEnemySource()
+	AA.SrcBusy = true
+	local ps = LP:FindFirstChildOfClass("PlayerScripts")
+	for _, m in ipairs(ps and ps:GetDescendants() or {}) do
+		if AA.EnemySrc or not Live.Alive then break end
+		local l = string.lower(m.Name)
+		if m:IsA("ModuleScript") and (string.find(l, "enem", 1, true) or string.find(l, "mob", 1, true)) then
+			local ok, mod = Hash.Require(m)
+			if ok and type(mod) == "table" then
+				for k, f in pairs(mod) do
+					local lk = type(k) == "string" and string.lower(k) or ""
+					if type(f) == "function" and (string.match(lk, "^get%a*enemies$") or string.match(lk, "^get%a*mobs$")) then
+						local self = nil
+						local ok2, list = Hash.Timed(1, f)
+						if not (ok2 and type(list) == "table") then ok2, list = Hash.Timed(1, f, mod) self = mod end
+						if ok2 and type(list) == "table" then
+							AA.EnemySrc = { Fn = f, Self = self, Name = m:GetFullName() .. "." .. k .. "()" }
+							Con.Log("SCAN", "enemy list found: " .. AA.EnemySrc.Name)
+							break
+						end
+					end
+				end
+			end
+		end
+	end
+	AA.SrcBusy = false
+end
+-- folders the enemies' models are in (workspace, two folders deep, and the camera)
+function AA.EnemyDirs()
+	if AA.Dirs and os.clock() - AA.DirsAt < 10 then return AA.Dirs end
+	local out = {}
+	local function walk(node, depth)
+		for _, c in ipairs(node:GetChildren()) do
+			if c:IsA("Folder") or c:IsA("Model") then
+				if AA.ENEMY_DIRS[string.lower(c.Name)] then
+					table.insert(out, c)
+				elseif depth < 2 and c:IsA("Folder") then
+					walk(c, depth + 1)
+				end
+			end
+		end
+	end
+	pcall(walk, workspace, 0)
+	if workspace.CurrentCamera then pcall(walk, workspace.CurrentCamera, 1) end
+	AA.Dirs, AA.DirsAt = out, os.clock()
+	return out
+end
+-- every enemy on the map: { Pos, Hp, Prog (the game's own progress, if it keeps one), Age (seconds seen), Model, Obj, Id }
+function AA.Enemies()
+	if AA.EnCache and os.clock() - AA.EnAt < 0.2 then return AA.EnCache end
+	local out, seen, now = {}, {}, os.clock()
+	local function add(model, obj)
+		local key = model or obj
+		if key == nil or seen[key] then return end
+		local pos = obj and (AA.PosOf(AA.Field(obj, "Position")) or AA.PosOf(AA.Field(obj, "CFrame")))
+		pos = pos or AA.PosOf(model)
+		if not pos then return end
+		local hp
+		if obj then
+			local hh = AA.Field(obj, "HealthHandler")
+			if type(hh) == "table" then
+				local ok, v = pcall(function() return hh:GetHealth() end)
+				if ok and type(v) == "number" then hp = v end
+			end
+			if not hp and type(AA.Field(obj, "Health")) == "number" then hp = AA.Field(obj, "Health") end
+		end
+		if not hp and model then
+			local hum = model:FindFirstChildOfClass("Humanoid")
+			if hum then hp = hum.Health end
+			local a = model:GetAttribute("Health")
+			if not hp and type(a) == "number" then hp = a end
+		end
+		if hp and hp <= 0 then return end
+		local prog
+		for _, k in ipairs(AA.PROG_KEYS) do
+			local v = (obj and AA.Field(obj, k)) or (model and model:GetAttribute(k))
+			if type(v) == "number" then prog = v break end
+		end
+		seen[key] = true
+		AA.SeenAt[key] = AA.SeenAt[key] or now
+		table.insert(out, { Pos = pos, Hp = hp or 0, Prog = prog, Age = now - AA.SeenAt[key], Model = model, Obj = obj, Id = obj and Hash.KeyOf(obj) or nil })
+	end
+	if not AA.EnemySrc and not AA.SrcBusy and os.clock() - (AA.SrcTry or -99) > 20 then
+		AA.SrcTry = os.clock()
+		task.spawn(AA.ScanEnemySource)
+	end
+	local src = AA.EnemySrc
+	if src then
+		local ok, list = pcall(src.Fn, src.Self)
+		if ok and type(list) == "table" then
+			local n = 0
+			for _, obj in pairs(list) do
+				n += 1
+				if n > 400 then break end
+				if type(obj) == "table" and AA.Field(obj, "IsAlive") ~= false and not AA.Field(obj, "Destroyed") and not AA.Field(obj, "IsDead") then
+					local okM, m = pcall(Hash.ModelIn, obj)
+					add(okM and m or nil, obj)
+				end
+			end
+		end
+	end
+	for _, dir in ipairs(AA.EnemyDirs()) do
+		if dir.Parent then
+			for _, c in ipairs(dir:GetChildren()) do
+				if c:IsA("Model") or c:IsA("BasePart") then add(c, nil) end
+			end
+		end
+	end
+	AA.EnCache, AA.EnAt = out, now
+	return out
+end
+-- the map's path(s), each a list of points in walking order. Path folders hold parts or attachments numbered
+-- 1, 2, 3 ("Node4", "Waypoint 7"...); Start / Spawn go first and End / Base last
+function AA.Paths()
+	if AA.PathCache and os.clock() - AA.PathAt < (#AA.PathCache > 0 and 30 or 5) then return AA.PathCache end
+	local found, count = {}, 0
+	local function nodesOf(f)
+		local pts = {}
+		for _, c in ipairs(f:GetChildren()) do
+			local p = (c:IsA("BasePart") or c:IsA("Attachment")) and AA.PosOf(c)
+			if p then
+				local l = string.lower(c.Name)
+				local n = tonumber(string.match(l, "(%d+)%s*$"))
+				if not n and (l == "start" or l == "spawn") then n = -1 end
+				if not n and (l == "end" or l == "finish" or l == "base" or l == "exit") then n = 1e6 end
+				if n then table.insert(pts, { N = n, P = p }) end
+			end
+		end
+		if #pts < 2 then return nil end
+		table.sort(pts, function(a, b) return a.N < b.N end)
+		local line, len = {}, 0
+		for i, x in ipairs(pts) do
+			table.insert(line, x.P)
+			if i > 1 then len += (x.P - pts[i - 1].P).Magnitude end
+		end
+		return { P = line, Len = len, Name = f:GetFullName() }
+	end
+	local function look(node, depth)
+		for _, c in ipairs(node:GetChildren()) do
+			count += 1
+			if count > 5000 then return end
+			if c:IsA("Folder") or c:IsA("Model") then
+				local l = string.lower(c.Name)
+				if AA.PATH_WORDS[l] or string.match(l, "^path%s*%d+$") or string.match(l, "^route%s*%d+$") then
+					local line = nodesOf(c)
+					if line then
+						table.insert(found, line)
+					else
+						for _, s in ipairs(c:GetChildren()) do
+							if s:IsA("Folder") or s:IsA("Model") then
+								local l2 = nodesOf(s)
+								if l2 then table.insert(found, l2) end
+							end
+						end
+					end
+				elseif depth < 3 and not D.Containers[c] and not c:FindFirstChildOfClass("Humanoid") then
+					look(c, depth + 1)
+				end
+			end
+		end
+	end
+	pcall(look, workspace, 0)
+	AA.PathCache, AA.PathAt = found, os.clock()
+	return found
+end
+-- where p is on the path: the closest point on it, how far off it is, and the distance still to go to its end
+function AA.Along(p)
+	local best
+	for _, line in ipairs(AA.Paths()) do
+		local walked = 0
+		for i = 1, #line.P - 1 do
+			local a, b = line.P[i], line.P[i + 1]
+			local d = b - a
+			local len = d.Magnitude
+			if len > 0 then
+				local t = math.clamp((p - a):Dot(d) / (len * len), 0, 1)
+				local q = a + d * t
+				local off = AA.Flat(p - q)
+				if not best or off < best.Off then best = { Off = off, Point = q, Left = line.Len - (walked + len * t) } end
+			end
+			walked += len
+		end
+	end
+	return best
+end
+function AA.OnPath(kind, p)
+	if kind ~= "path" then return p end
+	local a = AA.Along(p)
+	return (a and a.Off < 60) and a.Point or p
+end
+
+-- saved per ability (shared by every profile): the call, or the spot to click
+function AA.Tpl(key)
+	local all = type(Cfg.AimCalls) == "table" and Cfg.AimCalls or nil
+	local tpl = all and all[key]
+	if type(tpl) ~= "table" then return nil end
+	if tpl.Click then return type(tpl.Spot) == "table" and tpl or nil end
+	if type(tpl.Remote) ~= "string" or type(tpl.Args) ~= "table" then return nil end
+	return tpl
+end
+function AA.Save(key, tpl)
+	local all = type(Cfg.AimCalls) == "table" and table.clone(Cfg.AimCalls) or {}
+	all[key] = tpl
+	Cfg.AimCalls = all
+	AA.Broken[key], AA.Fails[key], AA.Why[key] = nil, 0, nil
+	Store.Save()
+end
+function AA.Forget(key)
+	if type(Cfg.AimCalls) ~= "table" then return end
+	local all = table.clone(Cfg.AimCalls)
+	all[key] = nil
+	Cfg.AimCalls = next(all) and all or false
+	AA.Broken[key] = nil
+	Store.Save()
+end
+-- where you picked for it to aim (per profile)
+function AA.ModeOf(key, kind)
+	local m = type(Cfg.AimMode) == "table" and Cfg.AimMode[key]
+	local modes = AA.MODES[kind] or {}
+	for _, x in ipairs(modes) do if x[1] == m then return m end end
+	return modes[1] and modes[1][1]
+end
+function AA.SetMode(key, mode)
+	local all = type(Cfg.AimMode) == "table" and table.clone(Cfg.AimMode) or {}
+	all[key] = mode
+	Cfg.AimMode = all
+	Store.Save()
+end
+function AA.ModeLabel(kind, mode)
+	for _, x in ipairs(AA.MODES[kind] or {}) do if x[1] == mode then return x[2] end end
+	return tostring(mode)
+end
+
+-- teaching: you use the ability by hand once
+AA.CLOCKS = {
+	clock = function() return os.clock() end, server = function() return workspace:GetServerTimeNow() end,
+	tick = function() return tick() end, unix = function() return os.time() end,
+}
+function AA.ClockOf(v)
+	if type(v) ~= "number" or v < 10 then return nil end
+	for name, f in pairs(AA.CLOCKS) do
+		local ok, now = pcall(f)
+		if ok and type(now) == "number" and math.abs(now - v) < 3 then return name end
+	end
+	return nil
+end
+-- every value in a call with where it is (argument number, then keys inside tables, 3 deep)
+function AA.Walk(args, fn)
+	local function go(v, path, depth)
+		fn(v, path)
+		if type(v) == "table" and depth < 3 then
+			local n = 0
+			for k, x in pairs(v) do
+				n += 1
+				if n > 32 then break end
+				if type(k) == "string" or type(k) == "number" then
+					local p = table.clone(path)
+					table.insert(p, k)
+					go(x, p, depth + 1)
+				end
+			end
+		end
+	end
+	for i = 1, args.n or #args do go(args[i], { i }, 0) end
+end
+function AA.GetAt(args, path)
+	local v = args
+	for _, k in ipairs(path) do
+		if type(v) ~= "table" then return nil end
+		v = v[k]
+	end
+	return v
+end
+function AA.SetAt(args, path, value)
+	local v = args
+	for i = 1, #path - 1 do v = type(v) == "table" and v[path[i]] or nil end
+	if type(v) == "table" then v[path[#path]] = value end
+end
+function AA.Teach(g)
+	if not g or not g.Aim or g.Aim == "manual" then return false, "This ability can't be aimed by Eleven." end
+	AA.StopTeach()
+	local hashes, models, prev, all = {}, {}, {}, {}
+	for _, e in ipairs(Reg.List) do if e.Hash ~= nil then all[tostring(e.Hash)] = true end end
+	for i, e in ipairs(g.Owners) do
+		if e.Hash ~= nil then hashes[tostring(e.Hash)] = e end
+		if e.M then models[e.M] = e end
+		prev[i] = AB.Cooldown(g.Items[i])
+	end
+	AA.Teaching = {
+		Key = g.Key, Name = g.Name, AbKey = g.AbKey, Tower = g.Tower, Kind = g.Aim, Items = g.Items, Owners = g.Owners,
+		Hashes = hashes, Models = models, AllHashes = all, Prev = prev, Calls = {}, Started = os.clock(),
+	}
+	AA.TeachWhy = nil
+	G.ElevenAimTeach = true
+	return true
+end
+function AA.StopTeach(why)
+	if AA.Teaching then AA.TeachWhy = why end
+	AA.Teaching = nil
+	G.ElevenAimTeach = nil
+end
+-- a call while teaching (from the remote hook)
+function AA.OnCall(remote, method, args)
+	local t = AA.Teaching
+	if not t or #t.Calls >= 80 then return end
+	local copy = { n = args.n or #args }
+	for i = 1, copy.n do copy[i] = args[i] end
+	table.insert(t.Calls, { Remote = remote, Method = method, Args = copy, T = os.clock() })
+end
+-- a click on the map while teaching: the spot in the world under the mouse
+function AA.OnClick(screen)
+	local t = AA.Teaching
+	local cam = workspace.CurrentCamera
+	if not (t and cam) then return end
+	local ray = cam:ScreenPointToRay(screen.X, screen.Y)
+	local params = RaycastParams.new()
+	pcall(function()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = { LP.Character }
+	end)
+	local hit = workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
+	if hit then t.Click = { Pos = hit.Position, T = os.clock() } end
+end
+-- how much a call looks like "use this ability here"
+function AA.Score(t, c)
+	local s, info = 0, {}
+	local rn = string.lower(c.Remote.Name)
+	if string.find(rn, "abil", 1, true) then s += 3 end
+	for _, w in ipairs(AA.NOISE) do if string.find(rn, w, 1, true) then s -= 8 end end
+	local names = { string.lower(t.Name) }
+	if t.AbKey then table.insert(names, string.lower(tostring(t.AbKey))) end
+	local towerHits = {}
+	AA.Walk(c.Args, function(v, path)
+		local tv = typeof(v)
+		if (type(v) == "number" or type(v) == "string") and t.Hashes[tostring(v)] and not info.Hash then
+			info.Hash, info.HashType = path, "id"
+		elseif tv == "Instance" and t.Models[v] and not info.Hash then
+			info.Hash, info.HashType = path, "model"
+		elseif (type(v) == "number" or type(v) == "string") and t.AllHashes[tostring(v)] then
+			table.insert(towerHits, path)
+		end
+		if (tv == "Vector3" or tv == "CFrame") and not info.Pos then info.Pos, info.PosType = path, tv end
+		if not info.Time and AA.ClockOf(v) then info.Time, info.Clock = path, AA.ClockOf(v) end
+		if type(v) == "string" then
+			for _, n in ipairs(names) do if string.lower(v) == n then info.Named = true end end
+		end
+		if t.Kind == "enemy" and not info.Enemy and tv == "Instance" and v:IsA("Model") then
+			for _, en in ipairs(AA.Enemies()) do if en.Model == v then info.Enemy, info.EnemyType = path, "model" end end
+		end
+		if t.Kind == "enemy" and not info.Enemy and (type(v) == "number" or type(v) == "string") and not t.Hashes[tostring(v)] then
+			for _, en in ipairs(AA.Enemies()) do if en.Id ~= nil and tostring(en.Id) == tostring(v) then info.Enemy, info.EnemyType = path, "id" end end
+		end
+	end)
+	if t.Kind == "tower" then
+		for _, p in ipairs(towerHits) do
+			if not info.Hash or table.concat(p, ".") ~= table.concat(info.Hash, ".") then info.Target = p break end
+		end
+	end
+	if info.Hash then s += 4 end
+	if info.Named then s += 3 end
+	local aimed = (t.Kind == "path" or t.Kind == "ground") and info.Pos or (t.Kind == "enemy" and (info.Enemy or info.Pos)) or (t.Kind == "tower" and info.Target)
+	if aimed then s += 3 end
+	if t.Used and math.abs(c.T - t.Used) < 2.5 then s += 2 end
+	info.Aimed = aimed and true or false
+	return s, info
+end
+function AA.FinishTeach()
+	local t = AA.Teaching
+	if not t then return end
+	local best, bestS, bestInfo
+	for _, c in ipairs(t.Calls) do
+		local s, info = AA.Score(t, c)
+		if info.Aimed and (info.Hash or info.Named) and s >= 7 and (not best or s > bestS) then best, bestS, bestInfo = c, s, info end
+	end
+	AA.StopTeach()
+	if best then
+		local enc = AJ.EncArgs(best.Args)
+		if enc then
+			local tpl = {
+				V = 1, Kind = t.Kind, Remote = best.Remote:GetFullName(), Method = best.Method, N = best.Args.n, Args = enc,
+				Hash = bestInfo.Hash, HashType = bestInfo.HashType, Pos = bestInfo.Pos, PosType = bestInfo.PosType,
+				Enemy = bestInfo.Enemy, EnemyType = bestInfo.EnemyType, Target = bestInfo.Target, Time = bestInfo.Time, Clock = bestInfo.Clock, At = os.time(),
+			}
+			local spot = bestInfo.Pos and AA.PosOf(AA.GetAt(best.Args, bestInfo.Pos))
+			if spot then tpl.Spot = { spot.X, spot.Y, spot.Z } end
+			AA.Save(t.Key, tpl)
+			Con.Log("INFO", "aimed ability learned: " .. t.Key .. " via " .. best.Remote.Name)
+			return true, "Learned " .. t.Name .. " (" .. best.Remote.Name .. ")."
+		end
+	end
+	if t.Used and t.Click then
+		AA.Save(t.Key, { V = 1, Kind = t.Kind, Click = true, Spot = { t.Click.Pos.X, t.Click.Pos.Y, t.Click.Pos.Z }, At = os.time() })
+		Con.Log("INFO", "aimed ability learned as clicks: " .. t.Key)
+		return true, "Learned " .. t.Name .. ". The game's call couldn't be seen, so Eleven will press it and click for you."
+	end
+	if t.Used then return false, "Saw you use " .. t.Name .. ", but not where you aimed it. Try again and click on the map to aim." end
+	return false, "Didn't see you use " .. t.Name .. ". Press Teach and use it again."
+end
+-- every refresh while teaching: did you use it? (its cooldown started)
+function AA.TeachStep()
+	local t = AA.Teaching
+	if not t then return nil end
+	for i, ab in ipairs(t.Items) do
+		local cd = AB.Cooldown(ab)
+		if cd > (t.Prev[i] or 0) + 0.5 and not t.Used then t.Used = os.clock() end
+		t.Prev[i] = cd
+	end
+	-- or a call that's clearly it (some abilities show no cooldown)
+	if not t.Used and not t.Sure then
+		for _, c in ipairs(t.Calls) do
+			local s, info = AA.Score(t, c)
+			if s >= 10 and info.Aimed then t.Sure = os.clock() break end
+		end
+	end
+	local at = t.Used or t.Sure
+	if at and os.clock() - at > 0.8 then return AA.FinishTeach() end
+	if os.clock() - t.Started > 90 then
+		AA.StopTeach("timeout")
+		return false, "Teaching " .. t.Name .. " timed out. Press Teach to try again."
+	end
+	return nil
+end
+
+-- where to aim this tower's ability: a position (and the enemy, for abilities aimed at one), or nil + why not
+function AA.Pick(g, tpl, owner, ab)
+	local list = AA.Enemies()
+	if #list == 0 then return nil, "no enemies on the map" end
+	local mode = AA.ModeOf(g.Key, g.Aim)
+	if mode == "spot" then
+		local s = tpl.Spot
+		if type(s) ~= "table" then return nil, "no spot saved - teach it again" end
+		return Vector3.new(s[1], s[2], s[3])
+	end
+	if mode == "tower" then return true end   -- the call keeps the tower you aimed it at
+	-- only enemies in this tower's range, when the game says what it is
+	local here = owner and owner.M and AA.PosOf(owner.M)
+	local range = AA.NumIn(ab, AA.RANGE_KEYS) or (owner and AA.NumIn(owner.Obj, AA.RANGE_KEYS))
+	local cands = {}
+	for _, en in ipairs(list) do
+		if not (range and here) or AA.Flat(en.Pos - here) <= range then table.insert(cands, en) end
+	end
+	if #cands == 0 then return nil, "no enemies in range" end
+	-- how far each still has to go: along the path if Eleven found it, else the game's own progress, else the longest alive
+	for _, en in ipairs(cands) do
+		local a = AA.Along(en.Pos)
+		en.Left = a and a.Left or (en.Prog and -en.Prog) or -en.Age
+	end
+	local best
+	if mode == "first" then
+		for _, en in ipairs(cands) do if not best or en.Left < best.Left then best = en end end
+	elseif mode == "strong" then
+		for _, en in ipairs(cands) do if not best or en.Hp > best.Hp or (en.Hp == best.Hp and en.Left < best.Left) then best = en end end
+	else
+		local r = AA.NumIn(ab, AA.RADIUS_KEYS) or 10
+		local bestN = 0
+		for _, en in ipairs(cands) do
+			local n = 0
+			for _, o in ipairs(list) do if AA.Flat(o.Pos - en.Pos) <= r then n += 1 end end
+			if not best or n > bestN or (n == bestN and en.Left < best.Left) then best, bestN = en, n end
+		end
+		if g.Aim ~= "enemy" then
+			local sum, n = Vector3.new(0, 0, 0), 0
+			for _, o in ipairs(list) do
+				if AA.Flat(o.Pos - best.Pos) <= r then
+					sum += o.Pos
+					n += 1
+				end
+			end
+			return AA.OnPath(g.Aim, sum / n), best
+		end
+	end
+	return AA.OnPath(g.Aim, best.Pos), best
+end
+-- the backup: press the ability (the game starts aiming), then click the spot on the screen
+function AA.Click(ab, pos)
+	local cam = workspace.CurrentCamera
+	if not cam then return false, "no camera" end
+	local v, onScreen = cam:WorldToViewportPoint(pos)
+	if not onScreen or v.Z <= 0 then return false, "the spot is off the screen" end
+	local inset = Vector2.new(0, 0)
+	pcall(function() inset = S.GuiService:GetGuiInset() end)
+	if App.OverEleven and App.OverEleven(Vector2.new(v.X, v.Y - inset.Y)) then return false, "the spot is behind Eleven's window" end
+	local okU, err = pcall(function() return ab:Use() end)
+	if not okU then return false, tostring(err) end
+	task.wait(0.2)
+	local ok, e2 = pcall(function()
+		local vim = game:GetService("VirtualInputManager")
+		vim:SendMouseButtonEvent(v.X, v.Y, 0, true, game, 1)
+		task.wait(0.05)
+		vim:SendMouseButtonEvent(v.X, v.Y, 0, false, game, 1)
+	end)
+	if not ok then return false, "can't click on this executor (" .. tostring(e2) .. ")" end
+	Perf.Sent()
+	return true
+end
+-- send the learned call with this tower and this spot
+function AA.Fire(tpl, owner, ab, pos, enemy)
+	if tpl.Click then return AA.Click(ab, typeof(pos) == "Vector3" and pos or Vector3.new(tpl.Spot[1], tpl.Spot[2], tpl.Spot[3])) end
+	local remote = AJ.FindRemote(tpl.Remote)
+	if not remote then return false, "the game's " .. tostring(tpl.Remote) .. " isn't there" end
+	local args = AJ.ArgsOf(tpl)
+	if tpl.Hash then AA.SetAt(args, tpl.Hash, tpl.HashType == "model" and owner.M or owner.Hash) end
+	if tpl.Pos and typeof(pos) == "Vector3" then
+		local val = pos
+		if tpl.PosType == "CFrame" then
+			local old = AA.GetAt(args, tpl.Pos)
+			local okR, cf = pcall(function() return CFrame.new(pos) * old.Rotation end)
+			val = okR and cf or CFrame.new(pos)
+		end
+		AA.SetAt(args, tpl.Pos, val)
+	end
+	if tpl.Enemy and type(enemy) == "table" then AA.SetAt(args, tpl.Enemy, tpl.EnemyType == "model" and enemy.Model or enemy.Id) end
+	if tpl.Time and AA.CLOCKS[tpl.Clock] then
+		local okC, now = pcall(AA.CLOCKS[tpl.Clock])
+		if okC then AA.SetAt(args, tpl.Time, now) end
+	end
+	local fn = tpl.Method == "InvokeServer" and remote.InvokeServer or remote.FireServer
+	Perf.Sent()
+	AR.MarkOwn(remote, args, "ability")
+	local res = table.pack(pcall(fn, remote, table.unpack(args, 1, args.n)))
+	AR.Own = nil
+	if not res[1] then return false, tostring(res[2]) end
+	if tpl.Method == "InvokeServer" and res[2] == false then return false, "the game said no" end
+	AA.LastArgs = args
+	return true
+end
+-- one refresh of one aimed ability: fire it at the best spot when it's ready
+function AA.StepGroup(g)
+	if not AB.Allowed(g.Key) or AA.Broken[g.Key] or AA.Teaching then return end
+	local tpl = AA.Tpl(g.Key)
+	if not tpl then return end
+	local gap = AB.ChainGap(g)
+	local last = AB.ChainLast[g.Key]
+	if gap and last and os.clock() - last < gap then return end
+	for i, ab in ipairs(g.Items) do
+		local owner = g.Owners[i]
+		if owner and not AB.Busy[ab] and AB.Ready(ab) then
+			local okA, afford = pcall(function() return ab:CanAfford() end)
+			if okA and afford then
+				local pos, extra = AA.Pick(g, tpl, owner, ab)
+				if pos == nil then
+					AA.Why[g.Key] = extra
+					return
+				end
+				AA.Why[g.Key] = nil
+				AB.Busy[ab] = true
+				AB.ChainLast[g.Key] = os.clock()
+				task.spawn(function()
+					local ok, why = AA.Fire(tpl, owner, ab, pos, extra)
+					task.wait(1.5)
+					if ok and (AB.Cooldown(ab) > 0 or not AB.Ready(ab)) then
+						AA.Fails[g.Key] = 0
+						AA.Shots += 1
+						AB.Used += 1
+						AB.LastUsed = os.clock()
+						Con.Log("INFO", "aimed " .. g.Name .. " (" .. g.Tower .. ")" .. (typeof(pos) == "Vector3" and (" at " .. U.Fmt(pos)) or ""))
+						Con.Event("ability", "Aimed " .. g.Name .. "  ·  " .. g.Tower)
+					else
+						AA.Fails[g.Key] = (AA.Fails[g.Key] or 0) + 1
+						AA.LastErr = ok and "the game didn't use it" or tostring(why)
+						Con.Log("WARN", "aimed " .. g.Name .. " didn't go through: " .. AA.LastErr)
+						-- the spot can be the problem (off screen, behind the window): only stop after it fails twice in a row
+						if AA.Fails[g.Key] >= 2 and not (why and string.find(why, "screen", 1, true)) and not (why and string.find(why, "window", 1, true)) then
+							AA.Broken[g.Key] = AA.LastErr
+							App.Flash("Stopped aiming " .. g.Name .. ": " .. AA.LastErr .. ". Teach it again on the Abilities page.", T.Warn)
+						end
+					end
+					AB.Busy[ab] = nil
+				end)
+				return   -- one aimed shot per refresh, so the next one aims at where enemies are then
+			end
+		end
+	end
+end
+
 -- "ready" / "12s" / "needs aiming" for a group of the same ability
 function AB.Status(g)
-	if not g.Auto then return "needs aiming - use it yourself" end
+	if g.Aim and g.Aim ~= "manual" and not AA.Tpl(g.Key) then return "needs aiming - teach it on the Abilities page" end
+	if not g.Auto and not g.Aim or g.Aim == "manual" then return "needs aiming - use it yourself" end
 	local ready, soonest = 0, math.huge
 	for _, ab in ipairs(g.Items) do
 		if AB.Ready(ab) then ready += 1 else soonest = math.min(soonest, AB.Cooldown(ab)) end
@@ -6225,7 +6876,7 @@ function App.NextAbility()
 	local soon, any, ready = math.huge, false, 0
 	local groups = AB.Collect()
 	for _, g in ipairs(groups) do
-		if g.Auto and AB.Allowed(g.Key) then
+		if (g.Auto or (g.Aim and AA.Tpl(g.Key) and not AA.Broken[g.Key])) and AB.Allowed(g.Key) then
 			any = true
 			for _, ab in ipairs(g.Items) do
 				if AB.Ready(ab) then ready += 1 else soon = math.min(soon, AB.Cooldown(ab)) end
@@ -6314,7 +6965,13 @@ App.PageUpdate.Overview = function()
 end
 -- "Ready" / "8s" / "Needs aiming" for an ability group
 function App.AbilityState(g)
-	if not g.Auto then return "needs aiming", T.Muted end
+	if g.Aim == "manual" then return "use it yourself", T.Muted end
+	if g.Aim then
+		if AA.Teaching and AA.Teaching.Key == g.Key then return "teaching", T.Warn end
+		if not AA.Tpl(g.Key) then return "teach it", T.Warn end
+		if AA.Broken[g.Key] then return "stopped", T.Bad end
+	end
+	if not g.Auto and not g.Aim then return "needs aiming", T.Muted end
 	if not AB.Allowed(g.Key) then return "off", T.Muted end
 	local ready, soonest = 0, math.huge
 	for _, ab in ipairs(g.Items) do
@@ -6904,7 +7561,7 @@ end
 --// ==========================================================
 --// PAGE: ABILITIES
 --// ==========================================================
-App.PB = App.ScrollPage("Abilities", "Abilities", "Fires your towers' abilities the moment they're ready.")
+App.PB = App.ScrollPage("Abilities", "Abilities", "Fires your towers' abilities the moment they're ready, aimed ones too.")
 do
 	local sc = App.PB.Scroll
 	local hero = U.Panel(sc, 1, 10)
@@ -6927,28 +7584,79 @@ function App.RenderAbilities(groups)
 		return
 	end
 	for i, g in ipairs(groups) do
-		local r = U.Frame({ Parent = App.ABList, BackgroundColor3 = T.Raised, BackgroundTransparency = 0.5, Size = UDim2.new(1, 0, 0, 48), LayoutOrder = i })
+		local aimable = g.Aim and g.Aim ~= "manual"
+		local taught = aimable and AA.Tpl(g.Key) ~= nil
+		local teaching = aimable and AA.Teaching and AA.Teaching.Key == g.Key
+		local tall = taught and not teaching
+		local r = U.Frame({ Parent = App.ABList, BackgroundColor3 = T.Raised, BackgroundTransparency = 0.5, Size = UDim2.new(1, 0, 0, tall and 86 or 48), LayoutOrder = i })
+		r.Name = "Ability_" .. g.Key
 		U.Corner(10).Parent = r
-		App.TowerIcon(r, g.Tower, 30, { Position = UDim2.new(0, 10, 0.5, -15) })
-		U.Text({ Parent = r, Text = g.Name, Font = T.Bold, TextSize = 13, TextColor3 = g.Auto and T.Text or T.Sub, Position = UDim2.fromOffset(50, 7), Size = UDim2.new(1, -200, 0, 17) })
-		local sub = U.Text({ Parent = r, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(50, 25), Size = UDim2.new(1, -200, 0, 15) })
-		local right = U.Frame({ Parent = r, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(160, 24) })
+		App.TowerIcon(r, g.Tower, 30, { Position = UDim2.fromOffset(10, 9) })
+		U.Text({ Parent = r, Text = g.Name, Font = T.Bold, TextSize = 13, TextColor3 = (g.Auto or taught) and T.Text or T.Sub, Position = UDim2.fromOffset(50, 7), Size = UDim2.new(1, -290, 0, 17) })
+		local sub = U.Text({ Parent = r, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(50, 25), Size = UDim2.new(1, -290, 0, 15) })
+		local right = U.Frame({ Parent = r, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 9), Size = UDim2.fromOffset(260, 30) })
 		U.List(Enum.FillDirection.Horizontal, 10, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center).Parent = right
 		local pill = U.Pill(right, "", T.Sub, 1)
-		if g.Auto then
-			local key = g.Key
+		local key = g.Key
+		if aimable and teaching then
+			U.Button(right, "Cancel", "ghost", function()
+				AA.StopTeach("cancelled")
+				App.AimTaught(false, "Stopped teaching " .. g.Name .. ".")
+			end, nil, 2)
+		elseif aimable and not taught then
+			U.Button(right, "Teach", "primary", function() App.AimTeach(g) end, nil, 2)
+		end
+		if g.Auto or taught then
 			U.Switch(right, AB.Allowed(key), function(v)
 				AB.SetAllowed(key, v)
 				App.Flash(g.Name .. (v and " will be used automatically" or " won't be used automatically"), v and T.Good or T.Sub)
 			end)
 		end
+		if tall then
+			-- where it aims, and teaching it again
+			local line = U.Frame({ Parent = r, Position = UDim2.new(0, 50, 0, 48), Size = UDim2.new(1, -62, 0, 28) })
+			U.List(Enum.FillDirection.Horizontal, 8, nil, Enum.VerticalAlignment.Center).Parent = line
+			U.Text({ Parent = line, Text = "Aim at", Font = T.Font, TextSize = 12, TextColor3 = T.Sub, Size = UDim2.fromOffset(42, 28), LayoutOrder = 1 })
+			local labels, byLabel = {}, {}
+			for _, m in ipairs(AA.MODES[g.Aim] or {}) do
+				table.insert(labels, m[2])
+				byLabel[m[2]] = m[1]
+			end
+			U.Segmented(line, labels, AA.ModeLabel(g.Aim, AA.ModeOf(key, g.Aim)), function(v)
+				AA.SetMode(key, byLabel[v])
+				App.Flash(g.Name .. " aims at: " .. v, T.Accent)
+			end, math.max(120, #labels * 108), 2)
+			U.Button(line, "Teach again", "ghost", function() App.AimTeach(g) end, nil, 3)
+		end
 		table.insert(App.ABRows, { Row = r, Sub = sub, Pill = pill, Key = g.Key })
 	end
+end
+-- start teaching an aimed ability: the window gets out of the way while you aim
+function App.AimTeach(g)
+	if AJ.Teaching then App.Flash("Finish teaching auto join first", T.Warn) return end
+	local ok, why = AA.Teach(g)
+	if not ok then App.Flash(tostring(why), T.Warn) return end
+	if not Hash.InstallSpy() then Con.Log("INFO", "no remote hook: teaching " .. g.Name .. " will learn the spot you click") end
+	App.ABSig = nil
+	if not App.Minimized then App.AimMin = true App.Minimize() end
+	App.Flash("Teaching " .. g.Name .. ": use it now on any " .. g.Tower .. " and aim it where you normally would.", T.Accent)
+end
+-- teaching ended (learned, or not): say so and bring the window back
+function App.AimTaught(ok, msg)
+	App.ABSig = nil
+	if App.AimMin then
+		App.AimMin = nil
+		if App.Minimized then App.Restore() end
+	end
+	if msg then App.Flash(msg, ok and T.Good or T.Warn) end
+	pcall(App.Go, "Abilities")
 end
 App.PageUpdate.Abilities = function()
 	local groups = AB.Collect()
 	local keys = {}
-	for _, g in ipairs(groups) do table.insert(keys, g.Key .. (g.Auto and "+" or "-")) end
+	for _, g in ipairs(groups) do
+		table.insert(keys, g.Key .. (g.Auto and "+" or "-") .. (AA.Tpl(g.Key) and "t" or "") .. (AA.Teaching and AA.Teaching.Key == g.Key and "T" or ""))
+	end
 	local sig = table.concat(keys, "|")
 	if sig ~= App.ABSig then
 		App.ABSig = sig
@@ -6959,16 +7667,30 @@ App.PageUpdate.Abilities = function()
 	for _, x in ipairs(App.ABRows) do
 		local g = x.Key and byKey[x.Key]
 		if g and x.Sub then
-			local gap = g.Auto and AB.ChainGap(g)
-			x.Sub.Text = g.Tower .. "  ·  " .. U.Plural(#g.Items, "tower")
-				.. (gap and (AB.FullCd[g.Key] or 0) > 0 and ("  ·  chained, one every " .. math.ceil(gap) .. "s") or (gap and "  ·  chained" or ""))
+			local gap = (g.Auto or g.Aim) and AB.ChainGap(g)
+			local txt = g.Tower .. "  ·  " .. U.Plural(#g.Items, "tower")
+			if g.Aim == "manual" then
+				txt ..= "  ·  moves or turns the tower, so Eleven leaves it to you"
+			elseif g.Aim and AA.Teaching and AA.Teaching.Key == g.Key then
+				txt ..= "  ·  use it now on any " .. g.Tower .. " and aim it"
+			elseif g.Aim and not AA.Tpl(g.Key) then
+				txt ..= "  ·  aimed " .. (g.Aim == "path" and "at the path" or (g.Aim == "ground" and "at the ground" or ("at " .. (g.Aim == "enemy" and "an enemy" or "a tower")))) .. ": teach it once"
+			elseif g.Aim and AA.Broken[g.Key] then
+				txt ..= "  ·  stopped: " .. AA.Broken[g.Key]
+			elseif g.Aim and Cfg.AutoAbility and AA.Why[g.Key] then
+				txt ..= "  ·  waiting: " .. AA.Why[g.Key]
+			elseif gap then
+				txt ..= (AB.FullCd[g.Key] or 0) > 0 and ("  ·  chained, one every " .. math.ceil(gap) .. "s") or "  ·  chained"
+			end
+			if g.Aim and AA.Tpl(g.Key) and AA.Tpl(g.Key).Click and not AA.Broken[g.Key] then txt ..= "  ·  clicks for you" end
+			x.Sub.Text = txt
 			local st, col = App.AbilityState(g)
 			U.SetPill(x.Pill, st, col)
 		end
 	end
 	local any, ready, soon = App.NextAbility()
 	local nextTxt = (any and soon < math.huge and soon > 0 and ready == 0) and ("  ·  next ready in " .. math.ceil(soon) .. "s") or (ready > 0 and ("  ·  " .. ready .. " ready now") or "")
-	App.ABCount.Text = AB.Used .. " used this session" .. (Cfg.AutoAbility and nextTxt or "")
+	App.ABCount.Text = AB.Used .. " used this session" .. (AA.Shots > 0 and (", " .. AA.Shots .. " of them aimed") or "") .. (Cfg.AutoAbility and nextTxt or "")
 end
 
 --// ==========================================================
@@ -8659,7 +9381,13 @@ function App.UpdateHud()
 	local mine = App.MineCount()
 	if App.Mini.Visible then
 		local sec = '<font color="' .. T.Hex(T.Sub) .. '">'
-		App.MiniText.Text = "<b>Eleven</b>" .. sec .. "  ·  " .. (d.Wave ~= nil and ("Wave " .. d.Wave .. "  ·  ") or "") .. U.Plural(mine, "tower") .. "</font>"
+		if AA.Teaching then
+			App.MiniText.Text = "<b>Eleven</b>" .. sec .. "  ·  Teaching " .. U.Esc(AA.Teaching.Name) .. ": use it now and aim it</font>"
+		else
+			App.MiniText.Text = "<b>Eleven</b>" .. sec .. "  ·  " .. (d.Wave ~= nil and ("Wave " .. d.Wave .. "  ·  ") or "") .. U.Plural(mine, "tower") .. "</font>"
+		end
+		local w = AA.Teaching and 520 or 300
+		if App.Mini.Size.X.Offset >= 280 and App.Mini.Size.X.Offset ~= w then App.Mini.Size = UDim2.fromOffset(w, 40) end
 		App.MiniDots[2].BackgroundColor3 = Cfg.AutoReplace and (#AR.Queue > 0 and T.Warn or T.Good) or T.Muted
 		App.MiniDots[1].BackgroundColor3 = Cfg.AutoAbility and T.Good or T.Muted
 	end
@@ -9056,6 +9784,23 @@ function App.Report()
 		for i, why in pairs(P.Skipped) do table.insert(out, string.format("    skipped %d: %s", i, why)) end
 	end
 	local _, vsFrom = VS.Call()
+	do
+		local ens = AA.Enemies()
+		local paths, pts = AA.Paths(), 0
+		for _, l in ipairs(paths) do pts += #l.P end
+		local dirs = {}
+		for _, d in ipairs(AA.EnemyDirs()) do table.insert(dirs, d:GetFullName()) end
+		table.insert(out, string.format("AIMED  enemies=%d  from=%s%s  paths=%d (%d points)%s", #ens, AA.EnemySrc and AA.EnemySrc.Name or "-",
+			#dirs > 0 and ("  folders=" .. table.concat(dirs, ",")) or "", #paths, pts, paths[1] and ("  first=" .. paths[1].Name) or ""))
+		if type(Cfg.AimCalls) == "table" then
+			for k, tpl in pairs(Cfg.AimCalls) do
+				if type(tpl) == "table" then
+					table.insert(out, string.format("  %s  %s  %s  aim=%s%s", k, tostring(tpl.Kind), tpl.Click and "clicks" or tostring(tpl.Remote),
+						AA.ModeOf(k, tpl.Kind) or "-", AA.Broken[k] and ("  stopped: " .. AA.Broken[k]) or ""))
+				end
+			end
+		end
+	end
 	table.insert(out, string.format("AUTO SKIP  on=%s  mode=%s  waves=%s  votes=%d  vote=%s  (%s)", tostring(Cfg.AutoSkip), tostring(Cfg.SkipMode), Cfg.SkipWaves ~= "" and Cfg.SkipWaves or "-", VS.Votes, vsFrom, tostring(VS.Why)))
 	table.insert(out, "")
 	table.insert(out, "WAVE SOURCES" .. (Cfg.WaveSource and ("  (pinned: " .. Cfg.WaveSource .. ")") or ""))
@@ -9318,13 +10063,14 @@ G.Eleven = {
 		for _, q in ipairs(AR.Queue) do q.Cancelled = true end
 		if SR.Recording then pcall(SR.Stop) end
 		pcall(AJ.StopTeach)
+		pcall(AA.StopTeach)
 		pcall(App.Unfocus)
 		pcall(Store.Flush)
 		for _, t in pairs(App.Tags) do pcall(function() t.Gui:Destroy() end) end
 		for _, g in ipairs({ App.Root, App.ToastGui, App.Hud, App.World }) do pcall(function() g:Destroy() end) end
 		print("[Eleven] unloaded")
 	end,
-	Hash = Hash, Registry = Reg, Containers = D.Containers, Version = VERSION, AR = AR, AB = AB, App = App, Con = Con, Cfg = Cfg, Tele = Tele, D = D, UQ = UQ, SR = SR, VS = VS, AJ = AJ,
+	Hash = Hash, Registry = Reg, Containers = D.Containers, Version = VERSION, AR = AR, AB = AB, AA = AA, App = App, Con = Con, Cfg = Cfg, Tele = Tele, D = D, UQ = UQ, SR = SR, VS = VS, AJ = AJ,
 }
 
 App.Root.Parent = App.Host
@@ -9373,6 +10119,17 @@ if Live.Lobby then
 		task.delay(1, function() App.Flash("Auto join: " .. Cfg.JoinPick .. " in " .. (tonumber(Cfg.JoinDelay) or 10) .. "s. Cancel is on the Auto join page.", T.Accent) end)
 	end
 else
+	-- teaching an aimed ability: where on the map you click
+	On(S.UserInputService.InputBegan, function(input)
+		if not AA.Teaching then return end
+		local ty = input.UserInputType
+		if ty == Enum.UserInputType.MouseButton1 or ty == Enum.UserInputType.Touch then
+			local pos = Vector2.new(input.Position.X, input.Position.Y)
+			if App.OverEleven(pos) then return end
+			local ok, err = pcall(AA.OnClick, pos)
+			if not ok then Con.Log("WARN", "aimed ability: " .. tostring(err)) end
+		end
+	end)
 	pcall(D.Scan)
 	pcall(Reg.Rebuild)
 	pcall(App.Sync)

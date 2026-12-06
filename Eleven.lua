@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.6.1"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.7.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 -- one copy at a time: auto-execute and the copy queued for a teleport can both start Eleven in the same server.
 -- The second one to arrive while the first is still starting leaves it alone
@@ -79,7 +79,7 @@ end
 --// CONFIG  (saved in Eleven.json in the executor's workspace folder)
 --// ==========================================================
 local Cfg = {
-	ToggleKey = "RightShift", UnloadKey = "End", Tags = true, Glow = true, SpyLog = false, AutoReplace = false, ReUpgrade = true, ReplaceSold = false,
+	ToggleKey = "RightShift", UnloadKey = "End", TowerPics = true, Tags = true, Glow = true, SpyLog = false, AutoReplace = false, ReUpgrade = true, ReplaceSold = false,
 	WaveSource = false, PlaceFormat = false, SellFormat = false, AutoAbility = false, AbilityOff = {}, StatusHud = true, HudPos = false,
 	ARSkip = {}, LoadoutExtra = {}, Pinned = false, WinPos = false, Page = "Overview",
 	Accent = "Iris", UIScale = 1, Toasts = true, Sort = "Hash", Zoomed = false, UpgradeQueue = true, ChainAbilities = true, ReplayWaves = true, LoadAfterTeleport = true,
@@ -5286,6 +5286,111 @@ function U.Initials(name)
 end
 
 --// ----------------------------------------------------------
+--// TOWER PICTURES  (towers/<name>.png on GitHub, downloaded once into the executor's workspace)
+--// ----------------------------------------------------------
+App.IMG_BASE = "https://raw.githubusercontent.com/ElevenSoul/ElevenTDX/main/towers/"
+App.IMG_DIR = "Eleven/towers1"   -- bump the number when the pictures change, so everyone downloads them again
+App.IMG_KEYS = {}
+for _, k in ipairs(string.split([[
+aaturret,armoredfactory,artillery,aviator,barracks,behemothfactory,bubbleblower,chickenhouse,
+combatdrone,combatmedic,commander,commando,cryoblaster,cryohelicopter,cryomortar,cryoranger,edj,
+farm,flametrooper,goldenjuggernaut,goldenminelayer,goldenmobster,goldenranger,goldenwarship,googunner,
+grenadier,helicopter,icebreaker,jettrooper,john,juggernaut,lasergunner,machinegunner,medic,
+minelayer,missiletrooper,mlrs,mobster,noobtuber,oilderrick,operator,patrolboat,phaser,psychoslayer,
+railgunner,ranger,refractor,relic,scarecrow,scout,scouthelicopter,sentry,shieldtower,shocktrooper,
+shotgunner,slammerbase,sniper,stinger,toxicnator,trolltower,voidtraitor,warmachinefactory,warship,
+xwm,zed
+]], ",")) do
+	k = string.gsub(k, "%s", "")
+	if k ~= "" then App.IMG_KEYS[k] = true end
+end
+App.Img = { Cache = {}, Wait = {}, Pending = {}, Busy = 0, Got = 0, Failed = 0 }
+-- "Cryo Blaster" -> "cryoblaster"; "Slammer" -> "slammerbase", "Shield Tower" -> "shieldtower"
+function App.ImgKey(name)
+	local k = string.gsub(string.lower(tostring(name or "")), "[^%w]", "")
+	if k == "" then return nil end
+	if App.IMG_KEYS[k] then return k end
+	for _, suf in ipairs({ "tower", "base", "factory" }) do
+		if App.IMG_KEYS[k .. suf] then return k .. suf end
+		if #k > #suf and string.sub(k, -#suf) == suf and App.IMG_KEYS[string.sub(k, 1, -#suf - 1)] then return string.sub(k, 1, -#suf - 1) end
+	end
+	return nil
+end
+function App.AssetFn()
+	if typeof(getcustomasset) == "function" then return getcustomasset end
+	local f = G.getsynasset
+	return typeof(f) == "function" and f or nil
+end
+function App.ImgCan()
+	if not Cfg.TowerPics then return false end
+	return App.AssetFn() ~= nil and typeof(writefile) == "function" and typeof(isfile) == "function"
+end
+-- a tower's picture (a content id), or nil for now: cb(id) runs once it's been downloaded
+function App.TowerImage(name, cb)
+	local key = App.ImgKey(name)
+	if not key or not App.ImgCan() then return nil end
+	local c = App.Img.Cache[key]
+	if c then return c end
+	if c == false then return nil end
+	if cb then
+		local w = App.Img.Wait[key] or {}
+		table.insert(w, cb)
+		App.Img.Wait[key] = w
+	end
+	if not App.Img.Pending[key] then
+		App.Img.Pending[key] = true
+		task.spawn(App.ImgFetch, key)
+	end
+	return nil
+end
+function App.ImgFetch(key)
+	while App.Img.Busy >= 4 do task.wait(0.1) end   -- a few at a time
+	App.Img.Busy += 1
+	local path = App.IMG_DIR .. "/" .. key .. ".png"
+	local ok, id = pcall(function()
+		if not isfile(path) then
+			if typeof(makefolder) == "function" then
+				pcall(makefolder, "Eleven")
+				pcall(makefolder, App.IMG_DIR)
+			end
+			local data = game:HttpGet(App.IMG_BASE .. key .. ".png")
+			if type(data) ~= "string" or #data < 64 or string.sub(data, 2, 4) ~= "PNG" then error("the download wasn't a picture") end
+			writefile(path, data)
+		end
+		return App.AssetFn()(path)
+	end)
+	App.Img.Busy -= 1
+	App.Img.Pending[key] = nil
+	local waiting = App.Img.Wait[key] or {}
+	App.Img.Wait[key] = nil
+	if ok and type(id) == "string" and id ~= "" then
+		App.Img.Cache[key] = id
+		App.Img.Got += 1
+		for _, cb in ipairs(waiting) do pcall(cb, id) end
+	else
+		App.Img.Cache[key] = false
+		App.Img.Failed += 1
+		Con.Log("INFO", "tower picture " .. key .. ": " .. tostring(id))
+	end
+end
+-- a tower's picture on its colour tile; the letters until the picture is there (or if there isn't one)
+function App.TowerIcon(parent, name, size, props, dim)
+	local f, letters = U.Avatar(parent, U.Initials(name), T.NameColor(name), size, props)
+	local img = U.New("ImageLabel", {
+		Parent = f, Name = "Picture", BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), Image = "",
+		ScaleType = Enum.ScaleType.Fit, ImageTransparency = dim and 0.55 or 0,
+	})
+	local function show(id)
+		if not img.Parent then return end
+		img.Image = id
+		letters.Visible = false
+	end
+	local id = App.TowerImage(name, show)
+	if id then show(id) end
+	return f, img
+end
+
+--// ----------------------------------------------------------
 --// ICONS  (drawn from frames, so they look the same on every client)
 --// ----------------------------------------------------------
 App.ICONS = {}
@@ -6326,8 +6431,7 @@ function App.RenderLoadout()
 		local custom = false
 		for _, n in ipairs(Cfg.LoadoutExtra) do if AR.Key(n) == AR.Key(name) then custom = true end end
 		local c = U.Card(grid, i, { AutomaticSize = Enum.AutomaticSize.None })
-		local col = T.NameColor(name)
-		local av = U.Avatar(c, U.Initials(name), col, 36, { Position = UDim2.new(0, 14, 0.5, -18) })
+		local av = App.TowerIcon(c, name, 40, { Position = UDim2.new(0, 12, 0.5, -20) })
 		av.Name = "Avatar"
 		U.Text({ Parent = c, Text = name, Font = T.Bold, TextSize = 14, TextColor3 = T.Text, Position = UDim2.fromOffset(60, 13), Size = UDim2.new(1, -116, 0, 18) })
 		U.Text({
@@ -6484,7 +6588,7 @@ function App.RenderAbilities(groups)
 	for i, g in ipairs(groups) do
 		local r = U.Frame({ Parent = App.ABList, BackgroundColor3 = T.Raised, BackgroundTransparency = 0.5, Size = UDim2.new(1, 0, 0, 48), LayoutOrder = i })
 		U.Corner(10).Parent = r
-		U.Avatar(r, U.Initials(g.Tower), T.NameColor(g.Tower), 30, { Position = UDim2.new(0, 10, 0.5, -15) })
+		App.TowerIcon(r, g.Tower, 30, { Position = UDim2.new(0, 10, 0.5, -15) })
 		U.Text({ Parent = r, Text = g.Name, Font = T.Bold, TextSize = 13, TextColor3 = g.Auto and T.Text or T.Sub, Position = UDim2.fromOffset(50, 7), Size = UDim2.new(1, -200, 0, 17) })
 		local sub = U.Text({ Parent = r, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(50, 25), Size = UDim2.new(1, -200, 0, 15) })
 		local right = U.Frame({ Parent = r, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(160, 24) })
@@ -7381,6 +7485,30 @@ function App.TowerChip(parent, name, n, bright, order)
 	U.Text({ Parent = c, Text = U.Esc(name) .. (n > 0 and ('  <font color="' .. T.Hex(T.Sub) .. '">×' .. n .. "</font>") or ""), RichText = true, Font = T.Font, TextSize = 12, TextColor3 = bright and T.Text or T.Muted, AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 26), LayoutOrder = 2, TextTruncate = Enum.TextTruncate.None })
 	return c
 end
+-- a loadout tower as its picture: dimmed when it isn't on the map, how many are placed in the corner, the name on hover
+function App.TowerTile(parent, name, n, bright, order)
+	local t = U.Frame({ Parent = parent, Size = UDim2.fromOffset(52, 52), LayoutOrder = order })
+	App.TowerIcon(t, name, 52, {}, not bright)
+	if n > 0 then
+		local badge = U.Text({
+			Parent = t, Text = "×" .. n, Font = T.Bold, TextSize = 11, TextColor3 = T.White, TextXAlignment = Enum.TextXAlignment.Center,
+			BackgroundColor3 = T.Accent, BackgroundTransparency = 0, AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, 3, 1, 3),
+			Size = UDim2.fromOffset(0, 16), AutomaticSize = Enum.AutomaticSize.X, ZIndex = 4, TextTruncate = Enum.TextTruncate.None,
+		})
+		U.Corner(UDim.new(1, 0)).Parent = badge
+		U.Pad(0, 5, 0, 5).Parent = badge
+	end
+	local tip = U.Text({
+		Parent = t, Text = name, Font = T.Font, TextSize = 11, TextColor3 = T.Text, TextXAlignment = Enum.TextXAlignment.Center,
+		BackgroundColor3 = T.Card, BackgroundTransparency = 0.05, AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 0, -4),
+		Size = UDim2.fromOffset(0, 18), AutomaticSize = Enum.AutomaticSize.X, Visible = false, ZIndex = 6, TextTruncate = Enum.TextTruncate.None,
+	})
+	U.Corner(6).Parent = tip
+	U.Pad(0, 6, 0, 6).Parent = tip
+	t.MouseEnter:Connect(function() tip.Visible = true end)
+	t.MouseLeave:Connect(function() tip.Visible = false end)
+	return t
+end
 function App.RenderPlayers(list)
 	for _, r in ipairs(App.PlayerRows) do r:Destroy() end
 	App.PlayerRows = {}
@@ -7419,7 +7547,11 @@ function App.RenderPlayers(list)
 			lay.Parent = chips
 			for j, n in ipairs(names) do
 				local cnt = pl.ByKey[AR.Key(n)] or 0
-				App.TowerChip(chips, n, cnt, cnt > 0 or x.Loadout == nil, j)
+				if App.ImgCan() and App.ImgKey(n) then
+					App.TowerTile(chips, n, cnt, cnt > 0 or x.Loadout == nil, j)
+				else
+					App.TowerChip(chips, n, cnt, cnt > 0 or x.Loadout == nil, j)
+				end
 			end
 		end
 		table.insert(App.PlayerRows, card)
@@ -7543,6 +7675,12 @@ do
 		Store.Save()
 		App.Fit()
 	end, 220)
+	U.Divider(look, 4)
+	App.OptionSwitch(look, "Tower pictures", "Each tower's picture instead of its letters, on Players, Loadout and Abilities. Downloaded once.", "TowerPics", 5, function()
+		App.PlayersSig = nil
+		pcall(App.RenderLoadout)
+		App.ABSig = nil
+	end)
 
 	local world = U.Panel(sc, 2, 10)
 	U.Section(world, "In the world", 0)
@@ -8279,6 +8417,7 @@ function App.Report()
 	end
 	table.insert(out, "")
 	local P = SR.Play
+	table.insert(out, string.format("PICTURES  on=%s  can=%s  downloaded=%d  failed=%d", tostring(Cfg.TowerPics), tostring(App.ImgCan()), App.Img.Got, App.Img.Failed))
 	table.insert(out, string.format("STRATEGY  recording=%s  saved=%d  follow-waves=%s  place-call=%s  sell-call=%s", tostring(SR.Recording), #SR.Saved, tostring(Cfg.ReplayWaves),
 		AR.Tpl and "learned" or (AR.DefaultTpl() and "default" or "none"), AR.SellTpl and "learned" or (AR.SellCall() and "default" or "none")))
 	if SR.Rec then table.insert(out, string.format("  recording %s: %d steps, %d waiting to match", tostring(SR.Rec.Map), #SR.Rec.Steps, #SR.Pending)) end

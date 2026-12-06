@@ -20,8 +20,8 @@ Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in a
 - **Auto-replace** and **Abilities**: the switches, this session's numbers and what's waiting and why.
 - **Upgrades**: the upgrade queue. Line up towers and the levels you want, and Eleven buys them as soon as you can afford them.
 - **Strategy** (beta): record a match (every place, upgrade and sell, with its wave and cash), play a saved strategy back in another match, and share strategies with friends as a code.
-- **Match** and **Players**: the match right now, auto skip, your cash goals, and everyone in your server.
-- **Settings**: **Back to the lobby**, accent colour, interface size, tags, glow, status card, notifications, keys, troubleshooting and reset.
+- **Match** and **Players**: the match right now, auto skip, your cash goals, and everyone in your server with their loadout as tower pictures.
+- **Settings**: **Back to the lobby**, accent colour, interface size, tower pictures, tags, glow, status card, notifications, keys, troubleshooting and reset.
 - **About**: version, what your executor supports, and **Copy report**.
 
 In the lobby the window only has the pages that make sense there:
@@ -39,6 +39,16 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.7.0
+Tower pictures. Tested in a test copy of a TDX match, not in a live match yet.
+
+**New**
+- **Tower pictures instead of names:** the Players page shows everyone's loadout as tower pictures. Towers that aren't on the map are dimmed, the corner shows how many are placed, and the name appears when you hover. The Loadout and Abilities pages show the pictures in place of the letter tiles.
+- 65 towers have a picture so far. A tower without one keeps its name or letters as before.
+- The pictures live in the `towers` folder of this repo. Eleven downloads each one the first time it's needed and keeps it in `Eleven/towers1` in your executor's workspace, so it's only downloaded once. This needs an executor with `getcustomasset`. Without it, Eleven shows the names as before.
+- **Tower pictures** switch in Settings → Appearance, to go back to names.
+- Copy report has a PICTURES line: on or off, whether your executor can show them, and how many downloaded.
 
 ### 1.6.1
 Play Group is taught step by step. Tested in a test copy of the TDX lobby, not in the live game yet.

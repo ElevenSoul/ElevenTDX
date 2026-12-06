@@ -26,7 +26,7 @@ Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in a
 
 In the lobby the window only has the pages that make sense there:
 
-- **Auto join** (beta): pick Matchmaking, Party or Solo and a mode, and Eleven joins for you after a short countdown. Teach it once, or use a join someone shared as a code.
+- **Auto join** (beta): pick Matchmaking, Party or Solo and a mode, and Eleven joins for you after a short countdown. Teach it once, step by step, or use a join someone shared as a code.
 - **Strategy** (beta): look at, share and import strategies. Recording and playing need a match.
 - **Settings** and **About**.
 
@@ -39,6 +39,22 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.6.1
+Play Group is taught step by step. Tested in a test copy of the TDX lobby, not in the live game yet.
+
+**Changed**
+- **Teaching Play Group now goes one step at a time:** press **Teach** next to the mode and Eleven shrinks to its small bar, out of the way of the game's menus. The bar tells you what to press next:
+  1. PLAY GROUP
+  2. the MATCHMAKING or PARTY tab
+  3. Change mode
+  4. the mode
+  5. Start Game
+
+  Eleven remembers each button you press and anything the game sends for it, and saves by itself after Start Game. The Auto join page shows each step as it's taught. **Skip step** skips one (if the tab is already picked, you can also just press it again), and **Cancel** keeps what you had before. Clicks on Eleven's own window or bar never count as a step.
+- **Joining presses the same buttons** through the game's own click handlers, so menus that only change things on your screen (the tab, the mode) work too. If a press doesn't make the game send its call (or your executor can't press buttons), Eleven sends the call it learned instead.
+- **One teach covers the other modes and tabs:** Eleven finds the PARTY tab next to MATCHMAKING, and the Elite or Tower Battles Part 2 row next to Easy, by their text. Those are marked "worked out". When the game's calls name the mode, they're changed to match. When they don't, a worked-out join only presses buttons, so it can never send the mode you taught by mistake.
+- Joins taught with 1.6.0 still work. Press **Teach again** to redo them step by step.
 
 ### 1.6.0
 Auto join through Play Group, sharing what you taught, and a Back to the lobby button. Tested in a test copy of the TDX lobby, not in the live game yet.

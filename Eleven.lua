@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.6.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.6.1"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 -- one copy at a time: auto-execute and the copy queued for a teleport can both start Eleven in the same server.
 -- The second one to arrive while the first is still starting leaves it alone
@@ -1051,7 +1051,7 @@ function Hash.InstallSpy()
 	-- match makes (chat, effects, input) pass straight through instead of each starting a thread
 	local watch = setmetatable({}, { __mode = "k" })
 	G.ElevenWatch = function(remote)
-		if G.ElevenTeach then return true end   -- teaching auto join: every call counts
+		if G.ElevenTeach or G.ElevenJoinWatch then return true end   -- teaching / joining: every call counts
 		local w = watch[remote]
 		if w == nil then
 			local ok, res = pcall(Hash.Watched, remote)
@@ -1066,11 +1066,12 @@ function Hash.InstallSpy()
 			pcall(AR.OnRemote, remote, method, args)   -- sell / place / upgrade bookkeeping for auto-replace
 			pcall(VS.OnRemote, remote, method, args)   -- your skip vote: auto skip learns it
 			if G.ElevenTeach then pcall(AJ.OnCall, remote, method, args, res) end
+			if G.ElevenJoinWatch and AJ.Seen then AJ.Seen[remote] = { T = os.clock(), Res = res } end
 		end
 		if Cfg.SpyLog then pcall(Hash.OnRemote, remote, method, args, res) end
 	end
 	G.ElevenCapture = function(remote)
-		if G.ElevenTeach then return true end   -- teaching auto join: what the game hands back can matter (a group id)
+		if G.ElevenTeach or G.ElevenJoinWatch then return true end   -- what the game hands back can matter (a group id)
 		return Cfg.SpyLog and string.find(string.lower(remote.Name), "place", 1, true) ~= nil
 	end
 	if G.ElevenHooked then Hash.Stats.Spy = "armed" return true end
@@ -2716,10 +2717,12 @@ end
 -- Eleven never clicks through the game's menus. You teach it once: pick what you're about to join, press Teach,
 -- and do it by hand. While teaching, the remote hook sees every call the game sends.
 --  * Play Solo (Survival · Easy): the one call that starts the match is kept, as before.
---  * Play Group (Matchmaking · Easy, Party · Easy): the game may need a few calls in a row (open a group, set the
---    mode, start), so every call that isn't noise is kept in order and sent again the same way. A value the game
---    handed back earlier in the run (a group id) is filled in fresh each time, and your own name / UserId are saved
---    as "you", so a taught run works for anyone.
+--  * Play Group (Matchmaking · Easy, Party · Easy): taught step by step - PLAY GROUP, the Matchmaking / Party tab,
+--    Change mode, the mode, Start Game. Each step keeps the button you pressed and the calls the game sent for it.
+--    Joining presses the same buttons (it finds the Party tab or the Elite row by their text, so one teach covers
+--    the others) and only sends a step's calls itself when the press didn't make the game send them. A value the
+--    game handed back earlier (a group id) is filled in fresh each time, and your own name / UserId are saved as
+--    "you", so a taught join works for anyone.
 -- What you taught can be copied as a code (ELEVENJOIN1:...). Codes pasted into AJ.BUILTIN ship with Eleven, so
 -- players don't have to teach anything.
 AJ.DIFFS = { "Easy", "Intermediate", "Elite", "Expert" }
@@ -2875,6 +2878,10 @@ end
 function AJ.Get(label)
 	local c = AJ.Calls()[label]
 	if type(c) ~= "table" then return nil, "not taught yet" end
+	if c.Guided then
+		if type(c.Stages) ~= "table" or #c.Stages == 0 then return nil, "not taught yet" end
+		return c.Stages, c
+	end
 	local list = type(c.Steps) == "table" and c.Steps or { c }
 	if #list == 0 or type(list[1].Remote) ~= "string" then return nil, "not taught yet" end
 	local steps = {}
@@ -2944,7 +2951,12 @@ function AJ.Teach(label)
 	-- a copy of what was there, so Cancel can put it back
 	local snap = {}
 	for k, v in pairs(AJ.Mine()) do snap[k] = v end
-	AJ.Teaching = { Label = label, Way = AJ.WayOf(label), Started = os.clock(), Calls = {}, Best = nil, Snap = snap }
+	local t = { Label = label, Way = AJ.WayOf(label), Started = os.clock(), Calls = {}, Best = nil, Snap = snap }
+	if t.Way ~= "Solo" then
+		t.Guided, t.Cur, t.Pre, t.LastAct, t.Stages = true, 1, {}, os.clock(), {}
+		for i, st in ipairs(AJ.STAGES) do t.Stages[i] = { Key = st.Key, Calls = {} } end
+	end
+	AJ.Teaching = t
 	G.ElevenTeach = true
 	Con.Log("INFO", "auto join: watching for " .. label)
 	return true
@@ -2976,6 +2988,14 @@ function AJ.OnCall(remote, method, args, res)
 	call.Score = AJ.Score(call, t.Label)
 	call.Stop = AJ.HasWord(remote.Name, AJ.STOP)
 	table.insert(t.Calls, call)
+	if t.Guided then
+		-- a call belongs to the button pressed just before it
+		if call.Score > -100 and not call.Stop then
+			local k = math.min(t.Cur - 1, #t.Stages)
+			table.insert(k >= 1 and t.Stages[k].Calls or t.Pre, call)
+		end
+		return
+	end
 	if t.Way == "Solo" then
 		if call.Score >= 3 and (not t.Best or call.Score >= t.BestScore) then
 			t.Best, t.BestScore = call, call.Score
@@ -3203,11 +3223,389 @@ function AJ.SaveRun(t, final)
 	end
 	return true
 end
+--// Play Group, step by step
+AJ.STAGES = {
+	{ Key = "open", Say = "press PLAY GROUP" },
+	{ Key = "tab", Say = "pick the %s tab" },
+	{ Key = "change", Say = "press Change mode" },
+	{ Key = "mode", Say = "pick %s" },
+	{ Key = "start", Say = "press Start Game" },
+}
+function AJ.StageSay(st, label)
+	local spec
+	for _, s in ipairs(AJ.STAGES) do if s.Key == st.Key then spec = s end end
+	if not spec then return tostring(st.Key) end
+	if st.Key == "tab" then return string.format(spec.Say, string.upper(AJ.WayOf(label))) end
+	if st.Key == "mode" then return string.format(spec.Say, AJ.ModeOf(label)) end
+	return spec.Say
+end
+function AJ.Short(text)
+	text = tostring(text or "")
+	local first = string.match(text, "^([^·]+)") or text
+	first = string.gsub(first, "^%s*(.-)%s*$", "%1")
+	if #first > 24 then first = string.sub(first, 1, 22) .. ".." end
+	return first ~= "" and first or "a button"
+end
+-- the text on a button and inside it: "Easy · Map Voting"
+function AJ.TextOf(b)
+	local out = {}
+	local function add(v)
+		local s = string.gsub(tostring(v or ""), "<[^>]+>", "")
+		s = string.gsub(s, "^%s*(.-)%s*$", "%1")
+		if s ~= "" and #out < 6 and not table.find(out, s) then table.insert(out, s) end
+	end
+	if b:IsA("TextButton") or b:IsA("TextLabel") then add(b.Text) end
+	for _, d in ipairs(b:GetDescendants()) do
+		if #out >= 6 then break end
+		if d:IsA("TextLabel") or d:IsA("TextButton") then add(d.Text) end
+	end
+	return table.concat(out, " · ")
+end
+-- 2: one piece of the text is the word ("PARTY", "Elite · Map Voting"), 1: the word is in it, 0: no
+function AJ.TextScore(text, want)
+	want = string.lower(tostring(want or ""))
+	if want == "" then return 0 end
+	for seg in string.gmatch(tostring(text), "[^·]+") do
+		if string.lower((string.gsub(seg, "^%s*(.-)%s*$", "%1"))) == want then return 2 end
+	end
+	local _, hit = AJ.SwapStr(tostring(text), want, want, false)
+	return hit and 1 or 0
+end
+-- where a button is, from PlayerGui down, and what it says
+function AJ.ButtonId(b)
+	local pg = LP:FindFirstChildOfClass("PlayerGui")
+	local names, cur = {}, b
+	while cur and cur ~= pg and cur ~= game do
+		table.insert(names, 1, cur.Name)
+		cur = cur.Parent
+	end
+	if not pg or cur ~= pg then return nil end
+	return { Path = names, Text = AJ.TextOf(b) }
+end
+-- the game's button under the mouse (never Eleven's own window: that's not in PlayerGui)
+function AJ.ButtonAt(pos)
+	local pg = LP:FindFirstChildOfClass("PlayerGui")
+	if not pg then return nil end
+	local ok, list = pcall(function() return pg:GetGuiObjectsAtPosition(pos.X, pos.Y) end)
+	if not ok or type(list) ~= "table" then return nil end
+	for _, o in ipairs(list) do
+		local cur = o
+		while cur and cur ~= pg do
+			if cur:IsA("GuiButton") then return cur end
+			cur = cur.Parent
+		end
+	end
+	return nil
+end
+-- find a taught button again. want: the text it must have (the tab or mode being joined) - then it may be a
+-- different button next to the taught one (the Party tab beside Matchmaking, the Elite row below Easy).
+function AJ.FindButton(id, want)
+	local pg = LP:FindFirstChildOfClass("PlayerGui")
+	if not (pg and type(id) == "table" and type(id.Path) == "table" and #id.Path > 0) then return nil end
+	local names = id.Path
+	local level = { pg }
+	for i = 1, #names - 1 do
+		local nxt = {}
+		for _, inst in ipairs(level) do
+			for _, c in ipairs(inst:GetChildren()) do if c.Name == names[i] then table.insert(nxt, c) end end
+		end
+		level = nxt
+		if #level == 0 then break end
+	end
+	local same = {}
+	for _, parent in ipairs(level) do
+		for _, c in ipairs(parent:GetChildren()) do
+			if c.Name == names[#names] and c:IsA("GuiButton") then table.insert(same, c) end
+		end
+	end
+	local function best(list)
+		local top, topScore = nil, 0
+		for _, b in ipairs(list) do
+			local sc = AJ.TextScore(AJ.TextOf(b), want)
+			if sc > topScore then top, topScore = b, sc end
+			if sc == 2 then break end
+		end
+		return top
+	end
+	if want then
+		local b = best(same)
+		if b then return b end
+		for _, parent in ipairs(level) do
+			for _, root in ipairs({ parent, parent.Parent }) do
+				if root and root ~= pg.Parent and root ~= game then
+					local list = {}
+					for _, d in ipairs(root:GetDescendants()) do if d:IsA("GuiButton") then table.insert(list, d) end end
+					b = best(list)
+					if b then return b end
+				end
+			end
+		end
+		return nil   -- never guess: the wrong tab or mode is worse than none
+	end
+	if #same == 1 then return same[1] end
+	for _, b in ipairs(same) do if AJ.TextOf(b) == id.Text then return b end end
+	if same[1] then return same[1] end
+	-- the menu was rebuilt under other names: the same text anywhere
+	if type(id.Text) == "string" and id.Text ~= "" then
+		local n = 0
+		for _, d in ipairs(pg:GetDescendants()) do
+			n += 1
+			if n > 20000 then break end
+			if d:IsA("GuiButton") and AJ.TextOf(d) == id.Text then return d end
+		end
+	end
+	return nil
+end
+-- press a game button: its own click handlers, or a real click where it is on screen
+function AJ.Press(b)
+	local fired = 0
+	local function fire(sig)
+		local ok, conns = pcall(getconnections, b[sig])
+		if not ok or type(conns) ~= "table" then return end
+		for _, c in ipairs(conns) do
+			local okF = pcall(function()
+				if type(c.Fire) == "function" then c:Fire()
+				elseif type(c.Function) == "function" then task.spawn(c.Function) end
+			end)
+			if okF then fired += 1 end
+		end
+	end
+	if typeof(getconnections) == "function" then
+		fire("Activated")
+		fire("MouseButton1Click")
+		if fired == 0 then fire("MouseButton1Down") fire("MouseButton1Up") end
+	end
+	if fired == 0 and typeof(firesignal) == "function" then
+		if pcall(firesignal, b.MouseButton1Click) then fired += 1 end
+		pcall(firesignal, b.Activated)
+	end
+	if fired == 0 then
+		local ok = pcall(function()
+			local vim = game:GetService("VirtualInputManager")
+			local p, sz = b.AbsolutePosition, b.AbsoluteSize
+			local inset = S.GuiService:GetGuiInset()
+			local x, y = p.X + sz.X / 2, p.Y + sz.Y / 2 + inset.Y
+			vim:SendMouseButtonEvent(x, y, 0, true, game, 1)
+			task.wait(0.05)
+			vim:SendMouseButtonEvent(x, y, 0, false, game, 1)
+		end)
+		if ok then fired += 1 end
+	end
+	if fired > 0 then Perf.Sent() end
+	return fired > 0
+end
+-- a click while teaching (from UserInputService)
+function AJ.OnClick(pos)
+	local t = AJ.Teaching
+	if not (t and t.Guided) then return end
+	if App.OverEleven and App.OverEleven(pos) then return end
+	local b = AJ.ButtonAt(pos)
+	if b then AJ.TeachClick(b) end
+end
+function AJ.TeachClick(b)
+	local t = AJ.Teaching
+	if not (t and t.Guided) or t.Cur > #t.Stages then return false end
+	local now = os.clock()
+	if t.LastBtn == b and now - (t.LastClick or 0) < 0.5 then return false end   -- a double click
+	local id = AJ.ButtonId(b)
+	if not id then return false end
+	t.LastBtn, t.LastClick, t.LastAct = b, now, now
+	-- a button that acts on mouse down sends its call a moment before Eleven sees the click: it's this step's
+	local from = t.Cur > 1 and t.Stages[t.Cur - 1].Calls or t.Pre
+	local st = t.Stages[t.Cur]
+	for i = #from, 1, -1 do
+		if from[i].T >= now - 0.15 then table.insert(st.Calls, 1, table.remove(from, i)) end
+	end
+	st.Button, st.Done = id, true
+	Con.Log("INFO", "auto join: step " .. t.Cur .. " is " .. AJ.Short(id.Text) .. " (" .. table.concat(id.Path, ".") .. ")")
+	t.Cur += 1
+	if t.Cur > #t.Stages then t.FinishAt = now + 1.5 end   -- Start Game's call comes right after the press
+	AJ.SaveGuided(t)   -- now: a party can teleport any moment
+	AJ.Rev = (AJ.Rev or 0) + 1
+	return true
+end
+function AJ.SkipStage()
+	local t = AJ.Teaching
+	if not (t and t.Guided) or t.Cur > #t.Stages then return false end
+	t.Stages[t.Cur].Done, t.Stages[t.Cur].Skipped = true, true
+	t.Cur += 1
+	t.LastAct = os.clock()
+	if t.Cur > #t.Stages then t.FinishAt = os.clock() + 1.5 end
+	AJ.Rev = (AJ.Rev or 0) + 1
+	return true
+end
+-- a step's calls without noise (remotes the game calls all the time) or double presses
+function AJ.CleanCalls(t, list)
+	local count = {}
+	for _, c in ipairs(t.Calls) do count[c.Remote] = (count[c.Remote] or 0) + 1 end
+	local out, lastKey = {}, nil
+	for _, c in ipairs(list) do
+		if count[c.Remote] <= 8 then
+			local key = AJ.Key(c)
+			if key ~= lastKey then table.insert(out, c) lastKey = key end
+		end
+	end
+	return out
+end
+function AJ.SaveGuidedEntry(label, stages, swaps, extra)
+	local refs, gi, out, prevT = {}, 0, {}, nil
+	for i, st in ipairs(stages) do
+		local calls = {}
+		for _, c in ipairs(st.Calls) do
+			gi += 1
+			local args = c.Args
+			if swaps then
+				local copy = { n = args.n }
+				for k = 1, args.n do copy[k] = (AJ.SwapDeep(args[k], swaps)) end
+				args = copy
+			end
+			local enc = AJ.EncArgs(args, refs)
+			if not enc then return false end
+			local gap = prevT and math.clamp(c.T - prevT, 0.3, 2) or 0
+			prevT = c.T
+			table.insert(calls, { Remote = c.Remote:GetFullName(), Method = c.Method, N = args.n, Args = enc, Gap = math.floor(gap * 10 + 0.5) / 10 })
+			if c.Res then AJ.RefsFrom(c.Res, gi, refs) end
+		end
+		out[i] = { Key = st.Key, Button = st.Button, Calls = calls, Skipped = st.Skipped or nil }
+	end
+	local mine = AJ.Mine()
+	local e = { Guided = true, Stages = out, At = os.date("%Y-%m-%d %H:%M"), Way = AJ.WayOf(label) }
+	for k, v in pairs(extra or {}) do e[k] = v end
+	mine[label] = e
+	Cfg.JoinCalls = mine
+	return true
+end
+-- the other modes and the other tab, from one teach. The buttons are found by their text when joining; the calls
+-- are swapped when they name the mode / tab. When no call names it, a derived join presses buttons only (sending
+-- the taught calls would pick the taught mode).
+function AJ.DeriveGuided(label, stages)
+	local flat = {}
+	for _, st in ipairs(stages) do for _, c in ipairs(st.Calls) do table.insert(flat, c) end end
+	local way, mode = AJ.WayOf(label), AJ.ModeOf(label)
+	local other = way == "Matchmaking" and "Party" or "Matchmaking"
+	local modeHit = AJ.Hits(flat, mode, table.find(AJ.DIFFS, mode) == nil)
+	local wayHit = AJ.Hits(flat, way, true)
+	local mine, built, n = AJ.Mine(), AJ.Built, 0
+	local function try(newWay, newMode)
+		local newLabel = newWay .. " · " .. newMode
+		if newLabel == label then return end
+		local m, b = mine[newLabel], built[newLabel]
+		if (m and not m.From) or (b and not b.From) then return end   -- taught by hand or built in: keep it
+		local swaps, sure = {}, true
+		if newWay ~= way then
+			if wayHit then table.insert(swaps, { way, newWay, true }) else sure = false end
+		end
+		if newMode ~= mode then
+			if modeHit and table.find(AJ.DIFFS, mode) and table.find(AJ.DIFFS, newMode) then table.insert(swaps, { mode, newMode }) else sure = false end
+		end
+		local extra = { From = label }
+		if not sure then extra.ButtonsOnly = true end
+		if AJ.SaveGuidedEntry(newLabel, stages, #swaps > 0 and swaps or nil, extra) then n += 1 end
+	end
+	for _, w in ipairs({ way, other }) do
+		for _, m in ipairs(AJ.MODES) do try(w, m) end
+		if not table.find(AJ.MODES, mode) then try(w, mode) end
+	end
+	return n
+end
+function AJ.SaveGuided(t, final)
+	local stages, any = {}, false
+	for i, st in ipairs(t.Stages) do
+		stages[i] = { Key = st.Key, Button = st.Button, Calls = AJ.CleanCalls(t, st.Calls), Skipped = st.Skipped }
+		if st.Button or #stages[i].Calls > 0 then any = true end
+	end
+	if not any then return false end
+	if not AJ.SaveGuidedEntry(t.Label, stages, nil, nil) then
+		Con.Log("WARN", "auto join: couldn't save " .. t.Label)
+		return false
+	end
+	if final then t.Derived = AJ.DeriveGuided(t.Label, stages) end
+	t.Saved = true
+	Store.Save()
+	pcall(Store.Flush)
+	AJ.Rev = (AJ.Rev or 0) + 1
+	if final then
+		Con.Log("INFO", "auto join: learned " .. t.Label .. " step by step" .. ((t.Derived or 0) > 0 and (" (+" .. t.Derived .. " worked out)") or ""))
+		Con.Event("info", "Auto join learned " .. t.Label)
+	end
+	return true
+end
+-- joining: press each taught button; if a step's calls don't follow, send them
+function AJ.RunGuided(entry, label, run)
+	local way, mode = AJ.WayOf(label), AJ.ModeOf(label)
+	local ctx, gi = {}, 0
+	AJ.Seen = {}
+	G.ElevenJoinWatch = true
+	for _, st in ipairs(entry.Stages) do
+		if AJ.Run ~= run then break end
+		local calls = {}
+		for _, s in ipairs(type(st.Calls) == "table" and st.Calls or {}) do
+			gi += 1
+			table.insert(calls, { I = gi, S = s, Remote = AJ.FindRemote(s.Remote) })
+		end
+		local want = (st.Key == "tab" and way) or (st.Key == "mode" and mode) or nil
+		local done = false
+		if type(st.Button) == "table" then
+			local btn = AJ.FindButton(st.Button, want)
+			if not btn then
+				Con.Log("WARN", "auto join: couldn't find the button to " .. AJ.StageSay(st, label))
+			else
+				local t0 = os.clock()
+				if AJ.Press(btn) then
+					if #calls > 0 then
+						local deadline = t0 + 2
+						repeat task.wait(0.1) until AJ.SawAny(calls, t0, ctx) or os.clock() > deadline
+						done = AJ.SawAny(calls, t0, ctx)
+						if not done then Con.Log("INFO", "auto join: pressing " .. AJ.Short(st.Button.Text) .. " didn't send anything - sending it myself") end
+					else
+						task.wait(0.8)   -- a menu opening
+						done = true
+					end
+				end
+			end
+		end
+		if not done and #calls > 0 and not entry.ButtonsOnly then
+			for k, c in ipairs(calls) do
+				if k > 1 then task.wait(math.max(0.3, tonumber(c.S.Gap) or 0.3)) end
+				if AJ.Run ~= run then break end
+				if c.Remote then
+					local args = AJ.ArgsOf(c.S, ctx)
+					local fn = c.S.Method == "InvokeServer" and c.Remote.InvokeServer or c.Remote.FireServer
+					Perf.Sent()
+					AR.MarkOwn(c.Remote, args, "join")
+					local out = table.pack(pcall(fn, c.Remote, table.unpack(args, 1, args.n)))
+					AR.Own = nil
+					if out[1] then ctx[c.I] = out[2] else Con.Log("WARN", "auto join: " .. c.Remote.Name .. ": " .. tostring(out[2])) end
+				end
+			end
+			task.wait(0.5)
+		end
+	end
+	G.ElevenJoinWatch = nil
+end
+-- did the game send one of these calls after t0? (what it got back fills in later calls)
+function AJ.SawAny(calls, t0, ctx)
+	local any = false
+	for _, c in ipairs(calls) do
+		local seen = c.Remote and AJ.Seen and AJ.Seen[c.Remote]
+		if seen and seen.T >= t0 then
+			any = true
+			if seen.Res then ctx[c.I] = seen.Res[1] end
+		end
+	end
+	return any
+end
+
 -- Done, the teleport, or the time running out: keep what was seen
 function AJ.Finish()
 	local t = AJ.StopTeach()
 	if not t then return false end
 	if t.Way == "Solo" then return t.Best ~= nil, t end
+	if t.Guided then
+		local ok = AJ.SaveGuided(t, true)
+		if not ok and t.Snap then Cfg.JoinCalls = next(t.Snap) and t.Snap or false Store.Save() end
+		return ok, t
+	end
 	return AJ.SaveRun(t, true), t
 end
 
@@ -3242,6 +3640,15 @@ end
 function AJ.Describe(label)
 	local c = AJ.Calls()[label]
 	if type(c) ~= "table" then return "not taught yet" end
+	if c.Guided and type(c.Stages) == "table" then
+		local bits = {}
+		for _, st in ipairs(c.Stages) do
+			local b = type(st.Button) == "table" and AJ.Short(st.Button.Text) or nil
+			local n = type(st.Calls) == "table" and #st.Calls or 0
+			table.insert(bits, (b or (n > 0 and "a call" or "skipped")) .. (b and n > 0 and " (+call)" or ""))
+		end
+		return table.concat(bits, ", ")
+	end
 	if type(c.Steps) == "table" then
 		local bits = {}
 		for _, s in ipairs(c.Steps) do table.insert(bits, AJ.ShowCall(s)) end
@@ -3255,9 +3662,19 @@ function AJ.Join(label)
 	AJ.Sent, AJ.SentLabel = os.clock(), label
 	AJ.Tries += 1
 	AJ.Why = AJ.WayOf(label) == "Matchmaking" and "looking for players" or "sent - waiting for the teleport"
-	Con.Log("INFO", "auto join: joining " .. label .. " (try " .. AJ.Tries .. ", " .. #steps .. (#steps == 1 and " call)" or " calls)"))
+	local noun = type(steps[1]) == "table" and steps[1].Key and " step" or " call"
+	Con.Log("INFO", "auto join: joining " .. label .. " (try " .. AJ.Tries .. ", " .. #steps .. noun .. (#steps == 1 and ")" or "s)"))
 	local run = (AJ.Run or 0) + 1
 	AJ.Run = run
+	local _, entry = AJ.Get(label)
+	if entry and entry.Guided then
+		task.spawn(function()
+			local ok, err = pcall(AJ.RunGuided, entry, label, run)
+			G.ElevenJoinWatch = nil
+			if not ok then Con.Log("WARN", "auto join: " .. tostring(err)) end
+		end)
+		return true
+	end
 	task.spawn(function()
 		local res = {}
 		for i, s in ipairs(steps) do
@@ -3290,7 +3707,7 @@ function AJ.OnTeleport(state)
 		AJ.Teleporting = true
 		local t = AJ.Teaching
 		if t then
-			if t.Way ~= "Solo" then
+			if t.Guided or t.Way ~= "Solo" then
 				local ok = AJ.Finish()
 				Con.Log("INFO", "auto join: teleporting while teaching " .. t.Label .. (ok and (" - saved " .. tostring(t.Steps) .. " calls") or " - nothing looked like a join"))
 			else
@@ -3311,6 +3728,24 @@ end
 function AJ.Step()
 	local now = os.clock()
 	local t = AJ.Teaching
+	if t and t.Guided then
+		local left = math.ceil(120 - (now - t.LastAct))
+		if t.FinishAt and now >= t.FinishAt then
+			local ok = AJ.Finish()
+			App.Flash(ok and ("Learned " .. t.Label .. ". Press Join now to try it.") or "Didn't get anything to save. Press Teach and try again.", ok and T.Good or T.Warn)
+			AJ.Rev = (AJ.Rev or 0) + 1
+			pcall(App.TeachDone)
+		elseif left <= 0 then
+			AJ.AbortTeach()
+			App.Flash("Teaching stopped: nothing pressed for two minutes. Press Teach to start again.", T.Warn)
+			pcall(App.TeachDone)
+		elseif t.Cur <= #t.Stages then
+			AJ.Why = "step " .. t.Cur .. " of " .. #t.Stages .. ": " .. AJ.StageSay(t.Stages[t.Cur], t.Label) .. " (" .. left .. "s)"
+		else
+			AJ.Why = "got it - saving..."
+		end
+		return
+	end
 	if t then
 		local left = math.ceil((AJ.TEACH[t.Way] or 60) - (now - t.Started))
 		if left <= 0 then
@@ -3371,8 +3806,25 @@ function AJ.CheckCall(s)
 	local n = tonumber(s.N)
 	return n ~= nil and n >= 0 and n <= 20 and type(s.Args) == "table"
 end
+function AJ.CheckButton(b)
+	if b == nil then return true end
+	if type(b) ~= "table" or type(b.Path) ~= "table" or #b.Path == 0 or #b.Path > 40 then return false end
+	for _, n in ipairs(b.Path) do if type(n) ~= "string" or #n > 100 then return false end end
+	return b.Text == nil or (type(b.Text) == "string" and #b.Text <= 400)
+end
 function AJ.CheckEntry(e)
 	if type(e) ~= "table" then return false end
+	if e.Guided then
+		if type(e.Stages) ~= "table" or #e.Stages == 0 or #e.Stages > 10 then return false end
+		for _, st in ipairs(e.Stages) do
+			if type(st) ~= "table" or type(st.Key) ~= "string" or not AJ.CheckButton(st.Button) then return false end
+			if st.Calls ~= nil then
+				if type(st.Calls) ~= "table" or #st.Calls > 20 then return false end
+				for _, c in ipairs(st.Calls) do if not AJ.CheckCall(c) then return false end end
+			end
+		end
+		return true
+	end
 	if e.Steps ~= nil then
 		if type(e.Steps) ~= "table" or #e.Steps == 0 or #e.Steps > 20 then return false end
 		for _, s in ipairs(e.Steps) do if not AJ.CheckCall(s) then return false end end
@@ -6411,6 +6863,7 @@ if Live.Lobby then
 	App.AJCancel = U.Button(right, "Cancel", "danger", function()
 		if AJ.Teaching then
 			AJ.AbortTeach()
+			App.TeachDone()
 			App.Flash("Stopped teaching. Nothing from this try was kept.", T.Sub)
 		else
 			AJ.Cancel()
@@ -6420,6 +6873,11 @@ if Live.Lobby then
 		pcall(App.PageUpdate["Auto join"])
 	end, 90, 1)
 	App.AJJoin = U.Button(right, "Join now", "primary", function()
+		if AJ.Teaching and AJ.Teaching.Guided then
+			AJ.SkipStage()
+			pcall(App.PageUpdate["Auto join"])
+			return
+		end
 		if AJ.Teaching then
 			local ok, t = AJ.Finish()
 			if ok then
@@ -6453,7 +6911,7 @@ if Live.Lobby then
 
 	local teach = U.Panel(sc, 3, 8)
 	U.Section(teach, "Teach Eleven", 0)
-	App.AJHow = U.Text({ Parent = teach, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 1 })
+	App.AJHow = U.Text({ Parent = teach, Text = "", RichText = true, Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 1 })
 	App.AJHow2 = U.Text({ Parent = teach, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 2 })
 	local other = U.Frame({ Parent = teach, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 3 })
 	App.AJCustom = U.Field(other, "Another mode, like Halloween 2026", 200, 1)
@@ -6514,10 +6972,34 @@ function App.AJStartTeach(label)
 	if way == "Solo" then
 		App.Flash("Watching. Now do Play Solo, then " .. string.gsub(label, " · ", ", then ") .. " in the game's menus.", T.Accent)
 	else
-		App.Flash("Watching. Now do Play Group, then " .. way .. ", Change mode, " .. AJ.ModeOf(label) .. " and Start Game. Then press Done.", T.Accent)
+		-- out of the way of the game's menus: the steps show in the small bar (click it to open Eleven)
+		if not App.Minimized then App.TeachMin = true App.Minimize() end
+		App.Flash("Teaching " .. label .. ": follow the steps in Eleven's bar. Start with PLAY GROUP.", T.Accent)
 	end
 	pcall(App.PageUpdate["Auto join"])
 	return true
+end
+-- teaching ended: bring the window back if teaching hid it
+function App.TeachDone()
+	if App.TeachMin then
+		App.TeachMin = nil
+		if App.Minimized then App.Restore() end
+	end
+	pcall(App.Go, "Auto join")
+end
+-- is this point over Eleven's own window or bar? (input positions may or may not count the top bar)
+function App.OverEleven(pos)
+	local inset = Vector2.new(0, 0)
+	pcall(function() inset = S.GuiService:GetGuiInset() end)
+	local function inside(g)
+		if not (g and g.Visible) then return false end
+		local p, sz = g.AbsolutePosition, g.AbsoluteSize
+		for _, q in ipairs({ pos, pos + inset }) do
+			if q.X >= p.X and q.X <= p.X + sz.X and q.Y >= p.Y and q.Y <= p.Y + sz.Y then return true end
+		end
+		return false
+	end
+	return (App.Root.Enabled and not App.Minimized and inside(App.Holder)) or inside(App.Mini)
 end
 -- Matchmaking / Party / Solo: keeps the mode when it can
 function App.AJWay(way)
@@ -6572,8 +7054,8 @@ function App.AJRender()
 	end
 end
 App.AJHOW = {
-	Group = { "1. Pick Matchmaking or Party above, then press Teach next to the mode.\n2. Within two minutes, do it in the game: Play Group, the Matchmaking or Party tab, Change mode, the mode, then Start Game.\n3. Press Done once you've pressed Start Game, or let the teleport finish it. Once is enough.",
-		"Teaching one difficulty is usually enough: if the game sends the mode by name, Eleven works out the other difficulties, and Matchmaking or Party too. For another mode, type its name as the game shows it." },
+	Group = { "1. Pick Matchmaking or Party above, then press Teach next to the mode. Eleven shrinks to a small bar so you can reach the game's menus.\n2. Press what the bar asks, in order: PLAY GROUP, the Matchmaking or Party tab, Change mode, the mode, then Start Game. Eleven remembers each button and what it sends.\n3. It saves by itself after Start Game. Once is enough.",
+		"One teach usually covers every mode and both tabs: Eleven finds the Party tab or the Elite row by its text. Those are marked \"worked out\" - teach one by hand if it doesn't work. For another mode, type its name as the game shows it." },
 	Solo = { "1. Press Teach next to what you're about to join.\n2. Within a minute, do it in the game's menus: Play Solo, then Survival, then Easy.\n3. Eleven saves what the game sends, even if the teleport starts straight away. Once is enough.",
 		"Teaching one difficulty is usually enough: if the game sends the difficulty by name, Eleven works out the other three." },
 }
@@ -6594,7 +7076,27 @@ App.PageUpdate["Auto join"] = function()
 	end
 	App.AJSub.Text = (not t and not taught) and "Not taught yet: press Teach next to it below, then join it once by hand" or tostring(AJ.Why or "")
 	App.AJCancel.Visible = t ~= nil or (Cfg.AutoJoin and not AJ.Cancelled) or AJ.Sent ~= nil
-	App.AJJoin.Text = t and "Done" or "Join now"
+	App.AJJoin.Text = t and (t.Guided and "Skip step" or "Done") or "Join now"
+	if t and t.Guided then
+		local lines = {}
+		for i, st in ipairs(t.Stages) do
+			local say = AJ.StageSay(st, t.Label)
+			say = string.upper(string.sub(say, 1, 1)) .. string.sub(say, 2)
+			local line
+			if st.Done then
+				line = '<font color="' .. T.Hex(T.Good) .. '">' .. i .. ". " .. U.Esc(say) .. "  ·  " .. (st.Skipped and "skipped" or ("got " .. U.Esc(AJ.Short(st.Button and st.Button.Text)))) .. (#st.Calls > 0 and " (+call)" or "") .. "</font>"
+			elseif i == t.Cur then
+				line = "<b>" .. i .. ". " .. U.Esc(say) .. "  ·  now</b>"
+			else
+				line = '<font color="' .. T.Hex(T.Muted) .. '">' .. i .. ". " .. U.Esc(say) .. "</font>"
+			end
+			table.insert(lines, line)
+		end
+		App.AJHow.Text = table.concat(lines, "\n")
+		App.AJHow2.Text = "Press each one in the game, in this order. Already on the right tab? Press it anyway, or Skip step."
+		App.AJSig = nil   -- back to the instructions when teaching ends
+		return
+	end
 	local sig = tostring(AJ.Rev or 0) .. "|" .. tostring(Cfg.JoinPick)
 	if sig ~= App.AJSig then
 		App.AJSig = sig
@@ -7382,6 +7884,8 @@ function App.UpdateHud()
 		App.Hud.Enabled = false
 		if App.Mini.Visible then
 			App.MiniText.Text = "<b>Eleven</b>" .. '<font color="' .. T.Hex(T.Sub) .. '">  ·  Lobby  ·  ' .. U.Esc(AJ.Why or "") .. "</font>"
+			local w = AJ.Teaching and 520 or 300
+			if App.Mini.Size.X.Offset >= 280 and App.Mini.Size.X.Offset ~= w then App.Mini.Size = UDim2.fromOffset(w, 40) end
 		end
 		return
 	end
@@ -8085,6 +8589,15 @@ do
 end
 if Live.Lobby then
 	pcall(function() On(LP.OnTeleport, AJ.OnTeleport) end)
+	-- teaching Play Group step by step: which of the game's buttons you press
+	On(S.UserInputService.InputBegan, function(input)
+		if not (AJ.Teaching and AJ.Teaching.Guided) then return end
+		local ty = input.UserInputType
+		if ty == Enum.UserInputType.MouseButton1 or ty == Enum.UserInputType.Touch then
+			local ok, err = pcall(AJ.OnClick, Vector2.new(input.Position.X, input.Position.Y))
+			if not ok then Con.Log("WARN", "auto join: " .. tostring(err)) end
+		end
+	end)
 	AJ.Reset()
 	pcall(App.LobbyTick)
 	if Cfg.AutoJoin and AJ.Get(Cfg.JoinPick) then

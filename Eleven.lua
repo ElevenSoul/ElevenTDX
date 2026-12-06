@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.7.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.8.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 -- one copy at a time: auto-execute and the copy queued for a teleport can both start Eleven in the same server.
 -- The second one to arrive while the first is still starting leaves it alone
@@ -41,6 +41,8 @@ local S = setmetatable({}, { __index = function(t, k) local s = game:GetService(
 while not S.Players.LocalPlayer do S.Players:GetPropertyChangedSignal("LocalPlayer"):Wait() end
 local LP = S.Players.LocalPlayer
 local Live = { Conns = {}, Alive = true, Start = os.clock() }
+-- this script itself, so switching profiles can start it again in the same server (see App.Restart)
+if type(debug) == "table" and type(debug.info) == "function" then Live.Main = debug.info(1, "f") end
 local Con, Hash, D, Reg, Tele, App, AR, AB, UQ, SR, VS, AJ = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
 local function On(sig, fn) local c = sig:Connect(fn) table.insert(Live.Conns, c) return c end
 -- what Eleven costs: its own work each frame (ms) and the requests it sends the game, over the last minute.
@@ -92,6 +94,15 @@ for k, v in pairs(Cfg) do DEFAULTS[k] = type(v) == "table" and table.clone(v) or
 local FLEX = { WaveSource = "string", PlaceFormat = "table", SellFormat = "table", SkipFormat = "table", JoinCalls = "table", HudPos = "table", Pinned = "table", WinPos = "table" }
 local LISTS = { AbilityOff = true, ARSkip = true, LoadoutExtra = true }
 local Store = { File = "Eleven.json", OldFile = "PrismHolo.json" }
+-- profiles: each keeps its own settings. Eleven.json is the "Main" profile's file and also keeps the shared settings
+local Prof = {
+	SHARED = {
+		JoinCalls = true, PlaceFormat = true, SellFormat = true, SkipFormat = true, WaveSource = true,   -- what Eleven learned about the game
+		HudPos = true, WinPos = true, Pinned = true, Page = true, LobbyPage = true, Zoomed = true,        -- where things are on screen
+		ToggleKey = true, UnloadKey = true,                                                              -- the keys
+	},
+	MAX = 20, NAME_MAX = 32, NOTES_MAX = 400, Cur = "main",
+}
 Store.Can = typeof(writefile) == "function" and typeof(readfile) == "function" and typeof(isfile) == "function"
 -- a hand-edited or broken settings file must never break Eleven: only values of the right type are taken
 function Store.Accept(k, v)
@@ -139,7 +150,23 @@ function Store.Flush()
 			data = table.clone(Cfg)
 			data.Page = Store.MatchPage
 		end
-		local ok, err = pcall(function() writefile(Store.File, S.HttpService:JSONEncode(data)) end)
+		local ok, err = pcall(function()
+			if Prof.Cur == "main" then
+				writefile(Store.File, S.HttpService:JSONEncode(data))
+				return
+			end
+			-- another profile: its own settings go to its own file, the shared ones (formats, window, keys) stay in Eleven.json
+			Prof.WriteCfg(Prof.Cur, data)
+			local base = {}
+			pcall(function()
+				if isfile(Store.File) then
+					local d = S.HttpService:JSONDecode(readfile(Store.File))
+					if type(d) == "table" then base = d end
+				end
+			end)
+			for k in pairs(Prof.SHARED) do if data[k] ~= nil then base[k] = data[k] end end
+			writefile(Store.File, S.HttpService:JSONEncode(base))
+		end)
 		if not ok then Store.SaveError = tostring(err) end
 	end
 end
@@ -151,6 +178,273 @@ function Store.Save()
 	end
 end
 Store.Load()
+
+--// ----------------------------------------------------------
+--// PROFILES  (Eleven/profiles.json lists them; each one's own settings are in Eleven/profiles/<id>.json)
+--// ----------------------------------------------------------
+Prof.Folder = typeof(makefolder) == "function"
+Prof.IndexFile = Prof.Folder and "Eleven/profiles.json" or "Eleven_profiles.json"
+function Prof.Path(id)
+	if id == "main" then return Store.File end
+	return (Prof.Folder and "Eleven/profiles/" or "Eleven_profile_") .. id .. ".json"
+end
+function Prof.Dirs()
+	if Prof.Folder and not Prof.MadeDirs then
+		Prof.MadeDirs = true
+		pcall(makefolder, "Eleven")
+		pcall(makefolder, "Eleven/profiles")
+	end
+end
+-- at most n characters (not bytes: names can have emoji or accents)
+function Prof.Cut(s, n)
+	local ok, len = pcall(utf8.len, s)
+	if ok and len then
+		if len <= n then return s end
+		return string.sub(s, 1, utf8.offset(s, n + 1) - 1)
+	end
+	return string.sub(s, 1, n)
+end
+function Prof.CleanName(s)
+	if type(s) ~= "string" then return nil end
+	s = string.gsub(string.gsub(s, "%c", " "), "%s+", " ")
+	s = string.match(s, "^%s*(.-)%s*$") or ""
+	if s == "" then return nil end
+	return Prof.Cut(s, Prof.NAME_MAX)
+end
+function Prof.Own(k) return DEFAULTS[k] ~= nil and not Prof.SHARED[k] end
+-- a hand-edited or broken profiles file never breaks Eleven: what's valid is kept, Main always exists
+function Prof.Clean(data)
+	local idx = { Version = 1, Active = "main", List = {}, Accounts = {}, Names = {} }
+	local seen = {}
+	local now = os.time()
+	if type(data) == "table" and type(data.List) == "table" then
+		for _, e in ipairs(data.List) do
+			if type(e) == "table" and type(e.Id) == "string" and #e.Id <= 24 and string.match(e.Id, "^[%w_]+$") and not seen[e.Id] and #idx.List < Prof.MAX then
+				seen[e.Id] = true
+				local function n(v) return math.max(0, math.floor(tonumber(v) or 0)) end
+				table.insert(idx.List, {
+					Id = e.Id, Name = Prof.CleanName(e.Name) or (e.Id == "main" and "Main" or "Profile"),
+					Notes = type(e.Notes) == "string" and Prof.Cut(e.Notes, Prof.NOTES_MAX) or "",
+					Created = n(e.Created) > 0 and n(e.Created) or now, LastUsed = n(e.LastUsed), Uses = n(e.Uses), Matches = n(e.Matches),
+					LastJob = type(e.LastJob) == "string" and e.LastJob or nil,
+				})
+			end
+		end
+	end
+	if not seen.main then
+		table.insert(idx.List, 1, { Id = "main", Name = "Main", Notes = "", Created = now, LastUsed = 0, Uses = 0, Matches = 0 })
+		seen.main = true
+	end
+	if type(data) == "table" then
+		if type(data.Active) == "string" and seen[data.Active] then idx.Active = data.Active end
+		if type(data.Accounts) == "table" then
+			for uid, id in pairs(data.Accounts) do
+				if type(uid) == "string" and string.match(uid, "^%-?%d+$") and type(id) == "string" and seen[id] then idx.Accounts[uid] = id end
+			end
+		end
+		if type(data.Names) == "table" then
+			for uid, nm in pairs(data.Names) do
+				if type(uid) == "string" and idx.Accounts[uid] and type(nm) == "string" then idx.Names[uid] = Prof.Cut(nm, 40) end
+			end
+		end
+	end
+	return idx
+end
+function Prof.Read()
+	local data
+	if Store.Can then
+		local ok, err = pcall(function()
+			if isfile(Prof.IndexFile) then data = S.HttpService:JSONDecode(readfile(Prof.IndexFile)) end
+		end)
+		if not ok then Prof.LoadError = tostring(err) end
+	end
+	if data == nil and Prof.Idx then return Prof.Idx end   -- no file (or no file functions): what this copy already has
+	return Prof.Clean(data)
+end
+function Prof.Write(idx)
+	Prof.Idx = idx
+	if not Store.Can then return false end
+	Prof.Dirs()
+	local ok, err = pcall(function() writefile(Prof.IndexFile, S.HttpService:JSONEncode(idx)) end)
+	if not ok then Prof.SaveError = tostring(err) end
+	return ok
+end
+-- every change reads the file again first, so two Roblox windows (two accounts) don't undo each other's changes
+function Prof.Edit(fn)
+	local idx = Prof.Read()
+	local a, b = fn(idx)
+	Prof.Write(idx)
+	return a, b
+end
+function Prof.Find(idx, id)
+	for i, e in ipairs(idx.List) do if e.Id == id then return e, i end end
+	return nil
+end
+function Prof.Get(id) return Prof.Idx and Prof.Find(Prof.Idx, id or Prof.Cur) end
+function Prof.UserKey() return tostring(LP.UserId) end
+-- the profile this Roblox account always opens with, if you set one
+function Prof.LinkOf() return Prof.Idx and Prof.Idx.Accounts[Prof.UserKey()] end
+-- one profile's own settings (the defaults for anything it never saved)
+function Prof.Defaults()
+	local out = {}
+	for k, v in pairs(DEFAULTS) do if Prof.Own(k) then out[k] = type(v) == "table" and table.clone(v) or v end end
+	return out
+end
+function Prof.ReadCfg(id)
+	if id == Prof.Cur then return Cfg end
+	local out = Prof.Defaults()
+	if Store.Can then
+		pcall(function()
+			local f = Prof.Path(id)
+			if not isfile(f) then return end
+			local data = S.HttpService:JSONDecode(readfile(f))
+			if type(data) ~= "table" then return end
+			for k, v in pairs(data) do if Prof.Own(k) and Store.Accept(k, v) then out[k] = v end end
+		end)
+	end
+	return out
+end
+function Prof.WriteCfg(id, values)
+	if id == "main" or not Store.Can then return false end   -- Main's settings are written with Eleven.json itself
+	Prof.Dirs()
+	local data = {}
+	for k, v in pairs(values) do if Prof.Own(k) then data[k] = v end end
+	local ok, err = pcall(function() writefile(Prof.Path(id), S.HttpService:JSONEncode(data)) end)
+	if not ok then Store.SaveError = tostring(err) end
+	return ok
+end
+-- at start: this account's profile if you linked one, otherwise the one you picked last
+function Prof.Boot()
+	local uid = Prof.UserKey()
+	Prof.Edit(function(idx)
+		local want = idx.Accounts[uid] or idx.Active
+		local e = Prof.Find(idx, want)
+		if not e then want, e = "main", Prof.Find(idx, "main") end
+		if want ~= "main" then
+			-- Eleven.json gave the shared settings: the profile's own ones replace everything else
+			for k, v in pairs(Prof.ReadCfg(want)) do Cfg[k] = v end
+		end
+		Prof.Cur = want
+		e.LastUsed = os.time()
+		e.Uses += 1
+		if idx.Accounts[uid] then idx.Names[uid] = LP.Name end
+	end)
+end
+-- one more match played with this profile (once per server, even if Eleven starts again in it)
+function Prof.CountMatch()
+	Prof.Edit(function(idx)
+		local e = Prof.Find(idx, Prof.Cur)
+		if e and e.LastJob ~= game.JobId then
+			e.Matches += 1
+			e.LastJob = game.JobId
+		end
+	end)
+end
+function Prof.UniqueName(idx, name, skipId)
+	local base, n = name, 1
+	local function taken(s)
+		for _, e in ipairs(idx.List) do if e.Id ~= skipId and string.lower(e.Name) == string.lower(s) then return true end end
+		return false
+	end
+	while taken(name) and n < 99 do
+		n += 1
+		name = Prof.Cut(base, Prof.NAME_MAX - #tostring(n) - 1) .. " " .. n
+	end
+	return name
+end
+function Prof.NewId(idx)
+	for _ = 1, 40 do
+		local ok, guid = pcall(function() return S.HttpService:GenerateGUID(false) end)
+		local id = "p" .. string.lower(string.sub(string.gsub(ok and guid or tostring(math.random(1e8, 9e8)), "[^%w]", ""), 1, 8))
+		if not Prof.Find(idx, id) then return id end
+	end
+	return "p" .. os.time() .. math.random(100, 999)
+end
+-- a new profile: the defaults, or a copy of another profile's settings. Returns its id, or nil and why not
+function Prof.Create(name, fromId)
+	if not Store.Can then return nil, "This executor can't save files, so it can't keep profiles." end
+	local values
+	if fromId then
+		values = Prof.ReadCfg(fromId)
+		if values == Cfg then values = table.clone(Cfg) end
+	else
+		values = Prof.Defaults()
+	end
+	return Prof.Edit(function(idx)
+		if #idx.List >= Prof.MAX then return nil, "You already have " .. Prof.MAX .. " profiles. Delete one first." end
+		local src = fromId and Prof.Find(idx, fromId)
+		local clean = Prof.CleanName(name) or (src and Prof.Cut(src.Name, Prof.NAME_MAX - 5) .. " copy") or "New profile"
+		local id = Prof.NewId(idx)
+		if not Prof.WriteCfg(id, values) then return nil, "Couldn't save the new profile (" .. tostring(Store.SaveError) .. ")." end
+		local now = os.time()
+		table.insert(idx.List, { Id = id, Name = Prof.UniqueName(idx, clean), Notes = "", Created = now, LastUsed = 0, Uses = 0, Matches = 0 })
+		return id
+	end)
+end
+function Prof.Rename(id, name)
+	local clean = Prof.CleanName(name)
+	if not clean then return nil, "Type a name first." end
+	return Prof.Edit(function(idx)
+		local e = Prof.Find(idx, id)
+		if not e then return nil, "That profile isn't there any more." end
+		e.Name = Prof.UniqueName(idx, clean, id)
+		return e.Name
+	end)
+end
+function Prof.SetNotes(id, text)
+	return Prof.Edit(function(idx)
+		local e = Prof.Find(idx, id)
+		if not e then return nil end
+		e.Notes = Prof.Cut(string.gsub(tostring(text or ""), "\r", ""), Prof.NOTES_MAX)
+		return e.Notes
+	end)
+end
+function Prof.Delete(id)
+	if id == "main" then return nil, "Main can't be deleted. You can rename it." end
+	if id == Prof.Cur then return nil, "Switch to another profile before deleting this one." end
+	local ok = Prof.Edit(function(idx)
+		local _, i = Prof.Find(idx, id)
+		if i then table.remove(idx.List, i) end
+		if idx.Active == id then idx.Active = "main" end
+		for uid, pid in pairs(idx.Accounts) do
+			if pid == id then
+				idx.Accounts[uid] = nil
+				idx.Names[uid] = nil
+			end
+		end
+		return true
+	end)
+	if Store.Can and typeof(delfile) == "function" then pcall(function() if isfile(Prof.Path(id)) then delfile(Prof.Path(id)) end end) end
+	return ok
+end
+-- always open with the profile in use on this Roblox account (on) / with the one picked last (off)
+function Prof.Link(on)
+	local uid = Prof.UserKey()
+	Prof.Edit(function(idx)
+		if on then
+			idx.Accounts[uid] = Prof.Cur
+			idx.Names[uid] = LP.Name
+		else
+			idx.Accounts[uid] = nil
+			idx.Names[uid] = nil
+		end
+	end)
+end
+-- the profile Eleven opens with next; App.Restart then starts it
+function Prof.Pick(id)
+	local uid = Prof.UserKey()
+	return Prof.Edit(function(idx)
+		if not Prof.Find(idx, id) then return nil, "That profile isn't there any more." end
+		idx.Active = id
+		if idx.Accounts[uid] then
+			idx.Accounts[uid] = id   -- this account follows what you pick on it
+			idx.Names[uid] = LP.Name
+		end
+		return true
+	end)
+end
+pcall(Prof.Boot)
+if not Prof.Idx then Prof.Idx = Prof.Clean(nil) end
 
 --// ==========================================================
 --// THEME
@@ -422,6 +716,26 @@ function App.QueueTeleport()
 	if ok then G.ElevenQueued = game.JobId else print("[Eleven] couldn't queue for the next teleport: " .. tostring(err)) end
 	return ok
 end
+-- start Eleven again in this server, with the profile you just picked: this same script again if the executor
+-- allows it, otherwise the latest one from GitHub. False if neither works (then nothing was stopped)
+function App.Restart()
+	Store.Dirty = true
+	pcall(Store.Flush)
+	local fn = Live.Main
+	if typeof(fn) ~= "function" then
+		local ok, f = pcall(function() return loadstring(game:HttpGet(App.SOURCE)) end)
+		if ok and typeof(f) == "function" then fn = f end
+	end
+	if typeof(fn) ~= "function" then return false end
+	G.ElevenRestart = { T = os.clock(), Job = game.JobId }
+	G.ElevenBooting = nil
+	G.ElevenLobbyNoticed = nil
+	task.defer(function()
+		if G.Eleven and G.Eleven.Unload then pcall(G.Eleven.Unload) end
+		fn()
+	end)
+	return true
+end
 if not (game.GameId == PLACE.Universe or game.PlaceId == PLACE.Lobby or game.PlaceId == PLACE.Match) then
 	G.ElevenBooting = nil
 	Notice("Eleven  ·  Not Tower Defense X", "Eleven only runs in Tower Defense X, so it didn't load in this game.")
@@ -447,13 +761,17 @@ if game.PlaceId == PLACE.Lobby then
 	Store.MatchPage, Cfg.Page = Cfg.Page, Cfg.LobbyPage
 else
 	pcall(App.QueueTeleport)   -- back to the lobby after this match, then into the next one
+	pcall(Prof.CountMatch)
 end
 
 -- give your character and the game's own scripts 5 seconds to load in before Eleven starts. A run in the middle
 -- of a match (you've been in the server a while) starts straight away.
 do
 	local okT, up = pcall(time)
-	if not (okT and type(up) == "number" and up > 30) then
+	local r = G.ElevenRestart   -- started again for a profile switch: no need to wait
+	G.ElevenRestart = nil
+	Live.Restarted = type(r) == "table" and r.Job == game.JobId and os.clock() - r.T < 30
+	if not (Live.Restarted or (okT and type(up) == "number" and up > 30)) then
 		print("[Eleven] " .. VERSION .. "  ·  starting in 5 seconds")
 		task.wait(5)
 	end
@@ -5416,6 +5734,10 @@ function App.ICONS.join(b)
 end
 function App.ICONS.match(b) return { iconPart(b, 2, 1, 2, 14, 1), iconPart(b, 4, 1, 10, 7, 2) } end
 function App.ICONS.players(b) return { iconPart(b, 4.5, 0, 7, 7, UDim.new(1, 0)), iconPart(b, 1.5, 9, 13, 7, 3) } end
+function App.ICONS.profiles(b)
+	return { iconPart(b, 0.75, 1.75, 14.5, 12.5, 3, 1.5), iconPart(b, 3.5, 4.5, 4, 4, UDim.new(1, 0)), iconPart(b, 2.75, 9.5, 5.5, 2, 1),
+		iconPart(b, 9.5, 5, 3.5, 1.5, 1), iconPart(b, 9.5, 8.5, 3.5, 1.5, 1) }
+end
 function App.ICONS.settings(b)
 	return { iconPart(b, 0, 2.5, 16, 2, 1), iconPart(b, 0, 7, 16, 2, 1), iconPart(b, 0, 11.5, 16, 2, 1),
 		iconPart(b, 2, 1, 5, 5, UDim.new(1, 0)), iconPart(b, 9, 5.5, 5, 5, UDim.new(1, 0)), iconPart(b, 5, 10, 5, 5, UDim.new(1, 0)) }
@@ -5578,7 +5900,22 @@ do
 	U.Pad(0, 6, 0, 6).Parent = ver
 	Theme.Bind(ver, "TextColor3", function() return T.AccentHi end)
 	Theme.Bind(ver, "BackgroundColor3", function() return T.Accent end)
-	U.Text({ Parent = App.SideHead, Text = "Tower Defense X", Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, Position = UDim2.fromOffset(62, 70), Size = UDim2.fromOffset(150, 16) })
+	-- the profile in use; click it to open Profiles
+	local pb = U.Text({ Class = "TextButton", Parent = App.SideHead, Text = "", Position = UDim2.fromOffset(62, 70), Size = UDim2.fromOffset(150, 16) })
+	pb.Name = "Profile"
+	local dot = U.Frame({ Parent = pb, BackgroundColor3 = T.Accent, BackgroundTransparency = 0, Position = UDim2.new(0, 0, 0.5, -3), Size = UDim2.fromOffset(6, 6) })
+	U.Corner(UDim.new(1, 0)).Parent = dot
+	Theme.Bind(dot, "BackgroundColor3", function() return T.Accent end)
+	local lbl = U.Text({ Parent = pb, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, Position = UDim2.fromOffset(11, 0), Size = UDim2.new(1, -11, 1, 0) })
+	App.ProfLabel = lbl
+	pb.MouseEnter:Connect(function() lbl.TextColor3 = T.Text end)
+	pb.MouseLeave:Connect(function() lbl.TextColor3 = T.Muted end)
+	pb.MouseButton1Click:Connect(function() App.Go("Profiles") end)
+	function App.PaintProfLabel()
+		local e = Prof.Get()
+		lbl.Text = (e and e.Name or "Main") .. "  ›"
+	end
+	App.PaintProfLabel()
 end
 
 --// ----------------------------------------------------------
@@ -5606,9 +5943,12 @@ if Live.Lobby then
 	-- the lobby has no towers or waves: just what's useful before a match
 	App.NAV = {
 		{ "Auto join", "join", "Lobby", "BETA" }, { "Strategy", "strategy", nil, "BETA" },
-		{ "Settings", "settings", "Eleven" }, { "About", "about" },
+		{ "Profiles", "profiles", "Eleven" }, { "Settings", "settings" }, { "About", "about" },
 	}
 end
+-- pages without their own sidebar item (the match sidebar is full): the item that lights up for them
+App.SubPage = {}
+if not Live.Lobby then App.SubPage.Profiles = "Settings" end
 App.NavList = U.Frame({ Parent = App.Side, Position = UDim2.fromOffset(10, 104), Size = UDim2.new(1, -20, 1, -180), ClipsDescendants = true })
 App.NavSel = U.Frame({ Parent = App.NavList, BackgroundColor3 = T.Accent, BackgroundTransparency = 0.84, Size = UDim2.new(1, 0, 0, 26), ZIndex = 1 })
 U.Corner(8).Parent = App.NavSel
@@ -5649,8 +5989,9 @@ do
 	App.NavHeight = y
 end
 function App.PaintNav()
+	local cur = App.Nav[Cfg.Page] and Cfg.Page or App.SubPage[Cfg.Page]
 	for n, item in pairs(App.Nav) do
-		local sel = n == Cfg.Page
+		local sel = n == cur
 		item.Btn.BackgroundTransparency = (not sel and item.Hover) and 0.95 or 1
 		item.Label.TextColor3 = sel and T.Text or (item.Hover and T.Text or T.Sub)
 		item.Label.Font = sel and T.Bold or T.Font
@@ -5715,7 +6056,7 @@ function App.ScrollPage(name, title, sub)
 	return p
 end
 function App.Go(name)
-	if not (App.Pages[name] and App.Nav[name]) then name = App.NAV[1][1] end
+	if not (App.Pages[name] and (App.Nav[name] or App.SubPage[name])) then name = App.NAV[1][1] end
 	local changed = Cfg.Page ~= name
 	Cfg.Page = name
 	if Live.Lobby then Cfg.LobbyPage = name end
@@ -5728,7 +6069,7 @@ function App.Go(name)
 		end
 		p.Frame.Visible = show
 	end
-	local item = App.Nav[name]
+	local item = App.Nav[name] or App.Nav[App.SubPage[name] or ""]
 	if item then
 		if changed then U.Tween(App.NavSel, 0.3, { Position = UDim2.fromOffset(0, item.Y) }) else App.NavSel.Position = UDim2.fromOffset(0, item.Y) end
 	end
@@ -7642,6 +7983,17 @@ function App.KeyRow(parent, title, key, order)
 end
 do
 	local sc = App.PS.Scroll
+	-- the profile in use
+	local pr = U.Panel(sc, -1, 10)
+	U.Section(pr, "Profile", 0)
+	local _, pslot = U.OptionRow(pr, "Profile in use", "Each profile keeps its own settings. Make one for each way you play, or each account.", 1, 200)
+	local pname = U.Pill(pslot, "", T.Accent, 1)
+	U.Button(pslot, "Profiles", nil, function() App.Go("Profiles") end, nil, 2)
+	function App.SetProfRow()
+		local e = Prof.Get()
+		U.SetPill(pname, e and e.Name or "Main", T.AccentHi)
+	end
+	App.SetProfRow()
 	-- appearance
 	local look = U.Panel(sc, 1, 10)
 	U.Section(look, "Appearance", 0)
@@ -7754,6 +8106,219 @@ do
 		task.defer(App.Rebuild)
 	end, nil, 2)
 end
+
+--// ==========================================================
+--// PAGE: PROFILES
+--// ==========================================================
+App.PPr = App.ScrollPage("Profiles", "Profiles", "Each profile keeps its own settings and notes.")
+App.MONTHS = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" }
+-- "today 14:02", "yesterday 09:15", "3 Dec", "3 Dec 2025"
+function App.When(t)
+	if type(t) ~= "number" or t <= 0 then return "never" end
+	local now = os.time()
+	local d, n, y = os.date("*t", t), os.date("*t", now), os.date("*t", now - 86400)
+	local hm = string.format("%02d:%02d", d.hour, d.min)
+	if d.year == n.year and d.yday == n.yday then return "today " .. hm end
+	if d.year == y.year and d.yday == y.yday then return "yesterday " .. hm end
+	return d.day .. " " .. App.MONTHS[d.month] .. (d.year ~= n.year and (" " .. d.year) or "")
+end
+function App.AccentOf(name)
+	for _, a in ipairs(T.ACCENTS) do if a[1] == name then return a[2] end end
+	return T.ACCENTS[1][2]
+end
+-- what a profile does, as chips
+function App.ProfChips(parent, c)
+	local function chip(text, on, order, col) U.Chip(parent, text, col or (on and T.Good or T.Muted), order) end
+	chip(c.AutoReplace and "Auto-replace" or "Auto-replace off", c.AutoReplace, 1)
+	chip(c.AutoAbility and "Auto-ability" or "Auto-ability off", c.AutoAbility, 2)
+	local skip = c.SkipMode == "only" and "some waves" or (c.SkipMode == "except" and "all but some" or "every wave")
+	chip(c.AutoSkip and ("Auto skip · " .. skip) or "Auto skip off", c.AutoSkip, 3)
+	chip(c.AutoJoin and ("Auto join · " .. tostring(c.JoinPick)) or "Auto join off", c.AutoJoin, 4)
+	chip(tostring(c.Accent), true, 5, App.AccentOf(c.Accent))
+end
+App.ProfArm = {}
+function App.UseProfile(id)
+	local e = Prof.Get(id)
+	if not e then return end
+	local ok, why = Prof.Pick(id)
+	if not ok then App.Flash(why or "Couldn't switch profiles", T.Bad) return end
+	App.Flash("Switching to " .. e.Name .. "...", T.Accent)
+	if not App.Restart() then
+		App.RenderProfiles()
+		App.Flash("Picked " .. e.Name .. ". Run Eleven again to start with it (this executor can't restart it by itself).", T.Warn)
+	end
+end
+function App.NewProfile(fromId)
+	local id, why = Prof.Create(nil, fromId)
+	if not id then App.Flash(why or "Couldn't add a profile", T.Bad) return end
+	App.RenderProfiles()
+	local e = Prof.Get(id)
+	App.Flash((fromId and "Copied as " or "Added ") .. (e and e.Name or "a profile") .. ". Click its name to rename it.", T.Good)
+	local box = App.ProfNames[id]
+	if box then pcall(function() box:CaptureFocus() end) end
+end
+do
+	local sc = App.PPr.Scroll
+	U.Button(App.PPr.Tools, "New profile", "primary", function() App.NewProfile(nil) end, nil, 1)
+	-- this Roblox account
+	local acct = U.Panel(sc, 1, 10)
+	local top = U.Frame({ Parent = acct, Size = UDim2.new(1, 0, 0, 44), LayoutOrder = 1 })
+	local pic = U.New("ImageLabel", {
+		Parent = top, BackgroundColor3 = T.Raised, BackgroundTransparency = 0, Size = UDim2.fromOffset(44, 44),
+		Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(LP.UserId) .. "&w=150&h=150",
+	})
+	U.Corner(UDim.new(1, 0)).Parent = pic
+	U.Text({ Parent = top, Text = LP.DisplayName ~= "" and LP.DisplayName or LP.Name, Font = T.Bold, TextSize = 15, TextColor3 = T.Text, Position = UDim2.fromOffset(58, 3), Size = UDim2.new(1, -58, 0, 20) })
+	App.ProfAcct = U.Text({ Parent = top, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, RichText = true, Position = UDim2.fromOffset(58, 25), Size = UDim2.new(1, -58, 0, 16) })
+	U.Divider(acct, 2)
+	local linkRow, lslot = U.OptionRow(acct, "Always open this profile on this account", "Other accounts keep using the profile you pick on them. Handy for alts.", 3, 44)
+	App.ProfLinkRow = linkRow
+	App.ProfLinkSet = U.Switch(lslot, Prof.LinkOf() ~= nil, function(v)
+		Prof.Link(v)
+		App.RenderProfiles()
+		local e = Prof.Get()
+		App.Flash(v and ("This account always opens with " .. (e and e.Name or "this profile")) or "This account uses the profile you picked last", v and T.Good or T.Sub)
+	end)
+	local _, cslot = U.Section(sc, "Your profiles", 2, true)
+	App.ProfCount = U.Pill(cslot, "", T.Sub, 1)
+	App.ProfList = U.Frame({ Parent = sc, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3 })
+	U.List(Enum.FillDirection.Vertical, 10).Parent = App.ProfList
+	U.Text({
+		Parent = sc, Text = "Shared by every profile: what Eleven learned about the game (placing, selling, voting, auto join), your strategies, the keys and where the window sits.",
+		Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, TextWrapped = true, Size = UDim2.new(1, 0, 0, 32), LayoutOrder = 4,
+	})
+end
+function App.ProfCard(e, order, idx)
+	local isCur = e.Id == Prof.Cur
+	local c = Prof.ReadCfg(e.Id)
+	local col = App.AccentOf(c.Accent)
+	local card = U.Card(App.ProfList, order)
+	card.Name = "Profile_" .. e.Id
+	U.Pad(14, 16, 14, 16).Parent = card
+	U.List(Enum.FillDirection.Vertical, 10).Parent = card
+	if isCur then
+		local st = U.Stroke(0.55, T.Accent, 1.5)
+		st.Parent = card
+		Theme.Bind(st, "Color", function() return T.Accent end)
+	end
+	-- name, dates, where it's in use
+	local head = U.Frame({ Parent = card, Size = UDim2.new(1, 0, 0, 40), LayoutOrder = 1 })
+	U.Avatar(head, U.Initials(e.Name), col, 40)
+	local pills = U.Frame({ Parent = head, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(0, 240, 0, 20) })
+	U.List(Enum.FillDirection.Horizontal, 6, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center).Parent = pills
+	if isCur then U.Pill(pills, "IN USE", T.Good, 9) end
+	local n = 0
+	for uid, pid in pairs(idx.Accounts) do
+		if pid == e.Id and n < 3 then
+			n += 1
+			U.Pill(pills, uid == Prof.UserKey() and "This account" or ("@" .. tostring(idx.Names[uid] or uid)), T.Info, n)
+		end
+	end
+	local nameBox = U.New("TextBox", {
+		Parent = head, Text = e.Name, PlaceholderText = "Name", PlaceholderColor3 = T.Muted, Font = T.Bold, TextSize = 15, TextColor3 = T.Text,
+		TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false, BackgroundTransparency = 1, BorderSizePixel = 0,
+		Position = UDim2.fromOffset(52, 0), Size = UDim2.new(1, -300, 0, 20), TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	App.ProfNames[e.Id] = nameBox
+	nameBox.FocusLost:Connect(function()
+		if nameBox.Text == e.Name then return end
+		local name, why = Prof.Rename(e.Id, nameBox.Text)
+		if not name then
+			nameBox.Text = e.Name
+			App.Flash(why or "Couldn't rename it", T.Warn)
+			return
+		end
+		App.Flash("Renamed to " .. name, T.Good)
+		App.RenderProfiles()
+	end)
+	local runs = U.Plural(e.Uses, "start") .. "  ·  " .. U.Plural(e.Matches, "match", "matches")
+	U.Text({
+		Parent = head, Text = "Created " .. App.When(e.Created) .. "  ·  last used " .. App.When(e.LastUsed) .. "  ·  " .. runs,
+		Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(52, 22), Size = UDim2.new(1, -52, 0, 16),
+	})
+	-- what it does
+	local chips = U.Frame({ Parent = card, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
+	local lay = U.List(Enum.FillDirection.Horizontal, 6)
+	pcall(function() lay.Wraps = true end)
+	lay.Parent = chips
+	App.ProfChips(chips, c)
+	-- your own notes
+	local notes = U.New("TextBox", {
+		Parent = card, Text = e.Notes or "", PlaceholderText = "Notes: what it's for, which account, which maps...", PlaceholderColor3 = T.Muted,
+		Font = T.Regular, TextSize = 12, TextColor3 = T.Text, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+		TextWrapped = true, MultiLine = true, ClearTextOnFocus = false, BackgroundColor3 = T.Raised, BackgroundTransparency = 0, BorderSizePixel = 0,
+		Size = UDim2.new(1, 0, 0, 46), ClipsDescendants = true, LayoutOrder = 3,
+	}, { U.Corner(8), U.Pad(7, 10, 7, 10) })
+	local nst = U.Stroke(0.9)
+	nst.Parent = notes
+	notes.Focused:Connect(function() U.Tween(nst, 0.15, { Color = T.Accent, Transparency = 0.2 }) end)
+	notes.FocusLost:Connect(function()
+		U.Tween(nst, 0.2, { Color = T.White, Transparency = 0.9 })
+		if notes.Text == (e.Notes or "") then return end
+		local saved = Prof.SetNotes(e.Id, notes.Text)
+		if saved then
+			e.Notes = saved
+			if notes.Text ~= saved then notes.Text = saved end
+			App.Flash("Notes saved", T.Sub)
+		end
+	end)
+	-- actions
+	local acts = U.Frame({ Parent = card, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 4 })
+	U.List(Enum.FillDirection.Horizontal, 8).Parent = acts
+	if isCur then
+		U.Button(acts, "In use", "ghost", function() App.Flash(e.Name .. " is the profile in use", T.Sub) end, 96, 1)
+	else
+		U.Button(acts, "Use", "primary", function() App.UseProfile(e.Id) end, 96, 1)
+	end
+	U.Button(acts, "Rename", nil, function() pcall(function() nameBox:CaptureFocus() end) end, nil, 2)
+	U.Button(acts, "Copy", nil, function() App.NewProfile(e.Id) end, nil, 3)
+	if e.Id ~= "main" and not isCur then
+		U.Button(acts, "Delete", "danger", function(btn)
+			if os.clock() - (App.ProfArm[e.Id] or 0) > 3 then
+				App.ProfArm[e.Id] = os.clock()
+				btn.Text = "Press again"
+				task.delay(3, function() if btn.Parent and os.clock() - (App.ProfArm[e.Id] or 0) >= 2.9 then btn.Text = "Delete" end end)
+				return
+			end
+			App.ProfArm[e.Id] = nil
+			local ok, why = Prof.Delete(e.Id)
+			if not ok then App.Flash(why or "Couldn't delete it", T.Bad) return end
+			App.RenderProfiles()
+			App.Flash("Deleted " .. e.Name, T.Sub)
+		end, 96, 4)
+	end
+	return card
+end
+function App.RenderProfiles()
+	App.ProfNames = {}
+	for _, ch in ipairs(App.ProfList:GetChildren()) do if ch:IsA("GuiObject") then ch:Destroy() end end
+	local idx = Prof.Read()
+	Prof.Idx = idx
+	if not Prof.Find(idx, Prof.Cur) then   -- deleted from another window: keep showing it until Eleven starts again
+		table.insert(idx.List, { Id = Prof.Cur, Name = "Profile", Notes = "", Created = os.time(), LastUsed = os.time(), Uses = 1, Matches = 0 })
+	end
+	if not Store.Can then
+		U.Empty(App.ProfList, "Profiles need file saving", "This executor has no writefile, so Eleven can't keep more than one profile.", 1)
+	end
+	-- the one in use first, then the most recently used
+	local list = table.clone(idx.List)
+	table.sort(list, function(a, b)
+		if (a.Id == Prof.Cur) ~= (b.Id == Prof.Cur) then return a.Id == Prof.Cur end
+		if a.LastUsed ~= b.LastUsed then return a.LastUsed > b.LastUsed end
+		return a.Created < b.Created
+	end)
+	for i, e in ipairs(list) do App.ProfCard(e, i + 1, idx) end
+	U.SetPill(App.ProfCount, #idx.List .. " of " .. Prof.MAX, T.Sub)
+	local e = Prof.Get()
+	local name = U.Esc(e and e.Name or "Main")
+	App.ProfAcct.Text = "@" .. U.Esc(LP.Name) .. "  ·  opens with <b>" .. name .. "</b>" .. (Prof.LinkOf() and "  ·  always" or "")
+	App.ProfLinkSet(Prof.LinkOf() ~= nil)
+	pcall(App.PaintProfLabel)
+	if App.SetProfRow then pcall(App.SetProfRow) end
+end
+App.ProfNames = {}
+App.PageUpdate.Profiles = App.RenderProfiles
+pcall(App.RenderProfiles)
 
 --// ==========================================================
 --// PAGE: ABOUT
@@ -8352,6 +8917,11 @@ function App.Report()
 		#Hash.Sources, #Hash.Registries, tostring(next(Hash.Metas) ~= nil), #Hash.Swept, Hash.Stats.Live, Hash.Stats.Gc, Hash.Stats.Spy, Hash.Stats.Calls))
 	table.insert(out, string.format("settings: file=%s%s%s  ui-scale=%s  accent=%s", tostring(Store.Can),
 		Store.LoadError and ("  load-error=" .. Store.LoadError) or "", Store.Skipped and ("  skipped=" .. Store.Skipped) or "", tostring(Cfg.UIScale), tostring(Cfg.Accent)))
+	do
+		local e = Prof.Get()
+		table.insert(out, string.format("profile: %s (%s)  of %d  linked-here=%s%s%s", e and e.Name or "?", Prof.Cur, Prof.Idx and #Prof.Idx.List or 0,
+			tostring(Prof.LinkOf() ~= nil), Prof.LoadError and ("  load-error=" .. Prof.LoadError) or "", Prof.SaveError and ("  save-error=" .. Prof.SaveError) or ""))
+	end
 	table.insert(out, "")
 	table.insert(out, "CONTAINERS")
 	for c, why in pairs(D.Containers) do
@@ -8750,7 +9320,14 @@ else
 end
 App.Scale.Scale = (App.BaseScale or 1) * 0.94
 U.Tween(App.Scale, 0.5, { Scale = App.BaseScale or 1 }, Enum.EasingStyle.Back)
-task.delay(0.6, function() App.Flash("Eleven " .. VERSION .. " is ready. " .. Cfg.ToggleKey .. " hides the window.", T.Good) end)
+task.delay(0.6, function()
+	if Live.Restarted then
+		local e = Prof.Get()
+		App.Flash("Now using the profile " .. (e and e.Name or "Main") .. ".", T.Good)
+	else
+		App.Flash("Eleven " .. VERSION .. " is ready. " .. Cfg.ToggleKey .. " hides the window.", T.Good)
+	end
+end)
 if not Live.Lobby then
 	task.delay(1.5, function() if Live.Alive then Hash.DeepScan(true) end end)
 	task.spawn(function() if Live.Alive then AR.ScanLoadout() end end)

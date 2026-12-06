@@ -10,7 +10,7 @@ Run this in your executor while in TDX:
 loadstring(game:HttpGet("https://raw.githubusercontent.com/ElevenSoul/ElevenTDX/main/Eleven.lua"))()
 ```
 
-Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in any other game it doesn't load and only shows a notification saying why. In the lobby it opens a smaller window with auto join (see below), and it starts by itself when you join a match, and again in every match after that, even if your executor's auto-execute doesn't run after a teleport. If you'd rather it stays hidden in the lobby, switch off **Open in the lobby** in Settings → Troubleshooting and it only shows a notice there, like before 1.5.0. It always loads the newest version. Right after an update, GitHub can serve the old copy for a few minutes. Press **RightShift** to show or hide the window and **End** to unload Eleven. Your settings are saved in `Eleven.json` in your executor's workspace folder, so updates don't reset them.
+Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in any other game it doesn't load and only shows a notification saying why. In the lobby it opens a smaller window with auto join (see below), and it starts by itself when you join a match, and again in every match after that, even if your executor's auto-execute doesn't run after a teleport. If you'd rather it stays hidden in the lobby, switch off **Open in the lobby** in Settings → Troubleshooting and it only shows a notice there, like before 1.5.0. It always loads the newest version. Right after an update, GitHub can serve the old copy for a few minutes. Press **RightShift** to show or hide the window and **End** to unload Eleven. Your settings are saved in `Eleven.json` in your executor's workspace folder, so updates don't reset them. Extra profiles are saved in `Eleven/profiles.json` and `Eleven/profiles/`.
 
 ## The window
 
@@ -21,6 +21,7 @@ Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in a
 - **Upgrades**: the upgrade queue. Line up towers and the levels you want, and Eleven buys them as soon as you can afford them.
 - **Strategy** (beta): record a match (every place, upgrade and sell, with its wave and cash), play a saved strategy back in another match, and share strategies with friends as a code.
 - **Match** and **Players**: the match right now, auto skip, your cash goals, and everyone in your server with their loadout as tower pictures.
+- **Profiles**: each profile keeps its own settings and notes. Click the profile name under **Eleven** in the sidebar, or **Profiles** at the top of Settings.
 - **Settings**: **Back to the lobby**, accent colour, interface size, tower pictures, tags, glow, status card, notifications, keys, troubleshooting and reset.
 - **About**: version, what your executor supports, and **Copy report**.
 
@@ -28,7 +29,7 @@ In the lobby the window only has the pages that make sense there:
 
 - **Auto join** (beta): pick Matchmaking, Party or Solo and a mode, and Eleven joins for you after a short countdown. Teach it once, step by step, or use a join someone shared as a code.
 - **Strategy** (beta): look at, share and import strategies. Recording and playing need a match.
-- **Settings** and **About**.
+- **Profiles**, **Settings** and **About**.
 
 The yellow dot at the top-left minimises Eleven to a small pill with live numbers, and the green dot makes the window bigger. Drag the window by the sidebar or any page header.
 
@@ -39,6 +40,20 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.8.0
+Profiles. Tested in a test copy of TDX, not in a live match yet.
+
+**New**
+- **Profiles:** keep several sets of settings and switch between them, for example one for farming and one for hard modes, or one for each account. Open them from the profile name under **Eleven** in the sidebar, from **Profiles** at the top of Settings, or from the sidebar in the lobby.
+- **What each profile keeps:** auto-replace, auto-ability, upgrades, auto skip and its waves, auto join and its countdown, the accent colour, interface size, tower pictures, tags, glow, the status card and notifications.
+- **What every profile shares:** what Eleven learned about the game (placing, selling, auto skip votes and the auto join you taught), your strategies, the keys, and where the window and status card sit. Making a profile never makes you teach auto join again.
+- **Each profile card shows** its name, when it was made and last used, how many times it started and how many matches it played, what it has switched on (auto-replace, auto-ability, auto skip, auto join, accent), which accounts always open it, and your own notes.
+- **Use** starts Eleven again with that profile straight away, on the same page, without the 5-second wait. If your executor can't restart it, Eleven keeps your pick and uses it the next time you run it.
+- **New profile** starts from the defaults. **Copy** duplicates any profile. Click a name or **Rename** to rename it. **Delete** needs two presses, and the profile in use and Main can't be deleted.
+- **Always open this profile on this account:** link a profile to the Roblox account you're on. That account always opens with it, while other accounts keep using the profile picked on them. Handy when you run alts. Each profile has its own file, so two accounts open at the same time don't overwrite each other's settings.
+- Your current settings become the **Main** profile, which stays in `Eleven.json`, so nothing changes until you add a profile.
+- Copy report has a **profile** line.
 
 ### 1.7.0
 Tower pictures. Tested in a test copy of a TDX match, not in a live match yet.

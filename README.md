@@ -19,7 +19,7 @@ Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in a
 - **Loadout**: your loadout towers and which ones auto-replace may place.
 - **Auto-replace** and **Abilities**: the switches, this session's numbers and what's waiting and why. Abilities you aim (Goo Gunner, airstrikes) are taught once on the Abilities page, then aimed for you.
 - **Upgrades**: the upgrade queue. Line up towers and the levels you want, and Eleven buys them as soon as you can afford them.
-- **Strategy** (beta): record a match (every place, upgrade and sell, with its wave and cash), play a saved strategy back in another match, and share strategies with friends as a code.
+- **Strategy** (beta): record a match (every place, upgrade and sell, with its wave and cash), or switch on **Record every match**, play a saved strategy back in another match, and share strategies with friends as a code.
 - **Match** and **Players**: the match right now, auto skip, your cash goals, and everyone in your server with their loadout as tower pictures.
 - **Profiles**: each profile keeps its own settings and notes. Click the profile name under **Eleven** in the sidebar, or **Profiles** at the top of Settings.
 - **Settings**: **Back to the lobby**, accent colour, interface size, tower pictures, tags, glow, status card, notifications, keys, troubleshooting and reset.
@@ -40,6 +40,18 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.10.0
+Record every match. Tested in a test copy of TDX, not in a live match yet.
+
+**New**
+- **Record every match** switch on the Strategy page. Eleven starts recording a few seconds into each match by itself and saves it when you leave, with the map, the date and every place, upgrade and sell. The towers you already have when it starts become the first steps, like a recording you start yourself.
+- Saved as the match ends (when the game sends you back to the lobby), and every 10 seconds along the way, so a crash keeps most of it.
+- A match where you did nothing isn't saved.
+- Pressing **Stop** saves the recording and ends it for that match. Pressing **Play** on a strategy saves the recording so far and lets the replay take over.
+- **Keep the last 10, 25 or 50** matches recorded this way (25 at first). Older ones are removed. Strategies you record yourself, import, or **Keep** always stay.
+- Matches recorded by themselves say "recorded by itself" in the list and have a **Keep** button that makes them one of yours.
+- One setting per profile, so you can record on one profile and not on another.
 
 ### 1.9.0
 Aimed abilities. Tested in a test copy of TDX with a made-up Goo Gunner, not in a live match yet.

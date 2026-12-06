@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.9.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.10.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 -- one copy at a time: auto-execute and the copy queued for a teleport can both start Eleven in the same server.
 -- The second one to arrive while the first is still starting leaves it alone
@@ -87,7 +87,7 @@ local Cfg = {
 	Accent = "Iris", UIScale = 1, Toasts = true, Sort = "Hash", Zoomed = false, UpgradeQueue = true, ChainAbilities = true, ReplayWaves = true, LoadAfterTeleport = true,
 	AutoSkip = false, SkipMode = "all", SkipWaves = "", SkipFormat = false,
 	LobbyWindow = true, AutoJoin = false, JoinPick = "Matchmaking · Easy", JoinDelay = 10, JoinCalls = false, LobbyPage = "Auto join",
-	AimCalls = false, AimMode = {},
+	AimCalls = false, AimMode = {}, RecordAll = false, RecordKeep = 25,
 }
 local DEFAULTS = {}
 for k, v in pairs(Cfg) do DEFAULTS[k] = type(v) == "table" and table.clone(v) or v end
@@ -2329,6 +2329,17 @@ function SR.Stop(name)
 	local rec = SR.Rec
 	SR.Rec = nil
 	if not rec or #rec.Steps == 0 then return nil end
+	-- a match recorded by itself where you did nothing (only towers that were already there) isn't worth keeping
+	if rec.Auto then
+		local mine = 0
+		for _, st in ipairs(rec.Steps) do if not st.Start then mine += 1 end end
+		if mine == 0 then
+			SR.AutoRev = nil
+			SR.Load()
+			SR.Write()   -- drops its "(auto-saved)" copy
+			return nil
+		end
+	end
 	rec.Started = nil
 	local waves = 0
 	for _, s in ipairs(rec.Steps) do if type(s.Wave) == "number" and s.Wave > waves then waves = s.Wave end end
@@ -2336,9 +2347,50 @@ function SR.Stop(name)
 	rec.Name = (name and name ~= "") and name or (rec.Map .. "  ·  " .. rec.Created)
 	SR.Load()
 	table.insert(SR.Saved, 1, rec)
+	if rec.Auto then SR.Prune() end
 	SR.Write()
 	Con.Event("info", "Saved strategy " .. rec.Name .. "  ·  " .. #rec.Steps .. " steps")
 	return rec
+end
+-- matches recorded by themselves: only the newest few are kept. Ones you recorded, imported or kept always stay
+function SR.Prune()
+	local keep = math.clamp(math.floor(tonumber(Cfg.RecordKeep) or 25), 1, 200)
+	local n = 0
+	for i = 1, #SR.Saved do
+		local r = SR.Saved[i]
+		if r and r.Auto then n += 1 end
+	end
+	local over = n - keep
+	for i = #SR.Saved, 1, -1 do
+		if over <= 0 then break end
+		if SR.Saved[i].Auto and not (SR.Play and SR.Play.Rec == SR.Saved[i]) then
+			table.remove(SR.Saved, i)
+			over -= 1
+		end
+	end
+end
+-- a recording made by itself that you want to keep for good
+function SR.Keep(rec)
+	rec.Auto = nil
+	SR.Write()
+end
+-- "Record every match": starts once per match, a few seconds in (the tower list is ready by then), unless a
+-- strategy is playing. Pressing Stop yourself stops it for the rest of that match
+function SR.AutoStep()
+	if not Cfg.RecordAll or Live.Lobby or SR.Recording or SR.Playing() then return nil end
+	if G.ElevenAutoRec == game.JobId or os.clock() - Live.Start < 4 then return nil end
+	if not AR.Hooked() then
+		if not SR.AutoWarned then
+			SR.AutoWarned = true
+			Con.Log("WARN", "record every match: recording needs the remote hook, and this executor doesn't have one")
+		end
+		return nil
+	end
+	G.ElevenAutoRec = game.JobId
+	local have = SR.Start()
+	if SR.Rec then SR.Rec.Auto = true end
+	Con.Event("info", "Recording this match (record every match is on)")
+	return true, have
 end
 function SR.Load()
 	if SR.Loaded then return end
@@ -2406,6 +2458,8 @@ function SR.MapDiffers(rec)
 end
 function SR.Begin(rec)
 	if SR.Playing() then return false, "a replay is already running" end
+	-- a match recorded by itself steps aside for a replay (what was done so far is saved)
+	if SR.Recording and SR.Rec and SR.Rec.Auto then pcall(SR.Stop) end
 	if SR.Recording then return false, "stop recording first" end
 	if type(rec) ~= "table" or type(rec.Steps) ~= "table" or #rec.Steps == 0 then return false, "this strategy has no steps" end
 	if not (AR.Tpl or AR.DefaultTpl()) then return false, "Eleven doesn't know how to place towers here yet: place one tower by hand first" end
@@ -7821,6 +7875,30 @@ do
 	App.SRBarSet, App.SRBar = U.Progress(hero, { LayoutOrder = 2 })
 	App.SRBar.Visible = false
 	App.SRHint = U.Text({ Parent = hero, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 3 })
+	U.Divider(hero, 4)
+	App.OptionSwitch(hero, "Record every match", "Records each match by itself and saves it when you leave. Stop ends it for that match.", "RecordAll", 5, function(v)
+		if v then
+			App.Flash(Live.Lobby and "Your next matches will be recorded" or "Recording this match and every match after it", T.Good)
+		else
+			App.Flash(SR.Recording and "Record every match is off. This match keeps recording until you press Stop." or "Record every match is off", T.Sub)
+		end
+	end)
+	local _, kslot = U.OptionRow(hero, "Keep the last", "Older ones recorded by themselves are removed. Yours always stay.", 6, 170)
+	local KEEP = { "10", "25", "50" }
+	local curK = tostring(Cfg.RecordKeep)
+	if not table.find(KEEP, curK) then curK = "25" end
+	U.Segmented(kslot, KEEP, curK, function(v)
+		Cfg.RecordKeep = tonumber(v) or 25
+		Store.Save()
+		SR.Load()
+		local before = #SR.Saved
+		SR.Prune()
+		if #SR.Saved ~= before then
+			SR.Write()
+			App.SRSavedSig = nil
+			App.Flash("Removed " .. U.Plural(before - #SR.Saved, "older recorded match", "older recorded matches"), T.Sub)
+		end
+	end, 170)
 	local cur = U.Panel(sc, 2, 4)
 	local sec = U.Section(cur, "This recording", 0)
 	App.SRCurTitle = sec:FindFirstChildWhichIsA("TextLabel")
@@ -7948,7 +8026,7 @@ App.PageUpdate.Strategy = function()
 	end
 	SR.Load()
 	local keys = {}
-	for _, r in ipairs(SR.Saved) do table.insert(keys, r.Name .. #r.Steps) end
+	for _, r in ipairs(SR.Saved) do table.insert(keys, r.Name .. #r.Steps .. (r.Auto and "a" or "")) end
 	local sig = table.concat(keys, "|")
 	if sig ~= App.SRSavedSig then
 		App.SRSavedSig = sig
@@ -7959,13 +8037,23 @@ App.PageUpdate.Strategy = function()
 		for i, r in ipairs(SR.Saved) do
 			local row = U.Frame({ Parent = App.SRSaved, BackgroundColor3 = T.Raised, BackgroundTransparency = 0.5, Size = UDim2.new(1, 0, 0, 48), LayoutOrder = i })
 			U.Corner(10).Parent = row
-			U.Text({ Parent = row, Text = r.Name .. (r.Imported and "  ·  imported" or "") .. (r.Unfinished and "  ·  unfinished" or ""), Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(12, 7), Size = UDim2.new(1, -262, 0, 17), TextTruncate = Enum.TextTruncate.AtEnd })
+			local w = r.Auto and 326 or 262
+			U.Text({ Parent = row, Text = r.Name .. (r.Imported and "  ·  imported" or "") .. (r.Auto and "  ·  recorded by itself" or "") .. (r.Unfinished and "  ·  unfinished" or ""), Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(12, 7), Size = UDim2.new(1, -w, 0, 17), TextTruncate = Enum.TextTruncate.AtEnd })
+			if r.Auto then
+				local keepB = U.Button(row, "Keep", "ghost", function()
+					SR.Keep(r)
+					App.SRSavedSig = nil
+					App.Flash("Keeping " .. r.Name .. " for good", T.Good)
+					pcall(App.PageUpdate.Strategy)
+				end, 56, nil)
+				keepB.Position = UDim2.new(1, -296, 0.5, -15)
+			end
 			local places, ups, sells = 0, 0, 0
 			for _, s in ipairs(r.Steps) do
 				if s.K == "place" then places += 1 elseif s.K == "upgrade" then ups += 1 elseif s.K == "sell" then sells += 1 end
 			end
 			U.Text({ Parent = row, Text = string.format("%s  ·  %s, %s, %s  ·  up to wave %s", tostring(r.Map), U.Plural(places, "tower"), U.Plural(ups, "upgrade"), U.Plural(sells, "sell"), tostring(r.Waves or "?")),
-				Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(12, 25), Size = UDim2.new(1, -262, 0, 15), TextTruncate = Enum.TextTruncate.AtEnd })
+				Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(12, 25), Size = UDim2.new(1, -w, 0, 15), TextTruncate = Enum.TextTruncate.AtEnd })
 			local armedPlay = 0
 			local play = U.Button(row, "Play", "primary", function()
 				if Live.Lobby then App.Flash("Join a match first, then press Play there", T.Warn) return end
@@ -9960,6 +10048,15 @@ function App.Tick()
 	App.NavBadge("Upgrades", #UQ.List > 0 and tostring(#UQ.List) or nil, (#UQ.List > 0 and Cfg.UpgradeQueue) and T.Accent or nil)
 	App.NavDot("Strategy", SR.Recording and T.Bad or (SR.Playing() and (SR.Play.State == "paused" and T.Warn or T.Good)) or nil)
 	pcall(SR.Autosave)
+	do
+		local okR, started, have = pcall(SR.AutoStep)
+		if okR and started then
+			App.Flash("Recording this match" .. ((have or 0) > 0 and (" (your " .. U.Plural(have, "tower") .. " already placed are the first steps)") or "") .. ". It's saved when you leave.", T.Sub)
+			pcall(App.PageUpdate.Strategy)
+		elseif not okR then
+			Con.Log("WARN", "record every match: " .. tostring(started))
+		end
+	end
 	local okVS, errVS = pcall(VS.Step)
 	if not okVS then Con.Log("WARN", "auto skip: " .. tostring(errVS)) end
 	local nC = AR.Count(D.Containers)
@@ -10119,6 +10216,15 @@ if Live.Lobby then
 		task.delay(1, function() App.Flash("Auto join: " .. Cfg.JoinPick .. " in " .. (tonumber(Cfg.JoinDelay) or 10) .. "s. Cancel is on the Auto join page.", T.Accent) end)
 	end
 else
+	-- the match ending sends you back to the lobby: save the recording on the way out
+	pcall(function()
+		On(LP.OnTeleport, function(state)
+			if state == Enum.TeleportState.Started and SR.Recording then
+				local okS, rec = pcall(SR.Stop)
+				if okS and rec then Con.Log("INFO", "strategy recorder: saved " .. rec.Name .. " on the way out") end
+			end
+		end)
+	end)
 	-- teaching an aimed ability: where on the map you click
 	On(S.UserInputService.InputBegan, function(input)
 		if not AA.Teaching then return end

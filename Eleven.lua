@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.13.1"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.14.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 -- one copy at a time: auto-execute and the copy queued for a teleport can both start Eleven in the same server.
 -- The second one to arrive while the first is still starting leaves it alone
@@ -2103,6 +2103,16 @@ function AR.UpCheck(obj, name, path)
 	end)
 	if not ok then return nil end
 	return res, why
+end
+-- what one more level on a path costs, with the game's discounts (nil when the game can't say, like a maxed path)
+function AR.UpCost(obj, name, path)
+	if type(obj) ~= "table" then return nil end
+	local ok, cost = pcall(function()
+		local g = AR.Game()
+		local mult = (g and g.GC and type(g.GC.GetTowerCostMultiplier) == "function") and g.GC.GetTowerCostMultiplier(name) or 1
+		return obj.LevelHandler:GetLevelUpgradeCost(path, 1, obj.BuffHandler:GetDiscount(), mult, obj:GetDynamicPriceScalingData())
+	end)
+	return (ok and type(cost) == "number") and cost or nil
 end
 -- TDX's own modules, for the same checks the game runs before you place a tower:
 -- cost = ResourceManager.GetTowerConfig(name).UpgradePathData.BaseLevelData.Cost * GameClass.GetTowerCostMultiplier(name)
@@ -7665,7 +7675,7 @@ function App.Icon(kind, parent, props)
 end
 
 --// ==========================================================
---// OVERLAY  (widgets on the game screen: the top bar, notifications and the guide)
+--// OVERLAY  (widgets on the game screen: the top bar, notifications, the guide, your towers, the next upgrade, the cash goal)
 --// Each widget is pinned to the nearest corner or edge, so it stays put on any screen size.
 --// Edit layout is the only time they move: drag to move, drag the corner dot to resize, Hide / Show.
 --// ==========================================================
@@ -7676,12 +7686,15 @@ OV.HOME = {
 	topbar = { A = { 0.5, 0 }, X = 0, Y = 10 },
 	toasts = { A = { 1, 0 }, X = -16, Y = 16 },
 	guide = { A = { 1, 0.5 }, X = -16, Y = 24 },
+	towers = { A = { 0, 0.5 }, X = 16, Y = 0 },
+	nextup = { A = { 0, 1 }, X = 16, Y = -16 },
+	goal = { A = { 0.5, 0 }, X = 0, Y = 100 },
 }
 -- which widgets each preset shows
 OV.PRESETS = {
-	Minimal = { topbar = true, guide = true, toasts = false },
-	Standard = { topbar = true, guide = true, toasts = true },
-	Everything = { topbar = true, guide = true, toasts = true },
+	Minimal = { topbar = true, guide = true, toasts = false, towers = false, nextup = false, goal = false },
+	Standard = { topbar = true, guide = true, toasts = true, towers = true, nextup = true, goal = true },
+	Everything = { topbar = true, guide = true, toasts = true, towers = true, nextup = true, goal = true },
 }
 OV.PRESET_NAMES = { "Minimal", "Standard", "Everything" }
 OV.DEFAULT = "Standard"
@@ -11855,6 +11868,452 @@ function App.UpdateHud()
 	end
 	OV.Refresh(OV.Top)
 	if OV.Top.F.Visible then App.UpdateTop() end
+	if App.UpdateTowersOverlay then App.UpdateTowersOverlay() end
+end
+
+--// ==========================================================
+--// TOWERS ON SCREEN  (widgets: the tower rail and its tower card, the next upgrade, the cash goal)
+--// ==========================================================
+OV.Rail = OV.Add("towers", "Towers", App.Hud, {
+	Ghost = Vector2.new(204, 150), Hint = "Your towers show here in a match: picture, level and abilities. Click one for its card.",
+	Shown = function() return Live.Alive and not Live.Lobby and (App.RL.Count or 0) > 0 end,
+})
+App.RL = { Rows = {}, W = 204, H = 42, Count = 0 }
+do
+	local RL = App.RL
+	-- the rail and the card side by side, both centred so opening the card never moves the rail
+	RL.Wrap = U.Frame({ Name = "Wrap", Parent = OV.Rail.F, Size = UDim2.new(), AutomaticSize = Enum.AutomaticSize.XY })
+	U.List(Enum.FillDirection.Horizontal, 8, nil, Enum.VerticalAlignment.Center).Parent = RL.Wrap
+	RL.Col = U.Frame({ Name = "Rail", Parent = RL.Wrap, Size = UDim2.new(), AutomaticSize = Enum.AutomaticSize.XY, LayoutOrder = 1 })
+	U.List(Enum.FillDirection.Vertical, 4).Parent = RL.Col
+	local head = U.Frame({ Name = "Head", Parent = RL.Col, Size = UDim2.fromOffset(RL.W, 18), LayoutOrder = 0 })
+	RL.HeadT = U.Text({ Parent = head, Text = "YOUR TOWERS", Font = T.Bold, TextSize = 10, TextColor3 = T.Sub, Position = UDim2.fromOffset(8, 0), Size = UDim2.new(1, -16, 1, 0) })
+	RL.More = U.Text({ Class = "TextButton", Name = "More", Parent = RL.Col, Text = "", Font = T.Font, TextSize = 12, TextColor3 = T.Sub, TextXAlignment = Enum.TextXAlignment.Center,
+		BackgroundColor3 = T.Card, BackgroundTransparency = 0.2, Size = UDim2.fromOffset(RL.W, 28), LayoutOrder = 999, Visible = false })
+	U.Corner(10).Parent = RL.More
+	U.Stroke(0.9).Parent = RL.More
+	RL.More.MouseButton1Click:Connect(function() U.Safe("tower rail more", function() App.OpenWindow() App.Go("Towers") end) end)
+	-- the tower card: what you'd open the window for, right beside the rail
+	RL.Card = U.Frame({ Name = "Card", Parent = RL.Wrap, BackgroundColor3 = T.Card, BackgroundTransparency = 0.03, Size = UDim2.fromOffset(256, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Visible = false })
+	U.Corner(14).Parent = RL.Card
+	U.Stroke(0.84).Parent = RL.Card
+	U.Pad(12, 14, 12, 14).Parent = RL.Card
+	U.List(Enum.FillDirection.Vertical, 8).Parent = RL.Card
+end
+OV.Rail.HitFrames = function() return { App.RL.Col, App.RL.Card } end
+-- a row in the rail (made once, then reused: a 30-tower late game doesn't rebuild anything)
+function App.RailRow(i)
+	local RL = App.RL
+	local r = RL.Rows[i]
+	if r then return r end
+	r = {}
+	r.B = U.Text({ Class = "TextButton", Name = "Row" .. i, Parent = RL.Col, Text = "", BackgroundColor3 = T.Card, BackgroundTransparency = 0.08, Size = UDim2.fromOffset(RL.W, RL.H), LayoutOrder = i, AutoButtonColor = false })
+	U.Corner(12).Parent = r.B
+	r.St = U.Stroke(0.88)
+	r.St.Parent = r.B
+	r.Icon = U.Frame({ Name = "Icon", Parent = r.B, Position = UDim2.fromOffset(6, 5), Size = UDim2.fromOffset(32, 32) })
+	r.Name = U.Text({ Parent = r.B, Text = "", Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(46, 5), Size = UDim2.new(1, -112, 0, 17), TextTruncate = Enum.TextTruncate.AtEnd })
+	r.Lv = U.Text({ Parent = r.B, Text = "", Font = T.Regular, TextSize = 11, TextColor3 = T.Sub, Position = UDim2.fromOffset(46, 22), Size = UDim2.new(1, -112, 0, 14), TextTruncate = Enum.TextTruncate.AtEnd })
+	r.Pill = U.Pill(r.B, "", T.Sub)
+	r.Pill.AnchorPoint = Vector2.new(1, 0.5)
+	r.Pill.Position = UDim2.new(1, -8, 0.5, 0)
+	r.B.MouseEnter:Connect(function() r.B.BackgroundColor3 = T.Hover end)
+	r.B.MouseLeave:Connect(function() r.B.BackgroundColor3 = T.Card end)
+	r.B.MouseButton1Click:Connect(function() U.Safe("tower rail", App.RailClick, r) end)
+	RL.Rows[i] = r
+	return r
+end
+function App.RailIcon(r, name, dim)
+	local key = tostring(name) .. (dim and "|dim" or "")
+	if r.IconKey == key then return end
+	r.IconKey = key
+	for _, c in ipairs(r.Icon:GetChildren()) do c:Destroy() end
+	App.TowerIcon(r.Icon, name, 32, nil, dim)
+end
+-- the first ability on a tower that you'd want to know about: "Ready", "8s", or "Aim"
+function App.RailAbility(obj)
+	local list = AB.List(obj)
+	local pick
+	for _, a in ipairs(list) do if a.Auto then pick = a break end end
+	pick = pick or list[1]
+	if not pick then return nil end
+	if not pick.Auto then return "Aim", T.Sub, pick end
+	if AB.Ready(pick.Ab) then return "Ready", T.Good, pick end
+	local cd = AB.Cooldown(pick.Ab)
+	return cd > 0 and (math.ceil(cd) .. "s") or "–", T.Warn, pick
+end
+-- what the rail shows: your towers in the order you placed them, then towers auto-replace is putting back
+function App.RailItems()
+	local items = {}
+	for _, e in ipairs(Reg.List) do
+		if e.Mine and not e.Blocked then table.insert(items, { E = e }) end
+	end
+	if Cfg.AutoReplace then
+		for _, q in ipairs(AR.Queue) do table.insert(items, { Q = q }) end
+	end
+	return items
+end
+function App.RailMax()
+	local vp = OV.ViewSize()
+	local s = OV.Global() * OV.Rec("towers").S
+	return math.clamp(math.floor((vp.Y / s * 0.62 - 18) / (App.RL.H + 4)), 3, 16)
+end
+function App.UpdateRail()
+	local RL = App.RL
+	local items = (Live.Alive and not Live.Lobby) and App.RailItems() or {}
+	RL.Count = #items
+	OV.Refresh(OV.Rail)
+	if not OV.Rail.F.Visible then return end
+	local max = App.RailMax()
+	local show = #items > max and (max - 1) or #items
+	RL.HeadT.Text = "YOUR TOWERS  ·  " .. (RL.Count - (Cfg.AutoReplace and #AR.Queue or 0))
+	local selAlive = false
+	for i = 1, show do
+		local it, r = items[i], App.RailRow(i)
+		r.B.Visible = true
+		if it.E then
+			local e = it.E
+			r.Entry, r.Q = e, nil
+			App.RailIcon(r, e.Name, false)
+			r.Name.Text = e.Name
+			r.Name.TextColor3 = T.Text
+			local q = UQ.Find(e.Hash)
+			r.Lv.Text = q and (App.LevelText(e.Level) .. "  →  " .. UQ.Text(q.Target) .. "  queued") or ("Level " .. App.LevelText(e.Level))
+			local txt, col = App.RailAbility(e.Obj)
+			r.Pill.Visible = txt ~= nil
+			if txt then U.SetPill(r.Pill, txt, col) end
+			local sel = RL.SelHash ~= nil and Hash.Same(RL.SelHash, e.Hash)
+			if sel then selAlive = true end
+			r.St.Color = sel and T.Accent or T.White
+			r.St.Transparency = sel and 0.2 or 0.88
+		else
+			local q = it.Q
+			r.Entry, r.Q = nil, q
+			App.RailIcon(r, q.Name, true)
+			r.Name.Text = q.Name
+			r.Name.TextColor3 = T.Sub
+			r.Lv.Text = q == AR.Placing and "placing it now" or tostring(q.Why or "waiting")
+			r.Pill.Visible = true
+			U.SetPill(r.Pill, "Replacing", T.Warn)
+			r.St.Color = T.White
+			r.St.Transparency = 0.88
+		end
+	end
+	for i = show + 1, #RL.Rows do RL.Rows[i].B.Visible = false RL.Rows[i].Entry = nil RL.Rows[i].Q = nil end
+	RL.More.Visible = #items > show
+	if RL.More.Visible then RL.More.Text = "+" .. (#items - show) .. " more  ·  open the list" end
+	-- the card follows its tower; it closes when the tower is gone
+	if RL.SelHash ~= nil then
+		local e = AR.FindByHash(RL.SelHash)
+		if not e or not e.Mine then App.CloseCard() elseif not selAlive and not RL.More.Visible then App.CloseCard() else App.UpdateCard(e) end
+	end
+end
+function App.RailClick(r)
+	if r.Q then App.Flash(r.Q.Name .. " is being put back: " .. tostring(r.Q.Why or "waiting"), T.Sub) return end
+	local e = r.Entry
+	if not e then return end
+	if App.RL.SelHash ~= nil and Hash.Same(App.RL.SelHash, e.Hash) then App.CloseCard() else App.OpenCard(e) end
+	App.UpdateRail()
+end
+function App.OpenCard(e)
+	local RL = App.RL
+	RL.SelHash = e.Hash
+	RL.CardSig = nil
+	RL.Card.Visible = true
+	-- next to the rail, on the side towards the middle of the screen
+	RL.Card.LayoutOrder = OV.Rec("towers").A[1] == 1 and 0 or 2
+	App.UpdateCard(e)
+end
+function App.CloseCard()
+	local RL = App.RL
+	RL.SelHash, RL.CardSig = nil, nil
+	RL.Card.Visible = false
+	for _, c in ipairs(RL.Card:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
+end
+-- a small button whose look follows its state: "go" (you can), "wait" (not yet) or "off"
+local function cardBtn(parent, w, order, cb)
+	local b = U.Text({ Class = "TextButton", Parent = parent, Text = "", Font = T.Bold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Center,
+		BackgroundColor3 = T.Raised, BackgroundTransparency = 0, Size = UDim2.fromOffset(w, 26), LayoutOrder = order, AutoButtonColor = false })
+	U.Corner(8).Parent = b
+	local st = U.Stroke(0.9)
+	st.Parent = b
+	local state = "off"
+	b.MouseButton1Click:Connect(function() if state ~= "off" then U.Safe("tower card", cb) end end)
+	return b, function(text, s)
+		state = s
+		if b.Text ~= text then b.Text = text end
+		b.BackgroundColor3 = s == "go" and T.Accent or T.Raised
+		b.TextColor3 = s == "go" and T.White or (s == "wait" and T.Text or T.Muted)
+		st.Transparency = s == "go" and 1 or 0.9
+	end
+end
+function App.CardSection(text, order)
+	return U.Text({ Parent = App.RL.Card, Text = text, Font = T.Bold, TextSize = 10, TextColor3 = T.Muted, Size = UDim2.fromOffset(228, 14), LayoutOrder = order })
+end
+function App.BuildCard(e)
+	local RL = App.RL
+	local card = RL.Card
+	for _, c in ipairs(card:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
+	RL.Up, RL.Ab = {}, {}
+	-- who it is
+	local head = U.Frame({ Parent = card, Size = UDim2.fromOffset(228, 40), LayoutOrder = 1 })
+	App.TowerIcon(head, e.Name, 40)
+	U.Text({ Parent = head, Text = e.Name, Font = T.Bold, TextSize = 15, TextColor3 = T.Text, Position = UDim2.fromOffset(50, 2), Size = UDim2.new(1, -82, 0, 19), TextTruncate = Enum.TextTruncate.AtEnd })
+	RL.CardSub = U.Text({ Parent = head, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(50, 22), Size = UDim2.new(1, -82, 0, 15), TextTruncate = Enum.TextTruncate.AtEnd })
+	local x = U.Text({ Class = "TextButton", Parent = head, Text = "×", Font = T.Bold, TextSize = 18, TextColor3 = T.Sub, TextXAlignment = Enum.TextXAlignment.Center,
+		BackgroundColor3 = T.White, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.fromOffset(24, 24) })
+	U.Corner(8).Parent = x
+	x.MouseButton1Click:Connect(function() App.CloseCard() App.UpdateRail() end)
+	-- upgrades: one level at a time, the same checks the game runs
+	local lv = AR.ParseLevel(e.Level)
+	if lv and e.Hash ~= nil then
+		App.CardSection("UPGRADE", 2)
+		for p = 1, #lv do
+			local row = U.Frame({ Parent = card, Size = UDim2.fromOffset(228, 26), LayoutOrder = 2 + p })
+			local l = U.Text({ Parent = row, Text = "", Font = T.Font, TextSize = 13, TextColor3 = T.Text, Size = UDim2.new(1, -110, 1, 0) })
+			local b, set = cardBtn(row, 104, nil, function() App.CardUpgrade(e.Hash, p) end)
+			b.AnchorPoint = Vector2.new(1, 0)
+			b.Position = UDim2.new(1, 0, 0, 0)
+			RL.Up[p] = { L = l, Set = set }
+		end
+	end
+	-- abilities: use one now
+	local abs = AB.List(e.Obj)
+	if #abs > 0 then
+		App.CardSection("ABILITIES", 10)
+		for i, a in ipairs(abs) do
+			if i > 4 then break end
+			local row = U.Frame({ Parent = card, Size = UDim2.fromOffset(228, 26), LayoutOrder = 10 + i })
+			U.Text({ Parent = row, Text = a.Name, Font = T.Font, TextSize = 13, TextColor3 = T.Text, Size = UDim2.new(1, -110, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd })
+			local b, set = cardBtn(row, 104, nil, function() App.CardAbility(a) end)
+			b.AnchorPoint = Vector2.new(1, 0)
+			b.Position = UDim2.new(1, 0, 0, 0)
+			RL.Ab[i] = { A = a, Set = set }
+		end
+	end
+	-- auto-replace for this kind of tower
+	local ar = U.Frame({ Parent = card, Size = UDim2.fromOffset(228, 34), LayoutOrder = 20 })
+	U.Text({ Parent = ar, Text = "Replace it if it dies", Font = T.Font, TextSize = 13, TextColor3 = T.Text, Size = UDim2.new(1, -50, 0, 18) })
+	RL.ARNote = U.Text({ Parent = ar, Text = "", Font = T.Regular, TextSize = 11, TextColor3 = T.Muted, Position = UDim2.fromOffset(0, 18), Size = UDim2.new(1, -50, 0, 14), TextTruncate = Enum.TextTruncate.AtEnd })
+	local setSw, sw = U.Switch(ar, AR.Allowed(e.Name), function(on)
+		AR.SetAllowed(e.Name, on)
+		App.Flash(on and ("Auto-replace puts " .. e.Name .. " back again") or ("Auto-replace leaves " .. e.Name .. " alone now"), on and T.Good or T.Sub)
+		App.RL.CardSig = nil
+	end, true)
+	sw.AnchorPoint = Vector2.new(1, 0)
+	sw.Position = UDim2.new(1, 0, 0, 1)
+	RL.ARSet = setSw
+	-- the rest is in the window
+	local foot = U.Frame({ Parent = card, Size = UDim2.fromOffset(228, 26), LayoutOrder = 30 })
+	U.List(Enum.FillDirection.Horizontal, 6).Parent = foot
+	local function ghost(text, w, order, cb)
+		local b = U.Text({ Class = "TextButton", Parent = foot, Text = text, Font = T.Font, TextSize = 12, TextColor3 = T.Sub, TextXAlignment = Enum.TextXAlignment.Center,
+			BackgroundColor3 = T.White, BackgroundTransparency = 0.95, Size = UDim2.fromOffset(w, 26), LayoutOrder = order })
+		U.Corner(8).Parent = b
+		b.MouseEnter:Connect(function() b.TextColor3 = T.Text end)
+		b.MouseLeave:Connect(function() b.TextColor3 = T.Sub end)
+		b.MouseButton1Click:Connect(function() U.Safe("tower card " .. text, cb) end)
+		return b
+	end
+	ghost("Focus camera", 111, 1, function()
+		local cur = AR.FindByHash(App.RL.SelHash)
+		if not cur then return end
+		App.SelEntry = cur
+		if App.Focused == cur.M then App.Unfocus() else App.Focus(cur.M) end
+	end)
+	ghost("Queue, details", 111, 2, function()
+		local cur = AR.FindByHash(App.RL.SelHash)
+		if not cur then return end
+		App.OpenWindow()
+		App.Inspect(cur.M)
+	end)
+end
+function App.UpdateCard(e)
+	local RL = App.RL
+	if not RL.Card.Visible then return end
+	local sig = table.concat({ tostring(e.Hash), e.Name, tostring(e.Level), tostring(#AB.List(e.Obj)) }, "|")
+	if sig ~= RL.CardSig then
+		RL.CardSig = sig
+		App.BuildCard(e)
+	end
+	RL.CardSub.Text = "#" .. tostring(e.Hash) .. "  ·  Level " .. App.LevelText(e.Level)
+	local cash = App.Data and App.Data.Cash
+	local lv = AR.ParseLevel(e.Level) or {}
+	for p, u in pairs(RL.Up) do
+		local cost = AR.UpCost(e.Obj, e.Name, p)
+		local cur = lv[p] or 0
+		u.L.Text = "Path " .. p .. "   " .. cur .. "  →  " .. (cur + 1)
+		if RL.Busy then
+			u.Set("Buying…", "off")
+		elseif not cost then
+			u.L.Text = "Path " .. p .. "   " .. cur
+			u.Set("Max", "off")
+		else
+			local can = cash == nil or cash >= cost
+			u.Set("$" .. U.Short(cost), can and "go" or "wait")
+		end
+	end
+	for _, x in ipairs(RL.Ab) do
+		local a = x.A
+		if not a.Auto then
+			x.Set("Aim in game", "off")
+		elseif AB.Ready(a.Ab) then
+			x.Set("Use", "go")
+		else
+			local cd = AB.Cooldown(a.Ab)
+			x.Set(cd > 0 and ("Ready in " .. math.ceil(cd) .. "s") or "Not now", "off")
+		end
+	end
+	if RL.ARSet then RL.ARSet(AR.Allowed(e.Name)) end
+	if RL.ARNote then
+		RL.ARNote.Text = not Cfg.AutoReplace and "Auto-replace is off on the top bar" or (AR.Allowed(e.Name) and ("For every " .. e.Name) or ("Not for " .. e.Name))
+	end
+end
+-- buy one level now (the remote hook skips Eleven's own calls, so the upgrade is noted here for re-upgrading and macros)
+function App.CardUpgrade(h, path)
+	local RL = App.RL
+	if RL.Busy then return end
+	local cur = AR.FindByHash(h)
+	if not cur then return end
+	local can, why = AR.UpCheck(cur.Obj, cur.Name, path)
+	if can == false then App.Flash(cur.Name .. ": " .. tostring(why), T.Warn) return end
+	RL.Busy = true
+	local before = cur.Level
+	pcall(App.UpdateCard, cur)
+	task.spawn(function()
+		local okU, err = pcall(AR.Upgrade, h, path, "card")
+		if not okU then Con.Log("WARN", "tower card upgrade: " .. tostring(err)) end
+		local t0 = os.clock()
+		repeat
+			task.wait(0.2)
+			local okL, l = pcall(Hash.ObjLevel, cur.Obj)
+		until not Live.Alive or (okL and l ~= nil and l ~= before) or os.clock() - t0 > 3
+		pcall(Reg.Rebuild)
+		local after = AR.FindByHash(h)
+		if after and after.Level ~= nil and after.Level ~= before then
+			AR.NoteUpgrade(h, path)
+			if SR.Recording then pcall(SR.OnUpgrade, h, path, 1) end
+			Con.Event("upgraded", cur.Name .. " #" .. tostring(h) .. " to " .. App.LevelText(after.Level))
+		else
+			App.Flash("The game didn't take that upgrade for " .. cur.Name, T.Warn)
+		end
+		RL.Busy = false
+		pcall(App.UpdateRail)
+	end)
+end
+function App.CardAbility(a)
+	if not (a.Auto and AB.Ready(a.Ab)) then return end
+	local okA, afford = pcall(function() return a.Ab:CanAfford() end)
+	if okA and afford == false then App.Flash("Not enough cash for " .. a.Name, T.Warn) return end
+	Perf.Sent()
+	local ok, res = pcall(function() return a.Ab:Use() end)
+	if ok and res ~= false then
+		AB.Used += 1
+		AB.LastUsed = os.clock()
+		Con.Event("ability", "Used " .. a.Name .. "  ·  from the tower card")
+	else
+		App.Flash("Couldn't use " .. a.Name .. (ok and "" or (": " .. tostring(res))), T.Warn)
+	end
+	pcall(App.UpdateRail)
+end
+
+-- the next upgrade in your queue, and how close you are to it
+OV.Next = OV.Add("nextup", "Next upgrade", App.Hud, {
+	Ghost = Vector2.new(260, 66), Hint = "The next upgrade in your queue and how close you are to affording it.",
+	Shown = function() return Live.Alive and not Live.Lobby and #UQ.List > 0 end,
+})
+App.NX = {}
+do
+	local NX = App.NX
+	NX.Card = U.Text({ Class = "TextButton", Name = "Card", Parent = OV.Next.F, Text = "", BackgroundColor3 = T.Card, BackgroundTransparency = 0.05, Size = UDim2.fromOffset(260, 66), AutoButtonColor = false })
+	U.Corner(14).Parent = NX.Card
+	U.Stroke(0.86).Parent = NX.Card
+	NX.Icon = U.Frame({ Parent = NX.Card, Position = UDim2.fromOffset(12, 12), Size = UDim2.fromOffset(28, 28) })
+	U.Text({ Parent = NX.Card, Text = "NEXT UPGRADE", Font = T.Bold, TextSize = 10, TextColor3 = T.Muted, Position = UDim2.fromOffset(50, 9), Size = UDim2.fromOffset(120, 13) })
+	NX.MoreT = U.Text({ Parent = NX.Card, Text = "", Font = T.Regular, TextSize = 11, TextColor3 = T.Muted, TextXAlignment = Enum.TextXAlignment.Right, Position = UDim2.fromOffset(150, 9), Size = UDim2.fromOffset(96, 13) })
+	NX.Title = U.Text({ Parent = NX.Card, Text = "", Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(50, 23), Size = UDim2.fromOffset(196, 17), TextTruncate = Enum.TextTruncate.AtEnd })
+	NX.Bar = U.Progress(NX.Card, { Position = UDim2.fromOffset(12, 46), Size = UDim2.fromOffset(110, 5) })
+	NX.Sub = U.Text({ Parent = NX.Card, Text = "", Font = T.Regular, TextSize = 11, TextColor3 = T.Sub, Position = UDim2.fromOffset(130, 41), Size = UDim2.fromOffset(118, 14), TextXAlignment = Enum.TextXAlignment.Right, TextTruncate = Enum.TextTruncate.AtEnd })
+	NX.Card.MouseButton1Click:Connect(function() U.Safe("next upgrade", function() App.OpenWindow() App.Go("Upgrades") end) end)
+end
+OV.Next.HitFrames = function() return { App.NX.Card } end
+function App.UpdateNext()
+	OV.Refresh(OV.Next)
+	if not OV.Next.F.Visible then return end
+	local NX, q = App.NX, UQ.List[1]
+	if not q then return end
+	local cur = AR.FindByHash(q.Hash)
+	if NX.IconName ~= q.Name then
+		NX.IconName = q.Name
+		for _, c in ipairs(NX.Icon:GetChildren()) do c:Destroy() end
+		App.TowerIcon(NX.Icon, q.Name, 28)
+	end
+	NX.Title.Text = q.Name .. " #" .. tostring(q.Hash) .. "  →  " .. UQ.Text(q.Target)
+	NX.MoreT.Text = #UQ.List > 1 and ("+" .. (#UQ.List - 1) .. " more") or ""
+	local lv = cur and AR.ParseLevel(cur.Level)
+	local path
+	if lv then for p = 1, #q.Target do if lv[p] and lv[p] < q.Target[p] then path = p break end end end
+	local cost = path and AR.UpCost(cur.Obj, cur.Name, path)
+	local cash = App.Data and App.Data.Cash
+	if cost and cash then
+		NX.Bar(cash / math.max(cost, 1), cash >= cost and T.Good or T.Accent)
+		NX.Sub.Text = cash >= cost and ("$" .. U.Short(cost) .. "  ·  buying") or ("$" .. U.Short(math.ceil(cost - cash)) .. " to go")
+	else
+		NX.Bar(0)
+		NX.Sub.Text = tostring(q.Why or "waiting")
+	end
+end
+
+-- your cash goal, under the top bar
+OV.Goal = OV.Add("goal", "Cash goal", App.Hud, {
+	Ghost = Vector2.new(300, 52), Hint = "Your cash goals and how far you are from each. Add them on the Match page.",
+	Shown = function() return Live.Alive and not Live.Lobby and #App.Goals > 0 end,
+})
+App.GL = { Lines = {} }
+do
+	local GL = App.GL
+	GL.Card = U.Text({ Class = "TextButton", Name = "Card", Parent = OV.Goal.F, Text = "", BackgroundColor3 = T.Card, BackgroundTransparency = 0.05, Size = UDim2.fromOffset(300, 0), AutomaticSize = Enum.AutomaticSize.Y, AutoButtonColor = false })
+	U.Corner(12).Parent = GL.Card
+	U.Stroke(0.88).Parent = GL.Card
+	U.Pad(9, 14, 10, 14).Parent = GL.Card
+	U.List(Enum.FillDirection.Vertical, 6).Parent = GL.Card
+	for i = 1, 2 do
+		local f = U.Frame({ Parent = GL.Card, Size = UDim2.fromOffset(272, 27), LayoutOrder = i, Visible = false })
+		local n = U.Text({ Parent = f, Text = "", Font = T.Bold, TextSize = 12, TextColor3 = T.Text, Size = UDim2.fromOffset(170, 16), TextTruncate = Enum.TextTruncate.AtEnd })
+		local s = U.Text({ Parent = f, Text = "", Font = T.Regular, TextSize = 11, TextColor3 = T.Sub, TextXAlignment = Enum.TextXAlignment.Right, Position = UDim2.fromOffset(172, 0), Size = UDim2.fromOffset(100, 16) })
+		local bar = U.Progress(f, { Position = UDim2.fromOffset(0, 20), Size = UDim2.fromOffset(272, 5) })
+		GL.Lines[i] = { F = f, N = n, S = s, Bar = bar }
+	end
+	GL.More = U.Text({ Parent = GL.Card, Text = "", Font = T.Regular, TextSize = 11, TextColor3 = T.Muted, Size = UDim2.fromOffset(272, 14), LayoutOrder = 3, Visible = false })
+	GL.Card.MouseButton1Click:Connect(function() U.Safe("cash goal", function() App.OpenWindow() App.Go("Match") end) end)
+end
+OV.Goal.HitFrames = function() return { App.GL.Card } end
+function App.UpdateGoalBar()
+	OV.Refresh(OV.Goal)
+	if not OV.Goal.F.Visible then return end
+	local GL, cash = App.GL, App.Data and App.Data.Cash
+	for i, line in ipairs(GL.Lines) do
+		local g = App.Goals[i]
+		line.F.Visible = g ~= nil
+		if g then
+			local cost = App.GoalCost(g)
+			line.N.Text = g.Label
+			if cost and cash then
+				line.S.Text = cash >= cost and "you have it" or ("$" .. U.Short(math.ceil(cost - cash)) .. " to go")
+				line.Bar(cash / math.max(cost, 1), cash >= cost and T.Good or T.Accent)
+			else
+				line.S.Text = cost and ("$" .. U.Short(cost)) or "cost not known yet"
+				line.Bar(0)
+			end
+		end
+	end
+	GL.More.Visible = #App.Goals > 2
+	if GL.More.Visible then GL.More.Text = "+" .. (#App.Goals - 2) .. " more on the Match page" end
+end
+function App.UpdateTowersOverlay()
+	U.Safe("tower rail", App.UpdateRail)
+	U.Safe("next upgrade", App.UpdateNext)
+	U.Safe("cash goal bar", App.UpdateGoalBar)
 end
 
 --// ==========================================================
@@ -11883,7 +12342,7 @@ do
 	local head = U.Text({ Class = "TextButton", Name = "Head", Parent = OV.Tool, Text = "", Size = UDim2.new(1, 0, 0, 36), LayoutOrder = 1 })
 	U.Logo(head, 34, {})
 	U.Text({ Parent = head, Text = "Edit layout", Font = T.Bold, TextSize = 17, TextColor3 = T.Text, Position = UDim2.fromOffset(46, 0), Size = UDim2.new(1, -150, 0, 20) })
-	U.Text({ Parent = head, Text = "Top bar, notifications and guide", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(46, 20), Size = UDim2.new(1, -150, 0, 16) })
+	U.Text({ Parent = head, Text = "Every Eleven widget on your screen", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(46, 20), Size = UDim2.new(1, -150, 0, 16) })
 	local done = U.Button(head, "Done", "primary", function() OV.Edit(false) end, 84)
 	done.AnchorPoint = Vector2.new(1, 0.5)
 	done.Position = UDim2.new(1, 0, 0.5, 0)

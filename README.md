@@ -19,6 +19,10 @@ Eleven puts a few small widgets on the game screen and keeps the middle clear fo
 - **Top bar** (top middle): wave, cash, base health and your towers, then a pill each for auto-replace, abilities and auto skip. Green is on, amber is busy, grey is off. Click a pill to switch it. A red **Rec** pill shows while you record a macro, and a **Replay** pill while one plays (click it to pause or resume). When auto-replace is waiting or a replay is held up, a small line under the bar says why. The logo opens and closes the window, and the sliders button opens **Edit layout**. In the lobby it shows your profile and auto join instead.
 - **Notifications** (top right): pop-ups like "Replaced EDJ".
 - **Guide** (right): the guide you're following. **–** folds it down to the step and Back / Next.
+- **Towers** (left): a row for each of your towers in the order you placed them, with its picture, level, and its ability: **Ready**, the seconds left, or **Aim** for one you aim yourself. A tower auto-replace is putting back shows as **Replacing** with what it's waiting for. If they don't all fit, the last row opens the full list.
+- **Tower card**: click a tower in the rail. **Upgrade** buys one level on a path with the game's own price and checks (it's remembered for re-upgrading, and goes into a macro you're recording), **Use** fires an ability that's ready, and a switch turns auto-replace on or off for that kind of tower. **Focus camera** and **Queue, details** (the inspector in the window) are at the bottom. Click the tower again or **×** to close it. There's no sell button, on purpose.
+- **Next upgrade** (bottom left): the top of your upgrade queue, its target level, and how much cash you still need. It shows only while something is queued. Click it for the Upgrades page.
+- **Cash goal** (under the top bar): up to two of your cash goals with how far you are from each. It shows only while you have a goal. Click it for the Match page.
 
 **Edit layout** (the sliders button on the top bar, or Settings → Overlay): the screen dims and every widget gets an outline. Drag a widget to move it, drag its corner dot to resize it (75% to 150%), and press **Hide** to hide it. Widgets snap to the screen edges, the middle and each other, and each one is pinned to the nearest corner or edge so it stays put on any screen size. Press **Done** or Esc when it's right. The lobby and matches each keep their own layout, and each profile keeps its own.
 
@@ -54,6 +58,19 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.14.0
+The overlay, second part: your towers on the screen. Tested in a test copy of TDX, not in a live match yet.
+
+**New**
+- **Tower rail** (left middle): your towers with picture, level and ability state, and the ones auto-replace is putting back. Long lists end in a row that opens the full list.
+- **Tower card**: click a tower for Upgrade (one level per click, with the game's price and checks), Use for its abilities, an auto-replace switch for that kind of tower, Focus camera, and the inspector.
+- **Next upgrade** (bottom left): the top of your upgrade queue and how much cash it still needs.
+- **Cash goal** (under the top bar): your goals and how far you are from each.
+- All four are widgets: move, resize or hide them in Edit layout. Minimal leaves them out; Standard and Everything show them.
+
+**Changed**
+- Edit layout's toolbar now says it covers every widget.
 
 ### 1.13.1
 Fixes for the overlay and base health. Tested in a test copy of TDX, not in a live match yet.

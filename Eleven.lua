@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.13.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.13.1"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 -- one copy at a time: auto-execute and the copy queued for a teleport can both start Eleven in the same server.
 -- The second one to arrive while the first is still starting leaves it alone
@@ -82,7 +82,7 @@ end
 --// ==========================================================
 local Cfg = {
 	ToggleKey = "RightShift", UnloadKey = "End", TowerPics = true, Tags = true, Glow = true, SpyLog = false, AutoReplace = false, ReUpgrade = true, ReplaceSold = false,
-	WaveSource = false, PlaceFormat = false, SellFormat = false, AutoAbility = false, AbilityOff = {}, StatusHud = true, HudPos = false,
+	WaveSource = false, BaseSource = false, PlaceFormat = false, SellFormat = false, AutoAbility = false, AbilityOff = {}, StatusHud = true, HudPos = false,
 	ARSkip = {}, LoadoutExtra = {}, Pinned = false, WinPos = false, Page = "Overview",
 	Accent = "Iris", UIScale = 1, Toasts = true, Sort = "Hash", Zoomed = false, UpgradeQueue = true, ChainAbilities = true, ReplayWaves = true, LoadAfterTeleport = true,
 	AutoSkip = false, SkipMode = "all", SkipWaves = "", SkipFormat = false,
@@ -93,14 +93,14 @@ local Cfg = {
 local DEFAULTS = {}
 for k, v in pairs(Cfg) do DEFAULTS[k] = type(v) == "table" and table.clone(v) or v end
 -- options whose "off" value is false but whose real value is a table or a string
-local FLEX = { WaveSource = "string", PlaceFormat = "table", SellFormat = "table", SkipFormat = "table", JoinCalls = "table", HudPos = "table", Pinned = "table", WinPos = "table", AimCalls = "table", GuideRun = "table", GuidePos = "table", Overlay = "table" }
+local FLEX = { WaveSource = "string", BaseSource = "string", PlaceFormat = "table", SellFormat = "table", SkipFormat = "table", JoinCalls = "table", HudPos = "table", Pinned = "table", WinPos = "table", AimCalls = "table", GuideRun = "table", GuidePos = "table", Overlay = "table" }
 local LISTS = { AbilityOff = true, ARSkip = true, LoadoutExtra = true }
 local MAPS = { AimMode = true, MapPrints = true }   -- text -> text
 local Store = { File = "Eleven.json", OldFile = "PrismHolo.json" }
 -- profiles: each keeps its own settings. Eleven.json is the "Main" profile's file and also keeps the shared settings
 local Prof = {
 	SHARED = {
-		JoinCalls = true, PlaceFormat = true, SellFormat = true, SkipFormat = true, WaveSource = true, AimCalls = true, MapPrints = true,   -- what Eleven learned about the game
+		JoinCalls = true, PlaceFormat = true, SellFormat = true, SkipFormat = true, WaveSource = true, BaseSource = true, AimCalls = true, MapPrints = true,   -- what Eleven learned about the game
 		HudPos = true, WinPos = true, GuidePos = true, Pinned = true, Page = true, LobbyPage = true, Zoomed = true,        -- where things are on screen
 		ToggleKey = true, UnloadKey = true,                                                              -- the keys
 	},
@@ -1588,8 +1588,7 @@ function Tele.Walk(root, fn, maxDepth)
 	Perf.Add((os.clock() - t0) * 1000)
 end
 Tele.VALUE_KEYS = {
-	basehp = "Hp", basehealth = "Hp", corehealth = "Hp",
-	maxbasehp = "Max", maxbasehealth = "Max", cash = "Cash", money = "Cash", gold = "Cash",
+	cash = "Cash", money = "Cash", gold = "Cash",
 }
 function Tele.Scan()
 	Tele.LastScan = os.clock()
@@ -1722,6 +1721,246 @@ function Tele.Wave()
 	Tele.WaveUsed = best
 	return bestVal
 end
+-- BASE HEALTH: like the wave, collect every place it could be (TDX's own match modules, values, attributes, the
+-- health number on your screen), then use the best one, or the one you chose on the Match page
+Tele.HP_STRONG = { basehp = true, basehealth = true, corehealth = true, basehitpoints = true, castlehealth = true, gatehealth = true, basehitpoint = true }
+Tele.HP_WEAK = { health = true, hp = true, lives = true, life = true, hitpoints = true, currenthealth = true, currenthp = true }
+Tele.HpCands, Tele.HpScan = {}, -math.huge
+-- "1,250" / "12.5k" / "3M" -> number
+function Tele.Num(s)
+	if s == nil then return nil end
+	s = string.gsub(tostring(s), ",", "")
+	local n, suf = string.match(s, "^%s*([%d%.]+)%s*([kKmMbB]?)%s*$")
+	n = tonumber(n)
+	if not n then return nil end
+	suf = string.lower(suf or "")
+	return n * (suf == "k" and 1e3 or (suf == "m" and 1e6 or (suf == "b" and 1e9 or 1)))
+end
+-- how much a name says "base health": 2 = it says so, 1 = plain "Health" where base health could live, nil = no
+function Tele.HpName(lname, holder)
+	lname = string.gsub(lname, "[%s_]", "")
+	if Tele.HP_STRONG[lname] then return 2 end
+	if not Tele.HP_WEAK[lname] then return nil end
+	local o = holder
+	for _ = 1, 3 do
+		if not o then break end
+		local n = string.lower(o.Name)
+		if string.find(n, "base", 1, true) or string.find(n, "core", 1, true) or string.find(n, "castle", 1, true) then return 2 end
+		o = o.Parent
+	end
+	return 1
+end
+-- "maxbasehealth", "basehealthmax", "maxhp" -> the max for that health name
+function Tele.MaxName(lname)
+	lname = string.gsub(lname, "[%s_]", "")
+	local rest = string.match(lname, "^max(.+)$") or string.match(lname, "^(.+)max$")
+	return rest ~= nil and (Tele.HP_STRONG[rest] or Tele.HP_WEAK[rest]) and true or false
+end
+-- a function from the game, called so it can never stall Eleven (one that waits is skipped)
+function Tele.SafeCall(fn, ...)
+	local co = coroutine.create(fn)
+	local ok, v = coroutine.resume(co, ...)
+	if coroutine.status(co) ~= "dead" then return nil end
+	return ok and v or nil
+end
+-- the health number in a label: "1,250 / 2,000", "85%", "HP 900" or a bare number
+function Tele.HpFromText(o)
+	local t = o.ContentText ~= "" and o.ContentText or o.Text
+	local a, b = string.match(t, "([%d,%.]+[kKmM]?)%s*/%s*([%d,%.]+[kKmM]?)")
+	if a then
+		local hp, max = Tele.Num(a), Tele.Num(b)
+		if hp and max and max > 0 then return hp, max end
+	end
+	local pct = string.match(t, "^%s*([%d%.]+)%s*%%%s*$")
+	if pct and tonumber(pct) then return tonumber(pct), 100 end
+	local n = string.match(t, "^%s*[hH][pP]%s*:?%s*([%d,%.]+[kKmM]?)%s*$") or string.match(t, "^%s*([%d,%.]+[kKmM]?)%s*$")
+	return Tele.Num(n), nil
+end
+Tele.HP_SKIP = { "boss", "enemy", "tower", "unit", "mob", "selected", "upgrade", "shop", "inventory" }
+-- a label that sits in something named for health (and not a boss bar, enemy or tower panel): 2 = base health by name, 1 = health
+function Tele.HpLabelName(o)
+	local score, n = nil, 0
+	local p = o
+	while p and n < 5 and not p:IsA("LayerCollector") do
+		local l = string.lower(p.Name)
+		for _, bad in ipairs(Tele.HP_SKIP) do if string.find(l, bad, 1, true) then return nil end end
+		if string.find(l, "health", 1, true) or l == "hp" or string.find(l, "basehp", 1, true) or string.find(l, "lives", 1, true) or string.find(l, "heart", 1, true) or string.match(l, "^hp") or string.match(l, "hp$") then
+			score = math.max(score or 1, 1)
+		end
+		if score and (string.find(l, "base", 1, true) or string.find(l, "core", 1, true)) then score = 2 end
+		p = p.Parent
+		n += 1
+	end
+	local lc = o:FindFirstAncestorWhichIsA("LayerCollector")
+	if not (lc and lc:IsA("ScreenGui")) then return nil end   -- health bars over enemies and towers aren't the base
+	local ln = string.lower(lc.Name)
+	if not score and string.find(ln, "health", 1, true) then score = 1 end
+	if score and string.find(ln, "base", 1, true) then score = 2 end
+	return score
+end
+function Tele.HpCandidates()
+	local out = {}
+	-- TDX's own match modules: a "get base health" there is the real number
+	local g = AR.Game and AR.Game()
+	local w = AR.Wrapper and AR.Wrapper()
+	local tabs = {}
+	if g and type(g.GC) == "table" then
+		table.insert(tabs, { T = g.GC, Name = "GameClass", Score = 0 })
+		for k, v in pairs(g.GC) do
+			local lk = type(k) == "string" and string.lower(k) or ""
+			if type(v) == "table" and (string.find(lk, "base", 1, true) or string.find(lk, "health", 1, true) or string.find(lk, "state", 1, true) or string.find(lk, "match", 1, true)) then
+				table.insert(tabs, { T = v, Name = "GameClass." .. k, Score = 0 })
+			end
+		end
+	end
+	if w then
+		-- (your player's own health is not the base's: these only count when nothing better is there)
+		table.insert(tabs, { T = w, Name = "Player", Score = -3 })
+		if type(w.Stats) == "table" then table.insert(tabs, { T = w.Stats, Name = "Player.Stats", Score = -3 }) end
+	end
+	for _, tb in ipairs(tabs) do
+		local T = tb.T
+		local maxGet
+		for k, v in pairs(T) do
+			if type(k) == "string" then
+				local lk = string.lower(k)
+				local nm = string.match(lk, "^get(.+)$")
+				if type(v) == "function" and nm and Tele.MaxName(nm) then maxGet = v end
+				if type(v) == "number" and Tele.MaxName(lk) then maxGet = function() return T[k] end end
+			end
+		end
+		for k, v in pairs(T) do
+			if type(k) == "string" then
+				local lk = string.lower(k)
+				local nm = string.match(lk, "^get(.+)$")
+				local sc
+				if type(v) == "function" and nm and not Tele.MaxName(nm) then sc = Tele.HpName(nm) end
+				if type(v) == "number" and not Tele.MaxName(lk) then sc = Tele.HpName(lk) end
+				if sc then
+					local get
+					if type(v) == "function" then
+						get = function()
+							local r = Tele.SafeCall(v)
+							if type(r) ~= "number" then r = Tele.SafeCall(v, T) end
+							return type(r) == "number" and r or nil
+						end
+					else
+						get = function() return tonumber(T[k]) end
+					end
+					local getMax = maxGet and function()
+						local r = type(maxGet) == "function" and Tele.SafeCall(maxGet) or nil
+						if type(r) ~= "number" then r = Tele.SafeCall(maxGet, T) end
+						return type(r) == "number" and r or nil
+					end or nil
+					if get() ~= nil then
+						table.insert(out, { Kind = "game", Label = tb.Name .. "." .. k, Score = 4 + tb.Score + sc, Alive = function() return true end,
+							Get = function() return get(), getMax and getMax() or nil end })
+					end
+				end
+			end
+		end
+	end
+	-- attributes on the game, the map and your player
+	local function attrs(holder, depthScore)
+		local at = holder:GetAttributes()
+		local maxKey
+		for k, v in pairs(at) do if type(v) == "number" and Tele.MaxName(string.lower(k)) then maxKey = k end end
+		for k, v in pairs(at) do
+			local lk = string.lower(k)
+			local sc = type(v) == "number" and not Tele.MaxName(lk) and Tele.HpName(lk, holder) or nil
+			if sc then
+				table.insert(out, { Kind = "attr", Inst = holder, Label = holder:GetFullName() .. " @" .. k, Score = sc + depthScore, Alive = function() return holder.Parent ~= nil end,
+					Get = function() return tonumber(holder:GetAttribute(k)), maxKey and tonumber(holder:GetAttribute(maxKey)) or nil end })
+			end
+		end
+	end
+	for _, root in ipairs({ workspace, S.ReplicatedStorage, LP }) do
+		attrs(root, root == LP and -1 or 0)
+		for _, c in ipairs(root:GetChildren()) do
+			if not c:IsA("BasePart") and not c:IsA("Player") and c ~= LP.Character then
+				if not c:IsA("Model") or string.find(string.lower(c.Name), "base", 1, true) then attrs(c, -1) end
+			end
+		end
+	end
+	-- values (IntValue "BaseHealth" and friends)
+	local function value(o)
+		if not (o:IsA("IntValue") or o:IsA("NumberValue")) then return end
+		local lk = string.lower(o.Name)
+		if Tele.MaxName(lk) then return end
+		local sc = Tele.HpName(lk, o.Parent)
+		if not sc then return end
+		local par = o.Parent
+		-- a plain "Health" deep in the game's data is an enemy or tower stat; near the top it can be the base
+		local function top(x) return x == S.ReplicatedStorage or x == LP or x == workspace end
+		if sc == 1 and not (par and (top(par) or top(par.Parent))) then return end
+		if #out > 60 then return end
+		local maxV
+		if par then
+			for _, s in ipairs(par:GetChildren()) do
+				if (s:IsA("IntValue") or s:IsA("NumberValue")) and Tele.MaxName(string.lower(s.Name)) then maxV = s break end
+			end
+		end
+		table.insert(out, { Kind = "value", Inst = o, Label = o:GetFullName(), Score = sc, Alive = function() return o.Parent ~= nil end,
+			Get = function() return tonumber(o.Value), (maxV and maxV.Parent) and tonumber(maxV.Value) or nil end })
+	end
+	for _, root in ipairs({ S.ReplicatedStorage, LP }) do Tele.Walk(root, value, 8) end
+	for _, c in ipairs(workspace:GetChildren()) do
+		if c:IsA("ValueBase") then value(c)
+		elseif c:IsA("Folder") or c:IsA("Configuration") then for _, cc in ipairs(c:GetChildren()) do if cc:IsA("ValueBase") then value(cc) end end end
+	end
+	-- the number on your screen
+	local pg = LP:FindFirstChildOfClass("PlayerGui")
+	if pg then
+		Tele.Walk(pg, function(o)
+			if (o:IsA("TextLabel") or o:IsA("TextButton")) then
+				local sc = Tele.HpLabelName(o)
+				if sc and Tele.HpFromText(o) then
+					table.insert(out, { Kind = "screen", Inst = o, Label = o:GetFullName(), Score = 1 + sc, Alive = function() return o.Parent ~= nil end,
+						Get = function() return Tele.HpFromText(o) end })
+				end
+			end
+		end, 14)
+	end
+	return out
+end
+function Tele.RefreshHp()
+	Tele.HpScan = os.clock()
+	local ok, list = pcall(Tele.HpCandidates)
+	if ok then Tele.HpCands = list end
+end
+-- base health and its max (nil when it isn't known)
+function Tele.Hp()
+	local now = os.clock()
+	local u = Tele.HpUsed
+	local good = u and u.Alive() and (u.Kind ~= "screen" or Tele.Visible(u.Inst))
+	if not Tele.HpBusy and now - Tele.HpScan > (good and 60 or 20) then
+		Tele.HpBusy = true
+		Tele.HpScan = now
+		task.spawn(function()
+			Tele.RefreshHp()
+			Tele.HpBusy = false
+		end)
+	end
+	local best, bestScore, bestHp, bestMax
+	for _, c in ipairs(Tele.HpCands) do
+		if c.Alive() then
+			local ok, hp, max = pcall(c.Get)
+			hp, max = ok and tonumber(hp) or nil, ok and tonumber(max) or nil
+			if hp then
+				if Cfg.BaseSource and c.Label == Cfg.BaseSource then
+					Tele.HpUsed = c
+					return hp, max
+				end
+				-- visible text beats hidden text; knowing the max beats not knowing it
+				local score = c.Score + (max and 0.5 or 0)
+				if c.Kind == "screen" and not Tele.Visible(c.Inst) then score = -1 end
+				if not best or score > bestScore then best, bestScore, bestHp, bestMax = c, score, hp, max end
+			end
+		end
+	end
+	Tele.HpUsed = best
+	return bestHp, bestMax
+end
 function Tele.Read()
 	local r = Tele.Refs
 	local have = (r.Cash and r.Cash.Parent) or (r.CashLabel and r.CashLabel.Parent)
@@ -1738,7 +1977,7 @@ function Tele.Read()
 		end
 	end
 	if cash == nil and r.CashLabel and r.CashLabel.Parent then cash = tonumber((string.gsub(r.CashLabel.Text, "[^%d%.]", ""))) end
-	local hp, max = tonumber(Tele.Val("Hp")), tonumber(Tele.Val("Max"))
+	local hp, max = Tele.Hp()
 	return wave, cash, hp, max
 end
 
@@ -7598,12 +7837,29 @@ function OV.Refresh(w)
 		c.Eye.TextColor3 = r.H and T.White or T.Text
 		c.Eye.BackgroundColor3 = r.H and T.Accent or T.Raised
 		if not (OV.Drag and OV.Drag.W == w) then c.Tag.Text = r.H and (w.Name .. "  ·  hidden") or w.Name end
-		-- the tag and Hide sit above the widget, or under it when it's at the top of the screen
-		local below = w.F.AbsolutePosition.Y < 34
-		c.Tag.Position = below and UDim2.new(0, 0, 1, 6) or UDim2.fromOffset(0, -26)
-		c.Eye.Position = below and UDim2.new(1, 0, 1, 6) or UDim2.new(1, 0, 0, -26)
+		OV.SyncChrome(w)
 	end
 	if w.OnRefresh then pcall(w.OnRefresh, r) end
+end
+-- the outline lives in its own layer (never inside the widget, or it would make the widget grow), so it follows the widget around
+function OV.SyncChrome(w)
+	local c = w and w.Chrome
+	if not c or not OV.Editing then return end
+	local p, sz = w.F.AbsolutePosition, w.F.AbsoluteSize
+	local pos, size = UDim2.fromOffset(math.floor(p.X + 0.5), math.floor(p.Y + 0.5)), UDim2.fromOffset(math.floor(sz.X + 0.5), math.floor(sz.Y + 0.5))
+	if c.Box.Position ~= pos then c.Box.Position = pos end
+	if c.Box.Size ~= size then c.Box.Size = size end
+	-- the tag and Hide sit above the widget, or under it when it's at the top of the screen
+	local below = p.Y < 34
+	c.Tag.Position = below and UDim2.new(0, 0, 1, 6) or UDim2.fromOffset(0, -26)
+	c.Eye.Position = below and UDim2.new(1, 0, 1, 6) or UDim2.new(1, 0, 0, -26)
+	-- the corner dot sits on the corner away from where the widget is pinned, so it follows your mouse as you resize
+	local a = w.F.AnchorPoint
+	c.Grip.Position = UDim2.fromScale(a.X > 0.75 and 0 or 1, a.Y > 0.75 and 0 or 1)
+end
+function OV.SyncAll()
+	if not OV.Editing then return end
+	for _, w in ipairs(OV.List) do OV.SyncChrome(w) end
 end
 function OV.RefreshAll()
 	for _, w in ipairs(OV.List) do
@@ -7615,7 +7871,7 @@ end
 function OV.Chrome(w)
 	if w.Chrome then return w.Chrome end
 	local c = {}
-	c.Box = U.Text({ Class = "TextButton", Name = "EditBox", Parent = w.F, Text = "", BackgroundColor3 = T.Accent, BackgroundTransparency = 0.9, Size = UDim2.fromScale(1, 1), ZIndex = 50, Visible = false })
+	c.Box = U.Text({ Class = "TextButton", Name = "Edit_" .. w.Id, Parent = App.EditGui, Text = "", BackgroundColor3 = T.Accent, BackgroundTransparency = 0.9, Size = UDim2.fromOffset(0, 0), ZIndex = 2, Visible = false })
 	Theme.Bind(c.Box, "BackgroundColor3", function() return T.Accent end)
 	U.Corner(14).Parent = c.Box
 	local st = U.Stroke(0, T.Accent, 2)
@@ -7654,6 +7910,8 @@ function OV.Chrome(w)
 	c.Box.InputBegan:Connect(begin("move"))
 	c.Grip.InputBegan:Connect(begin("size"))
 	w.Chrome = c
+	On(w.F:GetPropertyChangedSignal("AbsolutePosition"), function() OV.SyncChrome(w) end)
+	On(w.F:GetPropertyChangedSignal("AbsoluteSize"), function() OV.SyncChrome(w) end)
 	return c
 end
 function OV.BeginDrag(w, mode, input)
@@ -7674,8 +7932,10 @@ function OV.DragTo(p)
 	d.Moved = true
 	local w, r = d.W, OV.Rec(d.W.Id)
 	if d.Mode == "size" then
-		local w0 = math.max(40, d.Size.X)
-		r.S = math.clamp(math.floor(d.S * (w0 + delta.X) / w0 * 20 + 0.5) / 20, 0.75, 1.5)
+		-- the widget stays pinned where it is and grows away from that side, so the dot stays under your mouse
+		local w0, ax = math.max(40, d.Size.X), r.A[1]
+		local grow = ax > 0.75 and -delta.X or (ax > 0.25 and 2 * delta.X or delta.X)
+		r.S = math.clamp(math.floor(d.S * (w0 + grow) / w0 * 20 + 0.5) / 20, 0.75, 1.5)
 		if w.Chrome then w.Chrome.Tag.Text = w.Name .. "  ·  " .. math.floor(r.S * 100 + 0.5) .. "%" end
 		OV.ShowLines(nil)
 	else
@@ -7697,6 +7957,9 @@ On(S.UserInputService.InputChanged, function(input)
 	if OV.Drag and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 		OV.DragTo(Vector2.new(input.Position.X, input.Position.Y))
 	end
+end)
+On(S.UserInputService.InputEnded, function(input)
+	if OV.Drag and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then OV.EndDrag() end
 end)
 -- pick a preset: every widget goes back to its place, size and Hide / Show from that preset
 function OV.UsePreset(name)
@@ -10085,6 +10348,22 @@ do
 	U.List(Enum.FillDirection.Vertical, 4).Parent = App.WaveBox
 	App.WaveRows = {}
 
+	-- where base health comes from, the same way
+	local bh = U.Panel(sc, 5, 8)
+	local _, bslot = U.Section(bh, "Base health source", 0, true)
+	U.Button(bslot, "Automatic", nil, function()
+		Cfg.BaseSource = false
+		Store.Save()
+		App.ClearBaseRows()
+		App.Flash("Base health is back to automatic", T.Sub)
+	end)
+	U.Button(bslot, "Choose source", "primary", function() App.ShowBaseSources() end)
+	App.BaseFrom = U.KV(bh, "Read from", "", 1)
+	U.Text({ Parent = bh, Text = "Base health missing or wrong? Choose where Eleven reads it from.", Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 2 })
+	App.BaseBox = U.Frame({ Parent = bh, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3 })
+	U.List(Enum.FillDirection.Vertical, 4).Parent = App.BaseBox
+	App.BaseRows = {}
+
 	-- cash goals: "tell me when I can afford X"
 	local cg = U.Panel(sc, 3, 8)
 	U.Section(cg, "Cash goals", 0)
@@ -10196,6 +10475,46 @@ function App.ShowWaveSources()
 		table.insert(App.WaveRows, r)
 	end
 end
+function App.ClearBaseRows()
+	for _, r in ipairs(App.BaseRows) do r:Destroy() end
+	App.BaseRows = {}
+end
+function App.HpText(hp, max)
+	if hp == nil then return "?" end
+	return max and (U.Short(hp) .. " / " .. U.Short(max)) or U.Short(hp)
+end
+function App.ShowBaseSources()
+	App.ClearBaseRows()
+	Tele.RefreshHp()
+	Tele.Hp()
+	if #Tele.HpCands == 0 then
+		local f = U.Empty(App.BaseBox, "No base health found", "Nothing on screen or in the game data looks like base health. Copy report and send it over so it can be added.", 1, 92)
+		table.insert(App.BaseRows, f)
+		return
+	end
+	for i, c in ipairs(Tele.HpCands) do
+		if i > 12 then break end
+		local ok, hp, max = pcall(c.Get)
+		local r = U.Frame({ Parent = App.BaseBox, BackgroundColor3 = T.Raised, BackgroundTransparency = 0.5, Size = UDim2.new(1, 0, 0, 42), LayoutOrder = i })
+		U.Corner(9).Parent = r
+		local hidden = c.Kind == "screen" and not Tele.Visible(c.Inst)
+		U.Text({ Parent = r, Text = ok and App.HpText(hp, max) or "?", Font = T.Black, TextSize = 14, TextColor3 = hidden and T.Muted or T.Text, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(0, 110, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd })
+		U.Text({
+			Parent = r, Text = (c.Kind == "screen" and (hidden and "hidden text  ·  " or "on screen  ·  ") or (c.Kind .. "  ·  ")) .. c.Label,
+			Font = T.Mono, TextSize = 11, TextColor3 = T.Sub, Position = UDim2.fromOffset(130, 0), Size = UDim2.new(1, -220, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd,
+		})
+		local inUse = Cfg.BaseSource == c.Label
+		local use = U.Button(r, inUse and "In use" or "Use", inUse and "primary" or nil, function()
+			Cfg.BaseSource = c.Label
+			Store.Save()
+			App.Flash("Base health is now read from " .. c.Label, T.Good)
+			App.ClearBaseRows()
+		end, 70)
+		use.AnchorPoint = Vector2.new(1, 0.5)
+		use.Position = UDim2.new(1, -8, 0.5, 0)
+		table.insert(App.BaseRows, r)
+	end
+end
 App.PageUpdate.Match = function()
 	local d = App.Data
 	-- auto skip
@@ -10219,6 +10538,8 @@ App.PageUpdate.Match = function()
 		App.MBase.Sub.Text = "not found yet"
 		App.MBase.Bar.Visible = false
 	end
+	local bu = Tele.HpUsed
+	App.BaseFrom.Text = bu and ((Cfg.BaseSource and "pinned  ·  " or "") .. (bu.Kind == "screen" and "screen text " or (bu.Kind .. " ")) .. U.Esc(bu.Label)) or "nothing found"
 	-- cash goals
 	local keys = {}
 	for _, g in ipairs(App.Goals) do table.insert(keys, g.Label) end
@@ -11540,8 +11861,8 @@ end
 --// EDIT LAYOUT  (move, resize and hide the widgets; a dim screen so clicks don't reach the game meanwhile)
 --// ==========================================================
 OV.Dim = U.Text({ Class = "TextButton", Name = "EditDim", Parent = App.Hud, Text = "", BackgroundColor3 = T.Ink, BackgroundTransparency = 0.42, Size = UDim2.fromScale(1, 1), ZIndex = 0, Visible = false })
-OV.LineX = U.Frame({ Name = "SnapX", Parent = App.EditGui, BackgroundColor3 = T.Accent, BackgroundTransparency = 0.25, Size = UDim2.new(0, 2, 1, 0), Visible = false })
-OV.LineY = U.Frame({ Name = "SnapY", Parent = App.EditGui, BackgroundColor3 = T.Accent, BackgroundTransparency = 0.25, Size = UDim2.new(1, 0, 0, 2), Visible = false })
+OV.LineX = U.Frame({ Name = "SnapX", Parent = App.EditGui, BackgroundColor3 = T.Accent, BackgroundTransparency = 0.25, Size = UDim2.new(0, 2, 1, 0), ZIndex = 15, Visible = false })
+OV.LineY = U.Frame({ Name = "SnapY", Parent = App.EditGui, BackgroundColor3 = T.Accent, BackgroundTransparency = 0.25, Size = UDim2.new(1, 0, 0, 2), ZIndex = 15, Visible = false })
 Theme.Bind(OV.LineX, "BackgroundColor3", function() return T.Accent end)
 Theme.Bind(OV.LineY, "BackgroundColor3", function() return T.Accent end)
 function OV.ShowLines(lines)
@@ -11552,7 +11873,7 @@ function OV.ShowLines(lines)
 end
 -- the toolbar in the middle of the screen
 OV.Tool = U.Frame({ Name = "EditBar", Parent = App.EditGui, BackgroundColor3 = T.Card, BackgroundTransparency = 0.02, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-	Size = UDim2.fromOffset(500, 0), AutomaticSize = Enum.AutomaticSize.Y })
+	Size = UDim2.fromOffset(500, 0), AutomaticSize = Enum.AutomaticSize.Y, ZIndex = 20 })   -- above the outlines
 OV.ToolScale = U.New("UIScale", { Parent = OV.Tool })
 U.Corner(18).Parent = OV.Tool
 U.Stroke(0.82).Parent = OV.Tool
@@ -11993,6 +12314,14 @@ function App.Report()
 			(c.Kind == "screen" and not Tele.Visible(c.Inst)) and "  (hidden)" or ""))
 	end
 	table.insert(out, "")
+	table.insert(out, "BASE HEALTH SOURCES" .. (Cfg.BaseSource and ("  (pinned: " .. Cfg.BaseSource .. ")") or "") .. (Tele.HpUsed and ("  (using: " .. Tele.HpUsed.Label .. ")") or ""))
+	for i, c in ipairs(Tele.HpCands) do
+		if i > 20 then break end
+		local ok, hp, max = pcall(c.Get)
+		table.insert(out, string.format("  %s  %-6s %s%s", ok and App.HpText(hp, max) or "?", c.Kind, c.Label, (c.Kind == "screen" and not Tele.Visible(c.Inst)) and "  (hidden)" or ""))
+	end
+	if #Tele.HpCands == 0 then table.insert(out, "  none found") end
+	table.insert(out, "")
 	table.insert(out, "ACTIVITY")
 	for i = #Con.Activity, 1, -1 do local a = Con.Activity[i] table.insert(out, "  " .. a.Clock .. " " .. a.Kind .. " " .. a.Text) end
 	table.insert(out, "")
@@ -12001,6 +12330,7 @@ function App.Report()
 	local s = table.concat(out, "\n")
 	print(s)
 	U.Copy(s)
+	return s
 end
 function App.Layout()
 	for _, t in pairs(App.Tags) do t.Gui.Enabled = Cfg.Tags and App.Visible end
@@ -12248,6 +12578,7 @@ function App.Beat()
 end
 On(S.RunService.Heartbeat, function()
 	if not Live.Alive then return end
+	if OV.Editing then pcall(OV.SyncAll) end   -- the edit outlines stay glued to their widgets
 	local t0 = os.clock()
 	local ok, err = pcall(App.Beat)
 	if not ok then Con.Log("WARN", "frame: " .. tostring(err)) end

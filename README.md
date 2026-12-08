@@ -33,7 +33,7 @@ Three presets: **Minimal** (top bar and guide), **Standard** (everything, the de
 - **Upgrades**: the upgrade queue. Line up towers and the levels you want, and Eleven buys them as soon as you can afford them.
 - **Macro** (beta, called Strategy before 1.12.0): record a match (every place, upgrade and sell, with its wave and cash), or switch on **Record every match**, play a saved macro back in another match, and share macros with friends as a code. The map is found by itself, or you name it once.
 - **Guides** (new): strats you play yourself. Each guide has the loadout it needs and its steps, and **Begin** opens a small window that shows the step to do now and what's next.
-- **Match** and **Players**: the match right now, auto skip, your cash goals, and everyone in your server with their loadout as tower pictures.
+- **Match** and **Players**: the match right now, auto skip, your cash goals, where wave and base health are read from, and everyone in your server with their loadout as tower pictures.
 - **Profiles**: each profile keeps its own settings and notes. Click the profile name under **Eleven** in the sidebar, or **Profiles** at the top of Settings.
 - **Settings**: **Back to the lobby**, accent colour, interface size, the overlay (top bar, Edit layout, preset and size), notifications, tower pictures, tags, glow, keys, troubleshooting and reset.
 - **About**: version, what your executor supports, and **Copy report**.
@@ -54,6 +54,18 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.13.1
+Fixes for the overlay and base health. Tested in a test copy of TDX, not in a live match yet.
+
+**Fixed**
+- Edit layout made widgets grow and jump around. The outlines were inside the widgets and made them bigger every frame; they now sit in their own layer over the widgets.
+- Resizing: the widget stays pinned where it is and the corner dot follows your mouse. The dot sits on the side away from the pin, so notifications pinned to the right resize from their left corner.
+- A drag now always ends when you let go of the mouse.
+- Base health showed a dash. Eleven now looks in TDX's own match data, the game's values and attributes, and the health number on your screen, and picks the best one.
+
+**New**
+- **Base health source** on the Match page: see what Eleven found and choose one, like the wave source. Copy report lists them under BASE HEALTH SOURCES.
 
 ### 1.13.0
 The overlay, first part: Eleven's widgets on the game screen, and a way to move them. Tested in a test copy of TDX, not in a live match yet.
@@ -288,6 +300,7 @@ Ability chaining and cash goals. Tested in a test copy of a TDX match, not in a 
 
 **New**
 - **Ability chaining:** when several of your towers have the same ability (say three Commanders with Call to Arms), auto-ability makes them take turns instead of firing them all at once. They're spread evenly over the cooldown, one every cooldown ÷ towers (3 Commanders on a 20s cooldown: one every ~7s), so the effect never drops. Eleven reads the full cooldown from the ability, or learns it from the countdown right after the first use. On by default. Turn it off in Abilities → **Chain the same ability**. Each chained ability shows "chained, one every Xs" on the Abilities page.
+- **Base health** (top bar, Overview and Match page): Eleven looks for it in TDX's own match data, in the game's values and attributes, and in the health number on your screen (like `1,500 / 2,000` or `75%`), and uses the best one. Boss bars and health bars over enemies and towers don't count. If it shows a dash or the wrong number, press **Choose source** under Match → **Base health source** and pick the right one; **Automatic** goes back. Copy report lists everything it found.
 - **Cash goals** (Match page): type an amount ("5000", "12.5k") or click a tower from your loadout, which shows its cost with the game's price changes. Eleven sends a notification the moment you have enough: "You can afford Railgunner ($2,400)". It works while the window is hidden too, unless you turned off Settings → In the world → **Notifications while hidden**. Each goal shows a progress bar and how much is left, and goes away once announced. Up to 6 at a time. To have Eleven buy an upgrade by itself, use the upgrade queue.
 
 ### 1.1.0

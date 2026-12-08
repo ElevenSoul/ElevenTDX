@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.11.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.12.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 -- one copy at a time: auto-execute and the copy queued for a teleport can both start Eleven in the same server.
 -- The second one to arrive while the first is still starting leaves it alone
@@ -43,7 +43,7 @@ local LP = S.Players.LocalPlayer
 local Live = { Conns = {}, Alive = true, Start = os.clock() }
 -- this script itself, so switching profiles can start it again in the same server (see App.Restart)
 if type(debug) == "table" and type(debug.info) == "function" then Live.Main = debug.info(1, "f") end
-local Con, Hash, D, Reg, Tele, App, AR, AB, UQ, SR, VS, AJ, AA = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
+local Con, Hash, D, Reg, Tele, App, AR, AB, UQ, SR, VS, AJ, AA, GD = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
 local function On(sig, fn) local c = sig:Connect(fn) table.insert(Live.Conns, c) return c end
 -- what Eleven costs: its own work each frame (ms) and the requests it sends the game, over the last minute.
 -- Shown on the About page and in Copy Report.
@@ -87,12 +87,12 @@ local Cfg = {
 	Accent = "Iris", UIScale = 1, Toasts = true, Sort = "Hash", Zoomed = false, UpgradeQueue = true, ChainAbilities = true, ReplayWaves = true, LoadAfterTeleport = true,
 	AutoSkip = false, SkipMode = "all", SkipWaves = "", SkipFormat = false,
 	LobbyWindow = true, AutoJoin = false, JoinPick = "Matchmaking · Easy", JoinDelay = 10, JoinCalls = false, LobbyPage = "Auto join",
-	AimCalls = false, AimMode = {}, RecordAll = false, RecordKeep = 25, MapPrints = {},
+	AimCalls = false, AimMode = {}, RecordAll = false, RecordKeep = 25, MapPrints = {}, GuideRun = false, GuidePos = false,
 }
 local DEFAULTS = {}
 for k, v in pairs(Cfg) do DEFAULTS[k] = type(v) == "table" and table.clone(v) or v end
 -- options whose "off" value is false but whose real value is a table or a string
-local FLEX = { WaveSource = "string", PlaceFormat = "table", SellFormat = "table", SkipFormat = "table", JoinCalls = "table", HudPos = "table", Pinned = "table", WinPos = "table", AimCalls = "table" }
+local FLEX = { WaveSource = "string", PlaceFormat = "table", SellFormat = "table", SkipFormat = "table", JoinCalls = "table", HudPos = "table", Pinned = "table", WinPos = "table", AimCalls = "table", GuideRun = "table", GuidePos = "table" }
 local LISTS = { AbilityOff = true, ARSkip = true, LoadoutExtra = true }
 local MAPS = { AimMode = true, MapPrints = true }   -- text -> text
 local Store = { File = "Eleven.json", OldFile = "PrismHolo.json" }
@@ -100,7 +100,7 @@ local Store = { File = "Eleven.json", OldFile = "PrismHolo.json" }
 local Prof = {
 	SHARED = {
 		JoinCalls = true, PlaceFormat = true, SellFormat = true, SkipFormat = true, WaveSource = true, AimCalls = true, MapPrints = true,   -- what Eleven learned about the game
-		HudPos = true, WinPos = true, Pinned = true, Page = true, LobbyPage = true, Zoomed = true,        -- where things are on screen
+		HudPos = true, WinPos = true, GuidePos = true, Pinned = true, Page = true, LobbyPage = true, Zoomed = true,        -- where things are on screen
 		ToggleKey = true, UnloadKey = true,                                                              -- the keys
 	},
 	MAX = 20, NAME_MAX = 32, NOTES_MAX = 400, Cur = "main",
@@ -2558,7 +2558,7 @@ function SR.MapStep()
 	if SR.Recording and rec and (rec.Map == nil or rec.Map == SR.UNKNOWN) then
 		rec.Map = name
 		SR.Rev = (SR.Rev or 0) + 1
-		Con.Log("INFO", "strategy recorder: the map is " .. name)
+		Con.Log("INFO", "macro recorder: the map is " .. name)
 	end
 	if SR.FixedFor ~= game.JobId .. "|" .. name then
 		SR.FixedFor = game.JobId .. "|" .. name
@@ -2651,7 +2651,7 @@ function SR.Track()
 		local p = SR.Pending[i]
 		if now - p.T > 15 then
 			table.remove(SR.Pending, i)
-			Con.Log("WARN", "strategy recorder: no tower appeared for step " .. p.Step .. " (" .. p.Name .. ")")
+			Con.Log("WARN", "macro replay: no tower appeared for step " .. p.Step .. " (" .. p.Name .. ")")
 		else
 			for _, e in ipairs(Reg.List) do
 				if e.Mine and e.Hash ~= nil and not SR.ByHash[tostring(e.Hash)] and not SR.Before[tostring(e.Hash)] then
@@ -2690,7 +2690,7 @@ function SR.Start()
 			end
 		end
 	end
-	Con.Log("INFO", "strategy recorder: started on " .. SR.Rec.Map .. (have > 0 and (" with " .. have .. " towers already placed") or ""))
+	Con.Log("INFO", "macro recorder: started on " .. SR.Rec.Map .. (have > 0 and (" with " .. have .. " towers already placed") or ""))
 	return have
 end
 function SR.Stop(name)
@@ -2724,7 +2724,7 @@ function SR.Stop(name)
 	table.insert(SR.Saved, 1, rec)
 	if rec.Auto then SR.Prune() end
 	SR.Write()
-	Con.Event("info", "Saved strategy " .. rec.Name .. "  ·  " .. #rec.Steps .. " steps")
+	Con.Event("info", "Saved macro " .. rec.Name .. "  ·  " .. #rec.Steps .. " steps")
 	return rec
 end
 -- matches recorded by themselves: only the newest few are kept. Ones you recorded, imported or kept always stay
@@ -2836,7 +2836,7 @@ function SR.Begin(rec)
 	-- a match recorded by itself steps aside for a replay (what was done so far is saved)
 	if SR.Recording and SR.Rec and SR.Rec.Auto then pcall(SR.Stop) end
 	if SR.Recording then return false, "stop recording first" end
-	if type(rec) ~= "table" or type(rec.Steps) ~= "table" or #rec.Steps == 0 then return false, "this strategy has no steps" end
+	if type(rec) ~= "table" or type(rec.Steps) ~= "table" or #rec.Steps == 0 then return false, "this macro has no steps" end
 	if not (AR.Tpl or AR.DefaultTpl()) then return false, "Eleven doesn't know how to place towers here yet: place one tower by hand first" end
 	SR.Play = {
 		Rec = rec, I = 1, Map = {}, Bound = {}, Want = {}, Skipped = {}, Gone = {}, Done = 0, SkipCount = 0, Placed = 0,
@@ -3188,7 +3188,7 @@ end
 function SR.Decode(code)
 	code = tostring(code or "")
 	local at = string.find(code, SR.CODE_PREFIX, 1, true)
-	if not at then return nil, "that isn't an Eleven strategy code (they start with " .. SR.CODE_PREFIX .. ")" end
+	if not at then return nil, "that isn't an Eleven macro code (they start with " .. SR.CODE_PREFIX .. ")" end
 	local raw = SR.UnB64(string.sub(code, at + #SR.CODE_PREFIX))
 	if not raw then return nil, "the code is damaged (was all of it copied?)" end
 	local ok, data = pcall(function() return S.HttpService:JSONDecode(raw) end)
@@ -3203,8 +3203,8 @@ function SR.Decode(code)
 		return string.sub(v, 1, max)
 	end
 	local rec = { Version = 1, Steps = {}, Imported = true }
-	rec.Name = text(data.n, 60) or "Imported strategy"
-	if rec.Name == "" then rec.Name = "Imported strategy" end
+	rec.Name = text(data.n, 60) or "Imported macro"
+	if rec.Name == "" then rec.Name = "Imported macro" end
 	rec.Map = text(data.m, 60) or "unknown map"
 	rec.Created = text(data.c, 20) or ""
 	for i, a in ipairs(data.s) do
@@ -3260,8 +3260,550 @@ function SR.Import(code)
 	end
 	table.insert(SR.Saved, 1, rec)
 	SR.Write()
-	Con.Event("info", "Imported strategy " .. rec.Name .. "  ·  " .. #rec.Steps .. " steps")
+	Con.Event("info", "Imported macro " .. rec.Name .. "  ·  " .. #rec.Steps .. " steps")
 	return rec
+end
+
+--// ----------------------------------------------------------
+--// GUIDES  (strats you play by hand: the loadout it needs, then each step, and a window that shows what's next)
+--// ----------------------------------------------------------
+-- A guide is written like a strat on a forum, one step per line:
+--   W1 place Farm - near the start
+--   W3 upgrade Farm to 2
+--   W8 place 2 Snipers
+--   sell Sniper
+--   note: save for the boss
+-- "Loadout: Farm, Sniper, ..." / "Map: ..." / "Mode: ..." lines set those too. While a guide runs, a step that
+-- places, upgrades or sells moves on by itself once Eleven sees your towers match it; abilities and notes move on
+-- when you press Next.
+GD.File = "Eleven_guides.json"
+GD.List, GD.Loaded = {}, false
+GD.Run = nil
+GD.CODE_PREFIX = "ELEVENGUIDE1:"
+GD.TOWERS = {
+	"AA Turret", "Armored Factory", "Artillery", "Aviator", "Barracks", "Behemoth Factory", "Bubble Blower", "Chicken House",
+	"Combat Drone", "Combat Medic", "Commander", "Commando", "Cryo Blaster", "Cryo Helicopter", "Cryo Mortar", "Cryo Ranger", "EDJ",
+	"Farm", "Flametrooper", "Golden Juggernaut", "Golden Minelayer", "Golden Mobster", "Golden Ranger", "Golden Warship", "Goo Gunner",
+	"Grenadier", "Helicopter", "Icebreaker", "Jet Trooper", "John", "Juggernaut", "Laser Gunner", "Machine Gunner", "Medic",
+	"Minelayer", "Missile Trooper", "MLRS", "Mobster", "Noob Tuber", "Oil Derrick", "Operator", "Patrol Boat", "Phaser", "Psycho Slayer",
+	"Railgunner", "Ranger", "Refractor", "Relic", "Scarecrow", "Scout", "Scout Helicopter", "Sentry", "Shield Tower", "Shock Trooper",
+	"Shotgunner", "Slammer Base", "Sniper", "Stinger", "Toxicnator", "Troll Tower", "Void Traitor", "War Machine Factory", "Warship",
+	"XWM Turret", "Zed",
+}
+GD.VERBS = {
+	place = "place", put = "place", build = "place", deploy = "place", drop = "place", plop = "place", buy = "place", get = "place", add = "place",
+	upgrade = "upgrade", upg = "upgrade", up = "upgrade", level = "upgrade", lvl = "upgrade",
+	sell = "sell",
+	ability = "ability", use = "ability", activate = "ability", fire = "ability", trigger = "ability", press = "ability",
+	note = "note", tip = "note", info = "note",
+}
+GD.NUMBERS = { one = 1, two = 2, three = 3, four = 4, five = 5, six = 6, seven = 7, eight = 8, nine = 9, ten = 10 }
+GD.MAX_STEPS, GD.MAX_TEXT = 300, 20000
+function GD.Key(name)
+	if type(name) ~= "string" then return "" end
+	local k = App.ImgKey and App.ImgKey(name)
+	return k or string.lower((string.gsub(name, "[^%w]", "")))
+end
+function GD.Same(a, b) return GD.Key(a) ~= "" and GD.Key(a) == GD.Key(b) end
+function GD.Trim(s) return (string.gsub(string.gsub(tostring(s or ""), "^%s+", ""), "%s+$", "")) end
+-- a tower named in a guide: one from its loadout, else one Eleven knows. "snipers" and "goo" work
+function GD.Tower(word, loadout)
+	word = GD.Trim(word)
+	if word == "" then return nil end
+	local w = string.lower((string.gsub(word, "[^%w]", "")))
+	if w == "" then return nil end
+	local tries = { w }
+	if #w > 3 and string.sub(w, -1) == "s" then table.insert(tries, string.sub(w, 1, -2)) end
+	if #w > 4 and string.sub(w, -2) == "es" then table.insert(tries, string.sub(w, 1, -3)) end
+	for _, list in ipairs({ loadout or {}, GD.TOWERS }) do
+		for _, t in ipairs(tries) do
+			for _, name in ipairs(list) do
+				local k = string.lower((string.gsub(name, "[^%w]", "")))
+				if k == t or GD.Key(name) == t then return name end
+			end
+		end
+		-- the start of a name: "goo" -> Goo Gunner, when only one fits
+		for _, t in ipairs(tries) do
+			if #t >= 3 then
+				local hit
+				for _, name in ipairs(list) do
+					local k = string.lower((string.gsub(name, "[^%w]", "")))
+					if string.sub(k, 1, #t) == t then
+						if hit and hit ~= name then hit = false break end
+						hit = name
+					end
+				end
+				if hit then return hit end
+			end
+		end
+	end
+	return nil
+end
+-- the longest run of words at the start of text that is a tower: "Goo Gunner to 3" -> Goo Gunner, "to 3"
+function GD.TowerAtStart(text, loadout)
+	local words = {}
+	for w in string.gmatch(text, "%S+") do table.insert(words, w) end
+	for n = math.min(4, #words), 1, -1 do
+		local phrase = table.concat(words, " ", 1, n)
+		phrase = string.gsub(phrase, "'s$", "")
+		local t = GD.Tower(phrase, loadout)
+		if t then return t, table.concat(words, " ", n + 1) end
+	end
+	return nil, text
+end
+-- one line of a guide -> a step (or nil for a blank line), meta { Loadout | Map | Mode }, problem
+function GD.ParseLine(line, loadout)
+	line = GD.Trim(string.gsub(line, "[%c]", " "))
+	if line == "" or string.match(line, "^#") or string.match(line, "^//") or string.match(line, "^%-%-") then return nil end
+	local low = string.lower(line)
+	local key = string.match(low, "^(%a+)%s*[:=]%s*.+$")
+	if key == "loadout" or key == "towers" then
+		local raw = string.match(line, "^%a+%s*[:=]%s*(.+)$")
+		local list = {}
+		for part in string.gmatch((string.gsub(raw, "%s+and%s+", ",")), "[^,/|;]+") do
+			local t = GD.Tower(part, nil) or GD.Trim(part)
+			if t ~= "" and #list < 10 then table.insert(list, t) end
+		end
+		return nil, { Loadout = list }
+	elseif key == "map" then return nil, { Map = GD.Trim(string.match(line, "^%a+%s*[:=]%s*(.+)$")) }
+	elseif key == "mode" or key == "difficulty" then return nil, { Mode = GD.Trim(string.match(line, "^%a+%s*[:=]%s*(.+)$")) }
+	end
+	local s = {}
+	-- numbering like "3." or "3)" at the start is just a list
+	line = string.gsub(line, "^%d+[%.%)]%s+", "")
+	-- the wave: "W5", "Wave 5", "[W5]", "(wave 5)", or "at wave 5" anywhere
+	local rest = line
+	local w, after = string.match(rest, "^[%[%(]?[Ww][Aa][Vv][Ee]%s*(%d+)[%]%)]?%s*[:%-%.]?%s*(.*)$")
+	if not w then w, after = string.match(rest, "^[%[%(]?[Ww]%s*(%d+)[%]%)]?%s*[:%-%.]?%s*(.*)$") end
+	if w then s.Wave, rest = tonumber(w), after end
+	if not s.Wave then
+		local lowr = string.lower(rest)
+		for _, pre in ipairs({ "at", "on", "by", "in", "before", "from" }) do
+			local a, b = string.find(lowr, "%f[%a]" .. pre .. "%s+wave%s*%d+")
+			if a then
+				s.Wave = tonumber(string.match(string.sub(lowr, a, b), "(%d+)$"))
+				rest = string.sub(rest, 1, a - 1) .. " " .. string.sub(rest, b + 1)
+				rest = GD.Trim((string.gsub(string.gsub(rest, "%(%s*%)", ""), "%s*,%s*$", "")))
+				break
+			end
+		end
+	end
+	-- a tip after a dash or a bar, or in brackets at the end (unless the brackets say which path or level)
+	rest = string.gsub(string.gsub(rest, "%s\226\128\147%s", " - "), "%s\226\128\148%s", " - ")
+	local main, tip = string.match(rest, "^(.-)%s+[%-|]%s+(.+)$")
+	if not main then
+		local m2, t2 = string.match(rest, "^(.-)%s*%(([^%(%)]+)%)%s*$")
+		local tl = string.lower(t2 or "")
+		if m2 and not string.find(tl, "path", 1, true) and not string.match(tl, "%d%s*[%-/|]%s*%d") then main, tip = m2, t2 end
+	end
+	if main and GD.Trim(main) ~= "" then rest, s.Tip = GD.Trim(main), GD.Trim(tip) end
+	-- what to do
+	local first, more = string.match(rest, "^(%S+)%s*(.*)$")
+	first = first and string.lower((string.gsub(first, "[:,%.]$", ""))) or ""
+	local kind = GD.VERBS[first]
+	if kind then
+		rest = more or ""
+	else
+		-- no verb: "2 Farms" or "Farm" means place, anything else is a note
+		local t = GD.TowerAtStart((string.gsub(rest, "^%d+%s*[xX]?%s*", "")), loadout)
+		kind = t and "place" or "note"
+	end
+	s.K = kind
+	if kind == "note" then
+		s.Text = rest ~= "" and rest or line
+		return s
+	end
+	-- how many: "2 Farms", "2x Farm", "Farm x2", "two farms", "all farms"
+	local count
+	local n1, r1 = string.match(rest, "^(%d+)%s*[xX]?%s+(.+)$")
+	if n1 then count, rest = tonumber(n1), r1 end
+	if not count then
+		local word, r2 = string.match(rest, "^(%a+)%s+(.+)$")
+		if word and GD.NUMBERS[string.lower(word)] then count, rest = GD.NUMBERS[string.lower(word)], r2
+		elseif word and string.lower(word) == "all" then s.All, rest = true, r2 end
+	end
+	local tower, tail = GD.TowerAtStart(rest, loadout)
+	if not count then
+		local n2 = string.match(tail or "", "^[xX]%s*(%d+)")
+		if n2 then count, tail = tonumber(n2), string.gsub(tail, "^[xX]%s*%d+%s*", "") end
+	end
+	s.Count = math.clamp(count or 1, 1, 50)
+	local problem
+	if tower then
+		s.Tower = tower
+	else
+		local guess = string.match(rest, "^([%w'%s]-)%s+[Tt][Oo]%s") or string.match(rest, "^(%S+)") or ""
+		guess = GD.Trim(guess)
+		if kind ~= "ability" then
+			s.Tower = guess ~= "" and guess or nil
+			problem = guess ~= "" and ("which tower is " .. guess .. "?") or "which tower?"
+		end
+		tail = rest
+	end
+	tail = GD.Trim(tail or "")
+	if kind == "upgrade" then
+		local low2 = string.gsub(string.lower(tail), "\194\183", "-")
+		local a, b = string.match(low2, "(%d+)%s*[%-/|·:]%s*(%d+)")
+		if a then
+			a, b = tonumber(a), tonumber(b)
+			if a > 0 and b > 0 then s.Levels = { a, b }
+			elseif b > 0 then s.Path, s.Level = 2, b
+			else s.Path, s.Level = 1, a end
+		else
+			local p = string.match(low2, "path%s*(%d)") or string.match(low2, "p(%d)")
+			if string.find(low2, "bottom", 1, true) or string.find(low2, "right", 1, true) or string.find(low2, "second", 1, true) then p = p or "2" end
+			local l = string.match(low2, "to%s*(%d+)") or string.match(low2, "lvl%s*(%d+)") or string.match(low2, "level%s*(%d+)")
+			if not l then
+				local nums = {}
+				for d in string.gmatch((string.gsub(low2, "path%s*%d", "")), "%d+") do table.insert(nums, d) end
+				l = nums[#nums]
+			end
+			s.Path = math.clamp(tonumber(p) or 1, 1, 2)
+			s.Level = tonumber(l)
+			if not s.Level then
+				s.Level = nil
+				problem = problem or "upgrade to which level? (like \"to 3\" or \"2-0\")"
+			end
+		end
+		if s.Level then s.Level = math.clamp(s.Level, 1, 20) end
+	elseif kind == "ability" then
+		if tail ~= "" then s.Text = tail end
+		if not s.Tower and not s.Text then s.Text = rest end
+	end
+	return s, nil, problem
+end
+-- all of a guide's text -> steps, meta, problems { { Line, Why } }
+function GD.Parse(text, loadout)
+	text = string.sub(tostring(text or ""), 1, GD.MAX_TEXT)
+	local steps, meta, problems = {}, {}, {}
+	local n = 0
+	for line in string.gmatch(text .. "\n", "([^\n]*)\n") do
+		n += 1
+		local ok, s, m, why = pcall(GD.ParseLine, line, meta.Loadout or loadout)
+		if not ok then
+			table.insert(problems, { Line = n, Why = "couldn't read this line" })
+		else
+			if m then
+				for k, v in pairs(m) do meta[k] = v end
+			end
+			if s and #steps < GD.MAX_STEPS then
+				s.Line = n
+				table.insert(steps, s)
+				if why then table.insert(problems, { Line = n, Why = why }) end
+			end
+		end
+	end
+	return steps, meta, problems
+end
+function GD.LevelText(s)
+	if s.Levels then return s.Levels[1] .. "-" .. s.Levels[2] end
+	if not s.Level then return "?" end
+	return s.Path == 2 and ("0-" .. s.Level) or (s.Level .. "-0")
+end
+function GD.Describe(s)
+	local n = (s.Count or 1) > 1 and (s.Count .. "× ") or ""
+	local t = tostring(s.Tower or "?")
+	if s.K == "place" then return "Place " .. n .. t end
+	if s.K == "upgrade" then return "Upgrade " .. (s.All and "all " or "") .. t .. " to " .. GD.LevelText(s) end
+	if s.K == "sell" then return "Sell " .. (s.All and "all " or n) .. t end
+	if s.K == "ability" then return "Use " .. (s.Tower and (t .. (s.Text and (": " .. s.Text) or "'s ability")) or tostring(s.Text or "an ability")) end
+	return tostring(s.Text or "")
+end
+-- saved guides
+function GD.Load()
+	if GD.Loaded then return end
+	GD.Loaded = true
+	if not (Store.Can and isfile(GD.File)) then return end
+	local ok, data = pcall(function() return S.HttpService:JSONDecode(readfile(GD.File)) end)
+	if ok and type(data) == "table" and type(data.Guides) == "table" then
+		for _, g in ipairs(data.Guides) do
+			if type(g) == "table" and type(g.Name) == "string" then
+				g.Text = type(g.Text) == "string" and g.Text or ""
+				g.Loadout = type(g.Loadout) == "table" and g.Loadout or {}
+				g.Id = type(g.Id) == "string" and g.Id or GD.NewId()
+				GD.Refresh(g)
+				table.insert(GD.List, g)
+			end
+		end
+	elseif not ok then
+		Con.Log("WARN", "couldn't read " .. GD.File .. ": " .. tostring(data))
+	end
+end
+function GD.Write()
+	if not Store.Can then return false end
+	local out = {}
+	for _, g in ipairs(GD.List) do
+		table.insert(out, { Id = g.Id, Name = g.Name, Map = g.Map or "", Mode = g.Mode or "", Loadout = g.Loadout or {}, Text = g.Text or "",
+			Created = g.Created, Updated = g.Updated, Imported = g.Imported })
+	end
+	local ok, err = pcall(function() writefile(GD.File, S.HttpService:JSONEncode({ Version = 1, Guides = out })) end)
+	if not ok then Con.Log("WARN", "couldn't save " .. GD.File .. ": " .. tostring(err)) end
+	return ok
+end
+function GD.NewId()
+	GD.IdN = (GD.IdN or 0) + 1
+	return string.format("g%x%x%x", os.time(), math.random(0, 0xfffff), GD.IdN)
+end
+-- re-read a guide's text: its steps, and the loadout / map / mode lines in it
+function GD.Refresh(g)
+	local steps, meta, problems = GD.Parse(g.Text, g.Loadout)
+	g.Steps, g.Problems = steps, problems
+	if meta.Loadout and #meta.Loadout > 0 then g.Loadout = meta.Loadout end
+	if meta.Map and meta.Map ~= "" then g.Map = SR.CanonMap(meta.Map) or meta.Map end
+	if meta.Mode and meta.Mode ~= "" then g.Mode = meta.Mode end
+	return g
+end
+function GD.New(name)
+	GD.Load()
+	local g = { Id = GD.NewId(), Name = name or "New guide", Map = "", Mode = "", Loadout = {}, Text = "", Created = os.date("%Y-%m-%d %H:%M") }
+	g.Updated = g.Created
+	GD.Refresh(g)
+	table.insert(GD.List, 1, g)
+	GD.Write()
+	return g
+end
+function GD.Save(g)
+	g.Name = string.sub(GD.Trim(g.Name), 1, 40)
+	if g.Name == "" then g.Name = "Guide" end
+	g.Text = string.sub(tostring(g.Text or ""), 1, GD.MAX_TEXT)
+	g.Updated = os.date("%Y-%m-%d %H:%M")
+	GD.Refresh(g)
+	GD.Write()
+	GD.Rev = (GD.Rev or 0) + 1
+end
+function GD.Delete(g)
+	if GD.Run and GD.Run.G == g then GD.End() end
+	local i = table.find(GD.List, g)
+	if i then table.remove(GD.List, i) GD.Write() end
+	GD.Rev = (GD.Rev or 0) + 1
+end
+function GD.Find(id)
+	GD.Load()
+	for _, g in ipairs(GD.List) do if g.Id == id then return g end end
+	return nil
+end
+-- which of the loadout towers you have equipped: list of { Name, Have }, missing count (nil if your loadout can't be read)
+function GD.LoadoutCheck(g)
+	local mine = AR.LoadoutFromSlots(LP)
+	local out, missing = {}, 0
+	for _, name in ipairs(g.Loadout or {}) do
+		local have = nil
+		if mine then
+			have = false
+			for _, m in ipairs(mine) do if GD.Same(m, name) then have = true break end end
+			if not have then missing += 1 end
+		end
+		table.insert(out, { Name = name, Have = have })
+	end
+	return out, mine and missing or nil
+end
+-- your towers right now, by type: { [key] = { Count, Levels = { {p1, p2}, ... } } }
+function GD.Mine()
+	local out = {}
+	for _, e in ipairs(Reg.List) do
+		if e.Mine and not e.Blocked then
+			local k = GD.Key(e.Name)
+			local t = out[k] or { Count = 0, Levels = {} }
+			t.Count += 1
+			table.insert(t.Levels, AR.ParseLevel(e.Level) or { 0, 0 })
+			out[k] = t
+		end
+	end
+	return out
+end
+-- is step i done, judging by your towers? (abilities and notes never are: you press Next)
+function GD.Done(g, i, mine)
+	local s = g.Steps[i]
+	if not s or not s.Tower then return false end
+	local k = GD.Key(s.Tower)
+	local have = mine[k] or { Count = 0, Levels = {} }
+	if s.K == "place" or s.K == "sell" then
+		-- how many of this tower you should have after this step
+		local want = 0
+		for j = 1, i do
+			local x = g.Steps[j]
+			if x.Tower and GD.Key(x.Tower) == k then
+				if x.K == "place" then want += x.Count or 1
+				elseif x.K == "sell" then want = x.All and 0 or math.max(0, want - (x.Count or 1)) end
+			end
+		end
+		if s.K == "place" then return have.Count >= want end
+		return have.Count <= want
+	elseif s.K == "upgrade" then
+		local function reached(lv)
+			if s.Levels then return (lv[1] or 0) >= s.Levels[1] and (lv[2] or 0) >= s.Levels[2] end
+			if not s.Level then return false end
+			return (lv[s.Path or 1] or 0) >= s.Level
+		end
+		local need = 0
+		if s.All then
+			need = have.Count
+		else
+			-- the n-th upgrade of this tower to this level wants n of them there
+			for j = 1, i do
+				local x = g.Steps[j]
+				if x.K == "upgrade" and x.Tower and GD.Key(x.Tower) == k and x.Path == s.Path and x.Level == s.Level
+					and ((x.Levels == nil) == (s.Levels == nil)) and (not s.Levels or (x.Levels[1] == s.Levels[1] and x.Levels[2] == s.Levels[2])) then
+					need += 1
+				end
+			end
+		end
+		local n = 0
+		for _, lv in ipairs(have.Levels) do if reached(lv) then n += 1 end end
+		return need > 0 and n >= need
+	end
+	return false
+end
+-- start following a guide. In the lobby it shows your loadout, and carries on in your next match
+function GD.Begin(g, at)
+	if not g or #g.Steps == 0 then return false, "this guide has no steps yet" end
+	GD.Run = { G = g, I = math.clamp(at or 1, 1, #g.Steps + 1), Manual = {}, Started = os.clock() }
+	GD.SaveRun()
+	Con.Log("INFO", "guide: " .. g.Name .. " (" .. #g.Steps .. " steps)")
+	return true
+end
+function GD.End()
+	GD.Run = nil
+	Cfg.GuideRun = false
+	pcall(Store.Save)
+end
+function GD.SaveRun()
+	local R = GD.Run
+	if not R then return end
+	Cfg.GuideRun = { Id = R.G.Id, I = R.I, At = os.time(), Job = game.JobId, Lobby = Live.Lobby and true or false }
+	pcall(Store.Save)
+end
+-- after a restart in the same match, or the match after you pressed Begin in the lobby
+function GD.Resume()
+	local r = Cfg.GuideRun
+	if type(r) ~= "table" or type(r.Id) ~= "string" then return false end
+	local g = GD.Find(r.Id)
+	local fresh = type(r.At) == "number" and os.time() - r.At < 20 * 60
+	if not g or not fresh then GD.End() return false end
+	local at = (r.Job == game.JobId and type(r.I) == "number") and r.I or 1
+	if r.Lobby and not Live.Lobby then at = 1 end
+	GD.Begin(g, at)
+	return true
+end
+function GD.Next()
+	local R = GD.Run
+	if not R then return end
+	if R.I <= #R.G.Steps then R.Manual[R.I] = true R.I += 1 end
+	R.Hold = nil
+	R.Rev = (R.Rev or 0) + 1
+	GD.SaveRun()
+end
+function GD.Back()
+	local R = GD.Run
+	if not R or R.I <= 1 then return end
+	R.I -= 1
+	R.Manual[R.I] = nil
+	R.Hold = R.I   -- stay on it even if it looks done, until Next
+	R.Rev = (R.Rev or 0) + 1
+	GD.SaveRun()
+end
+-- every tick: move past steps that are done
+function GD.Step()
+	local R = GD.Run
+	if not R or Live.Lobby then return nil end
+	local g = R.G
+	local moved = 0
+	local mine = GD.Mine()
+	while R.I <= #g.Steps and R.Hold ~= R.I and (R.Manual[R.I] or GD.Done(g, R.I, mine)) do
+		R.I += 1
+		moved += 1
+	end
+	if moved > 0 then
+		R.Rev = (R.Rev or 0) + 1
+		R.MovedAt = os.clock()
+		GD.SaveRun()
+	end
+	return moved
+end
+-- a saved macro as a guide: its towers become the loadout, its steps the lines
+function GD.FromMacro(rec)
+	local loadout, seen, lines = {}, {}, {}
+	local levels = {}   -- [place step] = { p1, p2 }
+	local last
+	local function w(s) return type(s.Wave) == "number" and ("W" .. s.Wave .. " ") or "" end
+	for _, s in ipairs(rec.Steps or {}) do
+		if s.K == "place" then
+			local t = tostring(s.Tower)
+			if not seen[GD.Key(t)] and #loadout < 6 then seen[GD.Key(t)] = true table.insert(loadout, t) end
+			levels[s.I] = { 0, 0 }
+			-- two of the same tower in a row in the same wave: "place 2 Farm"
+			if last and last.K == "place" and last.Tower == t and last.Wave == s.Wave then
+				last.Count += 1
+				lines[#lines] = w(s) .. "place " .. last.Count .. " " .. t
+			else
+				last = { K = "place", Tower = t, Wave = s.Wave, Count = 1 }
+				table.insert(lines, w(s) .. "place " .. t)
+			end
+		elseif s.K == "upgrade" then
+			local p = rec.Steps[s.Ref]
+			local lv = levels[s.Ref]
+			if p and lv then
+				local path = s.Path == 2 and 2 or 1
+				lv[path] += 1
+				local text = w(s) .. "upgrade " .. tostring(p.Tower) .. " to " .. lv[1] .. "-" .. lv[2]
+				-- the same tower again straight after: just the new level
+				if last and last.K == "upgrade" and last.Ref == s.Ref and last.Wave == s.Wave then
+					lines[#lines] = text
+				else
+					table.insert(lines, text)
+				end
+				last = { K = "upgrade", Ref = s.Ref, Wave = s.Wave }
+			end
+		elseif s.K == "sell" then
+			local p = rec.Steps[s.Ref]
+			if p then table.insert(lines, w(s) .. "sell " .. tostring(p.Tower)) end
+			last = nil
+		end
+	end
+	GD.Load()
+	local g = { Id = GD.NewId(), Name = string.sub(tostring(rec.Name or "Macro"), 1, 40), Map = (rec.Map and rec.Map ~= SR.UNKNOWN) and rec.Map or "", Mode = "",
+		Loadout = loadout, Text = table.concat(lines, "\n"), Created = os.date("%Y-%m-%d %H:%M") }
+	g.Updated = g.Created
+	GD.Refresh(g)
+	table.insert(GD.List, 1, g)
+	GD.Write()
+	GD.Rev = (GD.Rev or 0) + 1
+	return g
+end
+-- share codes, like macros
+function GD.Export(g)
+	local data = { v = 1, n = g.Name, m = g.Map or "", o = g.Mode or "", l = g.Loadout or {}, t = g.Text or "" }
+	return GD.CODE_PREFIX .. SR.B64(S.HttpService:JSONEncode(data))
+end
+function GD.Import(code)
+	code = tostring(code or "")
+	local at = string.find(code, GD.CODE_PREFIX, 1, true)
+	if not at then return nil, "that isn't an Eleven guide code (they start with " .. GD.CODE_PREFIX .. ")" end
+	local raw = SR.UnB64((string.gsub(string.sub(code, at + #GD.CODE_PREFIX), "%s", "")))
+	if not raw then return nil, "the code is damaged (was all of it copied?)" end
+	local ok, data = pcall(function() return S.HttpService:JSONDecode(raw) end)
+	if not ok or type(data) ~= "table" then return nil, "the code is damaged (was all of it copied?)" end
+	if data.v ~= 1 then return nil, "this code is from a newer Eleven - update Eleven first" end
+	local function text(v, max)
+		if type(v) ~= "string" then return "" end
+		return string.sub((string.gsub(v, "[%z\1-\9\11-\31]", "")), 1, max)
+	end
+	local g = { Id = GD.NewId(), Name = text(data.n, 40), Map = text(data.m, 40), Mode = text(data.o, 30), Loadout = {}, Text = text(data.t, GD.MAX_TEXT),
+		Created = os.date("%Y-%m-%d %H:%M"), Imported = true }
+	if g.Name == "" then g.Name = "Imported guide" end
+	if type(data.l) == "table" then
+		for _, n in ipairs(data.l) do
+			if type(n) == "string" and #g.Loadout < 10 then table.insert(g.Loadout, text(n, 40)) end
+		end
+	end
+	g.Updated = g.Created
+	GD.Refresh(g)
+	if #g.Steps == 0 then return nil, "the code has no steps" end
+	GD.Load()
+	table.insert(GD.List, 1, g)
+	GD.Write()
+	GD.Rev = (GD.Rev or 0) + 1
+	return g
 end
 
 --// ----------------------------------------------------------
@@ -6358,14 +6900,15 @@ function App.Own(o)
 end
 App.Host = App.Parent()
 do
-	local OLD = { Eleven = 1, ElevenLobby = 1, ElevenHud = 1, ElevenToasts = 1, ElevenWorld = 1, ElevenTag = 1, PrismHolo = 1, PrismHoloWorld = 1, PrismTag = 1, PrismHUD = 1 }
+	local OLD = { Eleven = 1, ElevenLobby = 1, ElevenHud = 1, ElevenToasts = 1, ElevenGuide = 1, ElevenWorld = 1, ElevenTag = 1, PrismHolo = 1, PrismHoloWorld = 1, PrismTag = 1, PrismHUD = 1 }
 	for _, old in ipairs(App.Host:GetChildren()) do if OLD[old.Name] then pcall(function() old:Destroy() end) end end
 end
 App.Root = U.New("ScreenGui", { Name = "Eleven", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 60 })
 App.ToastGui = U.New("ScreenGui", { Name = "ElevenToasts", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 62 })
 App.Hud = U.New("ScreenGui", { Name = "ElevenHud", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 59, Enabled = false })
+App.GuideGui = U.New("ScreenGui", { Name = "ElevenGuide", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 61, Enabled = false })
 App.World = U.New("Folder", { Name = "ElevenWorld" })
-App.Guis = { App.Root, App.ToastGui, App.Hud }
+App.Guis = { App.Root, App.ToastGui, App.Hud, App.GuideGui }
 App.Tags, App.Lights, App.LightSeen, App.Rows, App.Pages, App.Nav = {}, {}, {}, {}, {}, {}
 App.Visible, App.Mode, App.Frame, App.Query = true, nil, 0, ""
 App.SIZES = { { 920, 580 }, { 1140, 700 } }
@@ -6820,6 +7363,7 @@ function App.ICONS.replace(b) return { iconPart(b, 1.5, 1.5, 13, 13, UDim.new(1,
 function App.ICONS.abilities(b) return { iconPart(b, 0.5, 0.5, 15, 15, UDim.new(1, 0), 1.5), iconPart(b, 4.5, 4.5, 7, 7, UDim.new(1, 0)) } end
 function App.ICONS.upgrades(b) return { iconPart(b, 0.75, 0.75, 14.5, 14.5, 4, 1.5), iconPart(b, 7, 3.5, 2, 9, 1), iconPart(b, 3.5, 7, 9, 2, 1) } end
 function App.ICONS.strategy(b) return { iconPart(b, 0, 0.5, 6, 6, UDim.new(1, 0)), iconPart(b, 8.5, 2.5, 7.5, 2, 1), iconPart(b, 0, 9, 16, 2, 1), iconPart(b, 0, 13.5, 11, 2, 1) } end
+function App.ICONS.guides(b) return { iconPart(b, 1.5, 0.75, 13, 14.5, 3, 1.5), iconPart(b, 4.5, 4.5, 7, 1.5, 1), iconPart(b, 4.5, 7.5, 7, 1.5, 1), iconPart(b, 4.5, 10.5, 4, 1.5, 1) } end
 function App.ICONS.join(b)
 	return { iconPart(b, 0.5, 0.5, 15, 15, UDim.new(1, 0), 1.5), iconPart(b, 6, 4.5, 1.5, 7, 0), iconPart(b, 7.5, 5.5, 1.5, 5, 0), iconPart(b, 9, 6.5, 1.5, 3, 0) }
 end
@@ -7026,14 +7570,14 @@ function App.TagPill(parent, text, x, y, z)
 end
 App.NAV = {
 	{ "Overview", "overview", "General" }, { "Towers", "towers" }, { "Loadout", "loadout" },
-	{ "Auto-replace", "replace", "Automation" }, { "Abilities", "abilities" }, { "Upgrades", "upgrades" }, { "Strategy", "strategy", nil, "BETA" },
-	{ "Match", "match", "Match" }, { "Players", "players" },
+	{ "Auto-replace", "replace", "Automation" }, { "Abilities", "abilities" }, { "Upgrades", "upgrades" }, { "Macro", "strategy", nil, "BETA" },
+	{ "Match", "match", "Match" }, { "Guides", "guides", nil, "NEW" }, { "Players", "players" },
 	{ "Settings", "settings", "Eleven" }, { "About", "about" },
 }
 if Live.Lobby then
 	-- the lobby has no towers or waves: just what's useful before a match
 	App.NAV = {
-		{ "Auto join", "join", "Lobby", "BETA" }, { "Strategy", "strategy", nil, "BETA" },
+		{ "Auto join", "join", "Lobby", "BETA" }, { "Macro", "strategy", nil, "BETA" }, { "Guides", "guides", nil, "NEW" },
 		{ "Profiles", "profiles", "Eleven" }, { "Settings", "settings" }, { "About", "about" },
 	}
 end
@@ -7041,7 +7585,7 @@ end
 App.SubPage = {}
 if not Live.Lobby then App.SubPage.Profiles = "Settings" end
 App.NavList = U.Frame({ Parent = App.Side, Position = UDim2.fromOffset(10, 104), Size = UDim2.new(1, -20, 1, -180), ClipsDescendants = true })
-App.NavSel = U.Frame({ Parent = App.NavList, BackgroundColor3 = T.Accent, BackgroundTransparency = 0.84, Size = UDim2.new(1, 0, 0, 26), ZIndex = 1 })
+App.NavSel = U.Frame({ Parent = App.NavList, BackgroundColor3 = T.Accent, BackgroundTransparency = 0.84, Size = UDim2.new(1, 0, 0, 24), ZIndex = 1 })
 U.Corner(8).Parent = App.NavSel
 Theme.Bind(App.NavSel, "BackgroundColor3", function() return T.Accent end)
 do
@@ -7053,14 +7597,14 @@ do
 		local name, icon, group = spec[1], spec[2], spec[3]
 		if group then
 			if i > 1 then y += 5 end
-			U.Text({ Parent = App.NavList, Text = string.upper(group), Font = T.Bold, TextSize = 10, TextColor3 = T.Muted, Position = UDim2.fromOffset(10, y), Size = UDim2.new(1, -20, 0, 16), ZIndex = 2 })
-			y += 18
+			U.Text({ Parent = App.NavList, Text = string.upper(group), Font = T.Bold, TextSize = 10, TextColor3 = T.Muted, Position = UDim2.fromOffset(10, y), Size = UDim2.new(1, -20, 0, 14), ZIndex = 2 })
+			y += 16
 		end
-		local b = U.Text({ Class = "TextButton", Parent = App.NavList, Text = "", BackgroundColor3 = T.White, BackgroundTransparency = 1, Position = UDim2.fromOffset(0, y), Size = UDim2.new(1, 0, 0, 26), ZIndex = 2 })
+		local b = U.Text({ Class = "TextButton", Parent = App.NavList, Text = "", BackgroundColor3 = T.White, BackgroundTransparency = 1, Position = UDim2.fromOffset(0, y), Size = UDim2.new(1, 0, 0, 24), ZIndex = 2 })
 		U.Corner(8).Parent = b
 		local _, setIcon = App.Icon(icon, b, { Position = UDim2.new(0, 11, 0.5, -8), ZIndex = 3 })
 		local label = U.Text({ Parent = b, Text = name, Font = T.Font, TextSize = 13, TextColor3 = T.Sub, Position = UDim2.fromOffset(36, 0), Size = UDim2.new(1, -84, 1, 0), ZIndex = 3 })
-		if spec[4] then App.TagPill(b, spec[4], 36 + U.TextWidth(name, 13, T.Bold) + 6, 13, 3) end
+		if spec[4] then App.TagPill(b, spec[4], 36 + U.TextWidth(name, 13, T.Bold) + 6, 12, 3) end
 		local badge = U.Text({
 			Parent = b, Text = "", Font = T.Bold, TextSize = 11, TextColor3 = T.Sub, TextXAlignment = Enum.TextXAlignment.Center,
 			BackgroundColor3 = T.White, BackgroundTransparency = 0.92, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0),
@@ -7075,7 +7619,7 @@ do
 		b.MouseEnter:Connect(function() item.Hover = true App.PaintNav() end)
 		b.MouseLeave:Connect(function() item.Hover = false App.PaintNav() end)
 		b.MouseButton1Click:Connect(function() App.Go(name) end)
-		y += 28
+		y += 26
 	end
 	App.NavHeight = y
 end
@@ -7147,6 +7691,7 @@ function App.ScrollPage(name, title, sub)
 	return p
 end
 function App.Go(name)
+	if name == "Strategy" then name = "Macro" end   -- the page's old name
 	if not (App.Pages[name] and (App.Nav[name] or App.SubPage[name])) then name = App.NAV[1][1] end
 	local changed = Cfg.Page ~= name
 	Cfg.Page = name
@@ -8216,8 +8761,8 @@ end
 --// ==========================================================
 --// PAGE: STRATEGY (recorder)
 --// ==========================================================
-App.PSR = App.ScrollPage("Strategy", "Strategy", "Record a match, then play it back.")
-App.TagPill(App.PSR.Bar, "BETA", 22 + U.TextWidth("Strategy", 19, T.Black) + 8, 24, 2)
+App.PSR = App.ScrollPage("Macro", "Macro", "Record a match, then play it back.")
+App.TagPill(App.PSR.Bar, "BETA", 22 + U.TextWidth("Macro", 19, T.Black) + 8, 24, 2)
 do
 	local sc = App.PSR.Scroll
 	local hero = U.Panel(sc, 1, 10)
@@ -8236,26 +8781,26 @@ do
 		SR.Play = nil
 		local have = SR.Start()
 		App.Flash(have and have > 0 and ("Recording. Your " .. U.Plural(have, "tower") .. " already placed are the first steps.") or "Recording. Place, upgrade and sell as usual.", T.Bad)
-		pcall(App.PageUpdate.Strategy)
+		pcall(App.PageUpdate.Macro)
 	end, 90, 2)
 	App.SRStop = U.Button(right, "Stop", "danger", function()
 		local rec = SR.Stop(App.SRName.Text)
 		App.SRName.Text = ""
 		App.SRSavedSig = nil
 		App.Flash(rec and ("Saved " .. rec.Name .. " (" .. U.Plural(#rec.Steps, "step") .. ")") or "Nothing was recorded", rec and T.Good or T.Sub)
-		pcall(App.PageUpdate.Strategy)
+		pcall(App.PageUpdate.Macro)
 	end, 90, 3)
 	App.SRStop.Visible = false
 	-- while a replay runs
 	App.SRPause = U.Button(right, "Pause", nil, function()
 		local P = SR.Play
 		if P and P.State == "paused" then SR.Resume() else SR.Pause() end
-		pcall(App.PageUpdate.Strategy)
+		pcall(App.PageUpdate.Macro)
 	end, 90, 4)
 	App.SRHalt = U.Button(right, "Stop replay", "danger", function()
 		SR.Halt()
 		App.Flash("Replay stopped", T.Sub)
-		pcall(App.PageUpdate.Strategy)
+		pcall(App.PageUpdate.Macro)
 	end, 110, 5)
 	App.SRPause.Visible, App.SRHalt.Visible = false, false
 	App.SRBarSet, App.SRBar = U.Progress(hero, { LayoutOrder = 2 })
@@ -8303,7 +8848,7 @@ do
 		else
 			App.Flash("Map name cleared. Eleven looks for it by itself again.", T.Sub)
 		end
-		pcall(App.PageUpdate.Strategy)
+		pcall(App.PageUpdate.Macro)
 	end)
 	mrow.Visible = not Live.Lobby
 	local cur = U.Panel(sc, 2, 4)
@@ -8312,23 +8857,23 @@ do
 	App.SRSteps = U.Frame({ Parent = cur, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 })
 	U.List(Enum.FillDirection.Vertical, 2).Parent = App.SRSteps
 	local saved = U.Panel(sc, 3, 4)
-	U.Section(saved, "Saved strategies", 0)
+	U.Section(saved, "Saved macros", 0)
 	App.OptionSwitch(saved, "Follow the waves", "On: no step before the wave it was recorded in. Off: every step as soon as you can afford it.", "ReplayWaves", 1)
 	App.SRSaved = U.Frame({ Parent = saved, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
 	U.List(Enum.FillDirection.Vertical, 4).Parent = App.SRSaved
 	-- import a friend's code
 	local imp = U.Frame({ Parent = saved, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 3 })
-	App.SRCode = U.Field(imp, "Paste a strategy code from a friend", 200, 1)
+	App.SRCode = U.Field(imp, "Paste a macro code from a friend", 200, 1)
 	App.SRCode.Size = UDim2.new(1, -100, 0, 30)
 	local function doImport()
 		local code = App.SRCode.Text
-		if string.gsub(code, "%s", "") == "" then App.Flash("Paste a strategy code first", T.Warn) return end
+		if string.gsub(code, "%s", "") == "" then App.Flash("Paste a macro code first", T.Warn) return end
 		local rec, why = SR.Import(code)
 		if not rec then App.Flash("Couldn't import: " .. tostring(why), T.Warn) return end
 		App.SRCode.Text = ""
 		App.SRSavedSig = nil
 		App.Flash("Imported " .. rec.Name .. " (" .. U.Plural(#rec.Steps, "step") .. ")", T.Good)
-		pcall(App.PageUpdate.Strategy)
+		pcall(App.PageUpdate.Macro)
 	end
 	local ib = U.Button(imp, "Import", "primary", doImport, 90)
 	ib.AnchorPoint = Vector2.new(1, 0)
@@ -8390,7 +8935,7 @@ function App.SRRenderSteps()
 		for i = #rec.Steps, math.max(1, #rec.Steps - 39), -1 do App.SRStepRow(App.SRSteps, rec, rec.Steps[i], #rec.Steps - i + 1) end
 	end
 end
-App.PageUpdate.Strategy = function()
+App.PageUpdate.Macro = function()
 	local rec, P = SR.Rec, SR.Play
 	local playing = SR.Playing()
 	App.SRRec.Visible = not SR.Recording and not playing
@@ -8460,21 +9005,21 @@ App.PageUpdate.Strategy = function()
 		App.SRSavedSig = sig
 		for _, c in ipairs(App.SRSaved:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
 		if #SR.Saved == 0 then
-			U.Empty(App.SRSaved, "No saved strategies", "Record a match and it's saved here.", 1, 80)
+			U.Empty(App.SRSaved, "No saved macros", "Record a match and it's saved here.", 1, 80)
 		end
 		for i, r in ipairs(SR.Saved) do
 			local row = U.Frame({ Parent = App.SRSaved, BackgroundColor3 = T.Raised, BackgroundTransparency = 0.5, Size = UDim2.new(1, 0, 0, 48), LayoutOrder = i })
 			U.Corner(10).Parent = row
-			local w = r.Auto and 326 or 262
+			local w = r.Auto and 390 or 326
 			U.Text({ Parent = row, Text = r.Name .. (r.Imported and "  ·  imported" or "") .. (r.Auto and "  ·  recorded by itself" or "") .. (r.Unfinished and "  ·  unfinished" or ""), Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(12, 7), Size = UDim2.new(1, -w, 0, 17), TextTruncate = Enum.TextTruncate.AtEnd })
 			if r.Auto then
 				local keepB = U.Button(row, "Keep", "ghost", function()
 					SR.Keep(r)
 					App.SRSavedSig = nil
 					App.Flash("Keeping " .. r.Name .. " for good", T.Good)
-					pcall(App.PageUpdate.Strategy)
+					pcall(App.PageUpdate.Macro)
 				end, 56, nil)
-				keepB.Position = UDim2.new(1, -296, 0.5, -15)
+				keepB.Position = UDim2.new(1, -368, 0.5, -15)
 			end
 			local places, ups, sells = 0, 0, 0
 			for _, s in ipairs(r.Steps) do
@@ -8502,7 +9047,7 @@ App.PageUpdate.Strategy = function()
 						App.Flash(r.Name .. " is now on " .. name, T.Good)
 					end
 					App.SRSavedSig = nil
-					pcall(App.PageUpdate.Strategy)
+					pcall(App.PageUpdate.Macro)
 				end)
 				pcall(function() box:CaptureFocus() end)
 			end)
@@ -8518,15 +9063,24 @@ App.PageUpdate.Strategy = function()
 				local ok, why = SR.Begin(r)
 				if not ok then App.Flash("Can't replay: " .. tostring(why), T.Warn) return end
 				App.Flash("Replaying " .. r.Name, T.Good)
-				pcall(App.PageUpdate.Strategy)
+				pcall(App.PageUpdate.Macro)
 			end, 64, nil)
-			play.Position = UDim2.new(1, -232, 0.5, -15)
+			play.Position = UDim2.new(1, -304, 0.5, -15)
+			local guide = U.Button(row, "Guide", nil, function()
+				local okG, g = pcall(GD.FromMacro, r)
+				if not okG or not g then App.Flash("Couldn't make a guide: " .. tostring(g), T.Warn) return end
+				App.GDSig = nil
+				App.Go("Guides")
+				pcall(App.EditGuide, g)
+				App.Flash("Made the guide " .. g.Name .. " from this macro (" .. U.Plural(#g.Steps, "step") .. "). Add tips, then Save.", T.Good)
+			end, 64, nil)
+			guide.Position = UDim2.new(1, -232, 0.5, -15)
 			local share = U.Button(row, "Share", nil, function()
 				local ok, code = pcall(SR.Export, r)
 				if not ok then App.Flash("Couldn't make a code: " .. tostring(code), T.Warn) return end
 				local f = (typeof(setclipboard) == "function" and setclipboard) or (typeof(toclipboard) == "function" and toclipboard)
 				if f and pcall(f, code) then
-					App.Flash("Code for " .. r.Name .. " copied. Send it to a friend; they paste it under Saved strategies.", T.Good)
+					App.Flash("Code for " .. r.Name .. " copied. Send it to a friend; they paste it under Saved macros.", T.Good)
 				else
 					-- no clipboard: put it in the box so it can be selected and copied by hand
 					App.SRCode.Text = code
@@ -8545,10 +9099,312 @@ App.PageUpdate.Strategy = function()
 				SR.Delete(r)
 				App.SRSavedSig = nil
 				App.Flash("Deleted " .. r.Name, T.Sub)
-				pcall(App.PageUpdate.Strategy)
+				pcall(App.PageUpdate.Macro)
 			end, 76, nil)
 			del.Position = UDim2.new(1, -88, 0.5, -15)
 		end
+	end
+end
+
+--// ==========================================================
+--// PAGE: GUIDES  (strats you play yourself)
+--// ==========================================================
+App.PGD = App.ScrollPage("Guides", "Guides", "Strats you play yourself, step by step.")
+App.TagPill(App.PGD.Bar, "NEW", 22 + U.TextWidth("Guides", 19, T.Black) + 8, 24, 2)
+App.GD_HELP = "One step per line. W5 is the wave. Put a tip after a dash.\n"
+	.. "W1 place Farm - near the start\nW3 upgrade Farm to 2\nW6 place 2 Snipers\nW12 sell Sniper\nW15 use Commander\nnote: save up for the boss"
+do
+	local sc = App.PGD.Scroll
+	-- your guides
+	local list = U.Panel(sc, 1, 10)
+	local _, slot = U.Section(list, "Your guides", 0, true)
+	U.Button(slot, "New guide", "primary", function()
+		local g = GD.New("New guide")
+		App.GDSig = nil
+		App.EditGuide(g)
+		App.Flash("New guide. Name it, add its loadout and write the steps.", T.Good)
+	end, 100, 2)
+	App.GDList = U.Frame({ Parent = list, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 })
+	U.List(Enum.FillDirection.Vertical, 6).Parent = App.GDList
+	local imp = U.Frame({ Parent = list, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 2 })
+	App.GDCode = U.Field(imp, "Paste a guide code from a friend", 200, 1)
+	App.GDCode.Size = UDim2.new(1, -100, 0, 30)
+	local ib = U.Button(imp, "Import", "primary", function()
+		local code = App.GDCode.Text
+		if string.gsub(code, "%s", "") == "" then App.Flash("Paste a guide code first", T.Warn) return end
+		local g, why = GD.Import(code)
+		if not g then App.Flash("Couldn't import: " .. tostring(why), T.Warn) return end
+		App.GDCode.Text = ""
+		App.GDSig = nil
+		App.Flash("Imported " .. g.Name .. " (" .. U.Plural(#g.Steps, "step") .. ")", T.Good)
+		pcall(App.PageUpdate.Guides)
+	end, 90)
+	ib.AnchorPoint = Vector2.new(1, 0)
+	ib.Position = UDim2.fromScale(1, 0)
+	U.Text({ Parent = list, Text = "Begin opens a small window that shows the step to do now and what's next. Begin in the lobby to check your loadout; the guide carries on in your match.",
+		Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 3 })
+
+	-- editing one
+	local ed = U.Panel(sc, 2, 10)
+	ed.Visible = false
+	App.GDEditor = ed
+	local _, eslot = U.Section(ed, "Edit guide", 0, true)
+	App.GDClose = U.Button(eslot, "Close", nil, function() App.CloseGuideEditor() end, 70, 1)
+	App.GDSave = U.Button(eslot, "Save", "primary", function() App.SaveGuide(true) end, 70, 2)
+	local _, nslot = U.OptionRow(ed, "Name", nil, 1, 280)
+	App.GDName = U.Field(nslot, "Name of the strat", 280)
+	local _, mslot = U.OptionRow(ed, "Map", nil, 2, 280)
+	App.GDMap = U.Field(mslot, "Which map (optional)", 280)
+	local _, oslot = U.OptionRow(ed, "Mode", nil, 3, 280)
+	App.GDMode = U.Field(oslot, "Easy, Elite, Expert... (optional)", 280)
+	local _, lslot = U.OptionRow(ed, "Loadout", "The towers it needs. Type one and press Enter.", 4, 290)
+	App.GDAddTower = U.Field(lslot, "Add a tower", 180, 1)
+	U.Button(lslot, "Use mine", nil, function()
+		local mine = AR.LoadoutFromSlots(LP)
+		if not mine or #mine == 0 then App.Flash("Couldn't read your loadout here", T.Warn) return end
+		App.GDEdit.Loadout = table.clone(mine)
+		App.GDDirty = true
+		App.RenderGuideLoadout()
+		App.Flash("Loadout set to yours: " .. table.concat(mine, ", "), T.Good)
+	end, 100, 2)
+	App.GDAddTower.FocusLost:Connect(function(enter)
+		local g = App.GDEdit
+		if not (enter and g) then return end
+		local typed = GD.Trim(App.GDAddTower.Text)
+		App.GDAddTower.Text = ""
+		if typed == "" then return end
+		local t = GD.Tower(typed, AR.LoadoutFromSlots(LP)) or typed
+		for _, n in ipairs(g.Loadout) do if GD.Same(n, t) then App.Flash(t .. " is already in it", T.Sub) return end end
+		if #g.Loadout >= 10 then App.Flash("That's the most towers a loadout can have", T.Warn) return end
+		table.insert(g.Loadout, t)
+		App.GDDirty = true
+		App.RenderGuideLoadout()
+		pcall(function() App.GDAddTower:CaptureFocus() end)
+	end)
+	App.GDLoad = U.Frame({ Parent = ed, Size = UDim2.new(1, 0, 0, 58), LayoutOrder = 5 })
+	U.List(Enum.FillDirection.Horizontal, 8, nil, Enum.VerticalAlignment.Top).Parent = App.GDLoad
+	U.Divider(ed, 6)
+	U.Section(ed, "Steps", 7)
+	U.Text({ Parent = ed, Text = "One step per line, like W5 place Farm. Words that work: place, upgrade (to 2, or 2-0), sell, use, note. A tip goes after a dash.",
+		Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 8 })
+	App.GDText = U.New("TextBox", {
+		Parent = ed, Text = "", PlaceholderText = App.GD_HELP, PlaceholderColor3 = T.Muted, Font = T.Mono or T.Regular, TextSize = 13, TextColor3 = T.Text,
+		TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, MultiLine = true, ClearTextOnFocus = false, TextWrapped = false,
+		BackgroundColor3 = T.Raised, BackgroundTransparency = 0, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 200), ClipsDescendants = true, LayoutOrder = 9,
+	}, { U.Corner(8), U.Pad(10, 12, 10, 12) })
+	App.GDText:GetPropertyChangedSignal("Text"):Connect(function()
+		if App.GDFilling then return end
+		App.GDDirty = true
+		App.GDParseAt = os.clock() + 0.4
+	end)
+	U.Section(ed, "What Eleven read", 10)
+	App.GDPrev = U.Frame({ Parent = ed, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 11 })
+	U.List(Enum.FillDirection.Vertical, 2).Parent = App.GDPrev
+end
+-- the loadout chips in the editor: click one to take it out
+function App.RenderGuideLoadout()
+	for _, c in ipairs(App.GDLoad:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
+	local g = App.GDEdit
+	if not g then return end
+	local mine = AR.LoadoutFromSlots(LP)
+	if #g.Loadout == 0 then
+		U.Text({ Parent = App.GDLoad, Text = "No towers yet. Type one above, or press Use mine.", Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, Size = UDim2.fromOffset(400, 20) })
+		return
+	end
+	for i, name in ipairs(g.Loadout) do
+		local have = true
+		if mine then
+			have = false
+			for _, m in ipairs(mine) do if GD.Same(m, name) then have = true break end end
+		end
+		local b = U.Text({ Class = "TextButton", Parent = App.GDLoad, Text = "", Size = UDim2.fromOffset(62, 58), LayoutOrder = i })
+		App.TowerIcon(b, name, 36, { Position = UDim2.fromOffset(13, 0) })
+		U.Text({ Parent = b, Text = name, Font = T.Regular, TextSize = 10, TextColor3 = have and T.Sub or T.Warn, TextXAlignment = Enum.TextXAlignment.Center,
+			Position = UDim2.fromOffset(0, 40), Size = UDim2.new(1, 0, 0, 14), TextTruncate = Enum.TextTruncate.AtEnd })
+		b.MouseButton1Click:Connect(function()
+			table.remove(g.Loadout, i)
+			App.GDDirty = true
+			App.RenderGuideLoadout()
+			App.Flash("Took " .. name .. " out of the loadout", T.Sub)
+		end)
+	end
+end
+-- the steps as Eleven reads them, under the text
+function App.RenderGuidePreview()
+	for _, c in ipairs(App.GDPrev:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
+	local g = App.GDEdit
+	if not g then return end
+	local steps, meta, problems = GD.Parse(App.GDText.Text, g.Loadout)
+	App.GDMeta = meta
+	local bad = {}
+	for _, p in ipairs(problems) do bad[p.Line] = p.Why end
+	if #steps == 0 then
+		U.Text({ Parent = App.GDPrev, Text = "Nothing yet. Steps you write above show up here as Eleven reads them.", Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, Size = UDim2.new(1, 0, 0, 20) })
+		return
+	end
+	for i, s in ipairs(steps) do
+		if i > 80 then
+			U.Text({ Parent = App.GDPrev, Text = "and " .. (#steps - 80) .. " more", Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, Size = UDim2.new(1, 0, 0, 18), LayoutOrder = i })
+			break
+		end
+		local r = U.Frame({ Parent = App.GDPrev, BackgroundColor3 = T.Raised, BackgroundTransparency = 0.6, Size = UDim2.new(1, 0, 0, 28), LayoutOrder = i })
+		U.Corner(7).Parent = r
+		U.Text({ Parent = r, Text = "#" .. i, Font = T.Bold, TextSize = 12, TextColor3 = T.Muted, Position = UDim2.fromOffset(10, 0), Size = UDim2.new(0, 34, 1, 0) })
+		U.Text({ Parent = r, Text = s.Wave and ("W" .. s.Wave) or "", Font = T.Bold, TextSize = 12, TextColor3 = T.AccentHi, Position = UDim2.fromOffset(44, 0), Size = UDim2.new(0, 40, 1, 0) })
+		if s.Tower then App.TowerIcon(r, s.Tower, 20, { Position = UDim2.fromOffset(84, 4) }) end
+		local col = s.K == "place" and T.Good or (s.K == "sell" and T.Bad or (s.K == "note" and T.Sub or T.AccentHi))
+		local why = bad[s.Line]
+		U.Text({ Parent = r, Text = GD.Describe(s) .. (s.Tip and ("  ·  " .. s.Tip) or "") .. (why and ("   line " .. s.Line .. ": " .. why) or ""),
+			Font = T.Font, TextSize = 12, TextColor3 = why and T.Warn or col, Position = UDim2.fromOffset(112, 0), Size = UDim2.new(1, -122, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd })
+	end
+end
+function App.EditGuide(g)
+	App.GDEdit, App.GDDirty, App.GDCloseArmed = g, false, 0
+	App.GDFilling = true
+	App.GDName.Text = g.Name or ""
+	App.GDMap.Text = g.Map or ""
+	App.GDMode.Text = g.Mode or ""
+	App.GDText.Text = g.Text or ""
+	App.GDFilling = false
+	App.GDEditor.Visible = true
+	App.RenderGuideLoadout()
+	App.RenderGuidePreview()
+	App.GDSig = nil
+	pcall(App.PageUpdate.Guides)
+	-- scroll down to the editor
+	task.defer(function() pcall(function() App.PGD.Scroll.CanvasPosition = Vector2.new(0, App.GDEditor.AbsolutePosition.Y - App.PGD.Scroll.AbsolutePosition.Y + App.PGD.Scroll.CanvasPosition.Y - 10) end) end)
+end
+function App.SaveGuide(flash)
+	local g = App.GDEdit
+	if not g then return end
+	g.Name = App.GDName.Text
+	g.Map = SR.CanonMap(App.GDMap.Text) or ""
+	g.Mode = GD.Trim(App.GDMode.Text)
+	g.Text = App.GDText.Text
+	GD.Save(g)
+	App.GDDirty = false
+	-- loadout / map / mode lines in the text fill in the boxes
+	App.GDFilling = true
+	App.GDName.Text, App.GDMap.Text, App.GDMode.Text = g.Name, g.Map or "", g.Mode or ""
+	App.GDFilling = false
+	App.RenderGuideLoadout()
+	App.RenderGuidePreview()
+	App.GDSig = nil
+	if flash then
+		local n = #(g.Problems or {})
+		App.Flash("Saved " .. g.Name .. " (" .. U.Plural(#g.Steps, "step") .. ")" .. (n > 0 and (". " .. U.Plural(n, "line") .. " Eleven couldn't fully read are marked.") or ""), n > 0 and T.Warn or T.Good)
+	end
+	if GD.Run and GD.Run.G == g then GD.Run.Rev = (GD.Run.Rev or 0) + 1 end
+	pcall(App.PageUpdate.Guides)
+end
+function App.CloseGuideEditor()
+	if App.GDDirty and os.clock() - (App.GDCloseArmed or 0) > 3 then
+		App.GDCloseArmed = os.clock()
+		App.Flash("You have changes that aren't saved. Click Close again to drop them, or press Save.", T.Warn)
+		return
+	end
+	App.GDEdit, App.GDDirty = nil, false
+	App.GDEditor.Visible = false
+	App.GDSig = nil
+	pcall(App.PageUpdate.Guides)
+end
+App.PageUpdate.Guides = function()
+	GD.Load()
+	if App.GDParseAt and os.clock() >= App.GDParseAt then
+		App.GDParseAt = nil
+		pcall(App.RenderGuidePreview)
+	end
+	local run = GD.Run and GD.Run.G
+	local keys = { tostring(GD.Rev or 0), tostring(run and run.Id), tostring(App.GDEdit and App.GDEdit.Id) }
+	for _, g in ipairs(GD.List) do table.insert(keys, g.Id .. g.Name .. #g.Steps .. (g.Updated or "")) end
+	local sig = table.concat(keys, "|")
+	if sig == App.GDSig then return end
+	App.GDSig = sig
+	for _, c in ipairs(App.GDList:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
+	if #GD.List == 0 then
+		U.Empty(App.GDList, "No guides yet", "Press New guide, or make one from a macro on the Macro page.", 1, 90)
+		return
+	end
+	local mine = AR.LoadoutFromSlots(LP)
+	for i, g in ipairs(GD.List) do
+		local row = U.Frame({ Parent = App.GDList, BackgroundColor3 = T.Raised, BackgroundTransparency = (App.GDEdit == g) and 0.2 or 0.5, Size = UDim2.new(1, 0, 0, 72), LayoutOrder = i })
+		U.Corner(10).Parent = row
+		local running = run == g
+		U.Text({ Parent = row, Text = g.Name .. (running and "  ·  running" or "") .. (g.Imported and "  ·  imported" or ""), Font = T.Bold, TextSize = 13, TextColor3 = running and T.Good or T.Text,
+			Position = UDim2.fromOffset(12, 7), Size = UDim2.new(1, -320, 0, 17), TextTruncate = Enum.TextTruncate.AtEnd })
+		local bits = {}
+		if g.Map and g.Map ~= "" then table.insert(bits, g.Map) end
+		if g.Mode and g.Mode ~= "" then table.insert(bits, g.Mode) end
+		table.insert(bits, U.Plural(#g.Steps, "step"))
+		local missing = 0
+		if mine then
+			for _, n in ipairs(g.Loadout) do
+				local have = false
+				for _, m in ipairs(mine) do if GD.Same(m, n) then have = true break end end
+				if not have then missing += 1 end
+			end
+		end
+		if missing > 0 then table.insert(bits, U.Plural(missing, "tower") .. " not in your loadout") end
+		U.Text({ Parent = row, Text = table.concat(bits, "  ·  "), Font = T.Regular, TextSize = 12, TextColor3 = missing > 0 and T.Warn or T.Sub, Position = UDim2.fromOffset(12, 25), Size = UDim2.new(1, -320, 0, 15), TextTruncate = Enum.TextTruncate.AtEnd })
+		for j, n in ipairs(g.Loadout) do
+			if j > 10 then break end
+			local have = true
+			if mine then
+				have = false
+				for _, m in ipairs(mine) do if GD.Same(m, n) then have = true break end end
+			end
+			App.TowerIcon(row, n, 22, { Position = UDim2.fromOffset(12 + (j - 1) * 26, 44) }, not have)
+		end
+		local begin = U.Button(row, running and "Stop" or "Begin", running and "danger" or "primary", function()
+			if GD.Run and GD.Run.G == g then
+				GD.End()
+				App.Flash("Stopped following " .. g.Name, T.Sub)
+			else
+				if App.GDEdit == g and App.GDDirty then App.SaveGuide(false) end
+				local ok, why = GD.Begin(g)
+				if not ok then App.Flash("Can't begin: " .. tostring(why), T.Warn) return end
+				local _, miss = GD.LoadoutCheck(g)
+				App.Flash(Live.Lobby and ("Following " .. g.Name .. ". Check your loadout, then join a match.") or ("Following " .. g.Name .. ". The guide window shows what to do."), T.Good)
+				if miss and miss > 0 then task.delay(2.5, function() App.Flash(U.Plural(miss, "tower") .. " from this guide aren't in your loadout", T.Warn) end) end
+			end
+			App.GDSig = nil
+			pcall(App.UpdateGuide)
+			pcall(App.PageUpdate.Guides)
+		end, 70, nil)
+		begin.Position = UDim2.new(1, -300, 0.5, -15)
+		local edit = U.Button(row, "Edit", nil, function()
+			if App.GDEdit == g then return end
+			if App.GDEdit and App.GDDirty then App.Flash("Save or close the guide you're editing first", T.Warn) return end
+			App.EditGuide(g)
+		end, 60, nil)
+		edit.Position = UDim2.new(1, -224, 0.5, -15)
+		local share = U.Button(row, "Share", nil, function()
+			local ok, code = pcall(GD.Export, g)
+			if not ok then App.Flash("Couldn't make a code: " .. tostring(code), T.Warn) return end
+			local f = (typeof(setclipboard) == "function" and setclipboard) or (typeof(toclipboard) == "function" and toclipboard)
+			if f and pcall(f, code) then
+				App.Flash("Code for " .. g.Name .. " copied. A friend pastes it under Your guides.", T.Good)
+			else
+				App.GDCode.Text = code
+				App.Flash("Your executor can't copy, so the code is in the box below. Select it and press Ctrl+C.", T.Warn)
+			end
+		end, 64, nil)
+		share.Position = UDim2.new(1, -158, 0.5, -15)
+		local armed = 0
+		local del = U.Button(row, "Delete", "danger", function()
+			if os.clock() - armed > 3 then
+				armed = os.clock()
+				App.Flash("Click Delete again to delete " .. g.Name, T.Warn)
+				return
+			end
+			if App.GDEdit == g then App.GDEdit, App.GDDirty = nil, false App.GDEditor.Visible = false end
+			GD.Delete(g)
+			App.GDSig = nil
+			App.Flash("Deleted " .. g.Name, T.Sub)
+			pcall(App.UpdateGuide)
+			pcall(App.PageUpdate.Guides)
+		end, 76, nil)
+		del.Position = UDim2.new(1, -88, 0.5, -15)
 	end
 end
 
@@ -9446,7 +10302,7 @@ do
 	App.ProfList = U.Frame({ Parent = sc, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3 })
 	U.List(Enum.FillDirection.Vertical, 10).Parent = App.ProfList
 	U.Text({
-		Parent = sc, Text = "Shared by every profile: what Eleven learned about the game (placing, selling, voting, auto join), your strategies, the keys and where the window sits.",
+		Parent = sc, Text = "Shared by every profile: what Eleven learned about the game (placing, selling, voting, auto join), your macros and guides, the keys and where the window sits.",
 		Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, TextWrapped = true, Size = UDim2.new(1, 0, 0, 32), LayoutOrder = 4,
 	})
 end
@@ -9809,6 +10665,225 @@ end
 App.Mini.MouseButton1Click:Connect(function() App.Restore() end)
 
 --// ==========================================================
+--// GUIDE WINDOW  (while you follow a guide: what to do now and next)
+--// ==========================================================
+App.GuideCard = U.Frame({ Parent = App.GuideGui, BackgroundColor3 = T.Card, BackgroundTransparency = 0.04, Position = UDim2.new(1, -356, 0, 120), Size = UDim2.fromOffset(330, 0),
+	AutomaticSize = Enum.AutomaticSize.Y, Visible = false })
+U.Corner(14).Parent = App.GuideCard
+U.Stroke(0.84).Parent = App.GuideCard
+U.Pad(12, 14, 12, 14).Parent = App.GuideCard
+U.List(Enum.FillDirection.Vertical, 10).Parent = App.GuideCard
+do
+	local c = App.GuideCard
+	-- header: drag handle, name, step count, close
+	App.GWHead = U.Text({ Class = "TextButton", Parent = c, Text = "", Size = UDim2.new(1, 0, 0, 34), LayoutOrder = 0 })
+	U.Text({ Parent = App.GWHead, Text = "GUIDE", Font = T.Bold, TextSize = 10, TextColor3 = T.AccentHi, Size = UDim2.new(1, -40, 0, 13) })
+	App.GWName = U.Text({ Parent = App.GWHead, Text = "", Font = T.Bold, TextSize = 14, TextColor3 = T.Text, Position = UDim2.fromOffset(0, 15), Size = UDim2.new(1, -110, 0, 18), TextTruncate = Enum.TextTruncate.AtEnd })
+	App.GWCount = U.Text({ Parent = App.GWHead, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -34, 0, 15), Size = UDim2.fromOffset(80, 18) })
+	local x = U.Text({ Class = "TextButton", Parent = App.GWHead, Text = "×", Font = T.Bold, TextSize = 18, TextColor3 = T.Sub, TextXAlignment = Enum.TextXAlignment.Center,
+		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 4), Size = UDim2.fromOffset(28, 28), BackgroundColor3 = T.White, BackgroundTransparency = 0.95 })
+	U.Corner(8).Parent = x
+	App.GWClose = x
+	x.MouseButton1Click:Connect(function()
+		local g = GD.Run and GD.Run.G
+		GD.End()
+		App.GDSig = nil
+		App.Flash(g and ("Stopped following " .. g.Name) or "Guide closed", T.Sub)
+		pcall(App.UpdateGuide)
+	end)
+	-- the loadout it needs, and what you're missing
+	App.GWLoad = U.Frame({ Parent = c, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 })
+	U.List(Enum.FillDirection.Vertical, 6).Parent = App.GWLoad
+	App.GWIcons = U.Frame({ Parent = App.GWLoad, Size = UDim2.new(1, 0, 0, 28), LayoutOrder = 1 })
+	U.List(Enum.FillDirection.Horizontal, 5, nil, Enum.VerticalAlignment.Center).Parent = App.GWIcons
+	App.GWLoadText = U.Text({ Parent = App.GWLoad, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 15), LayoutOrder = 2 })
+	-- wave and cash
+	App.GWInfo = U.Text({ Parent = c, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, RichText = true, Size = UDim2.new(1, 0, 0, 15), LayoutOrder = 2 })
+	-- the step to do now
+	App.GWNow = U.Frame({ Parent = c, BackgroundColor3 = T.Accent, BackgroundTransparency = 0.86, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3 })
+	U.Corner(10).Parent = App.GWNow
+	U.Pad(10, 12, 10, 12).Parent = App.GWNow
+	App.GWNowIcon = U.Frame({ Parent = App.GWNow, Size = UDim2.fromOffset(44, 44) })
+	local txt = U.Frame({ Parent = App.GWNow, Position = UDim2.fromOffset(54, 0), Size = UDim2.new(1, -54, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
+	U.List(Enum.FillDirection.Vertical, 3).Parent = txt
+	App.GWNowWave = U.Text({ Parent = txt, Text = "", Font = T.Bold, TextSize = 11, TextColor3 = T.AccentHi, Size = UDim2.new(1, 0, 0, 13), LayoutOrder = 1 })
+	App.GWNowText = U.Text({ Parent = txt, Text = "", Font = T.Bold, TextSize = 15, TextColor3 = T.Text, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 18), LayoutOrder = 2 })
+	App.GWNowTip = U.Text({ Parent = txt, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Text, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 15), LayoutOrder = 3 })
+	App.GWNowState = U.Text({ Parent = txt, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 15), LayoutOrder = 4 })
+	-- back / next
+	local btns = U.Frame({ Parent = c, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 4 })
+	U.List(Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center).Parent = btns
+	App.GWBack = U.Button(btns, "Back", nil, function() GD.Back() pcall(App.UpdateGuide) end, 70, 1)
+	App.GWNext = U.Button(btns, "Next", "primary", function()
+		local R = GD.Run
+		if R and R.I > #R.G.Steps then
+			GD.End()
+			App.GDSig = nil
+			App.Flash("Guide finished. Nice.", T.Good)
+		else
+			GD.Next()
+		end
+		pcall(App.UpdateGuide)
+	end, 90, 2)
+	-- what's after it
+	App.GWNextL = U.Text({ Parent = c, Text = "UP NEXT", Font = T.Bold, TextSize = 10, TextColor3 = T.Muted, Size = UDim2.new(1, 0, 0, 12), LayoutOrder = 5 })
+	App.GWList = U.Frame({ Parent = c, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 6 })
+	U.List(Enum.FillDirection.Vertical, 4).Parent = App.GWList
+end
+function App.ClampGuide()
+	local cam = workspace.CurrentCamera
+	if not (cam and App.GuideCard) then return end
+	local vp = cam.ViewportSize
+	local p = App.GuideCard.Position
+	local x = p.X.Scale * vp.X + p.X.Offset
+	local y = p.Y.Scale * vp.Y + p.Y.Offset
+	App.GuideCard.Position = UDim2.fromOffset(math.clamp(x, 0, math.max(0, vp.X - 330)), math.clamp(y, 0, math.max(0, vp.Y - 80)))
+end
+if type(Cfg.GuidePos) == "table" and type(Cfg.GuidePos[1]) == "number" and type(Cfg.GuidePos[2]) == "number" then
+	App.GuideCard.Position = UDim2.fromOffset(Cfg.GuidePos[1], Cfg.GuidePos[2])
+end
+App.GWHead.InputBegan:Connect(function(input)
+	if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+	App.ClampGuide()
+	App.GuideDrag = { From = Vector2.new(input.Position.X, input.Position.Y), Pos = App.GuideCard.Position }
+	local con
+	con = input.Changed:Connect(function()
+		if input.UserInputState == Enum.UserInputState.End then
+			App.GuideDrag = nil
+			con:Disconnect()
+			App.ClampGuide()
+			local pos = App.GuideCard.Position
+			Cfg.GuidePos = { pos.X.Offset, pos.Y.Offset }
+			Store.Save()
+		end
+	end)
+end)
+On(S.UserInputService.InputChanged, function(input)
+	local d = App.GuideDrag
+	if d and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		local delta = Vector2.new(input.Position.X, input.Position.Y) - d.From
+		App.GuideCard.Position = UDim2.fromOffset(d.Pos.X.Offset + delta.X, d.Pos.Y.Offset + delta.Y)
+	end
+end)
+-- what the step needs from you right now
+function App.GuideState(s)
+	local d = App.Data or {}
+	if Live.Lobby then return "Join a match and the guide carries on there.", T.Sub end
+	if s.Wave and type(d.Wave) == "number" and d.Wave < s.Wave then return "Wait for wave " .. s.Wave .. " (it's wave " .. d.Wave .. ")", T.Warn end
+	if s.K == "place" and s.Tower then
+		local okC, cost = pcall(AR.TowerCost, s.Tower)
+		local cash = d.Cash
+		if okC and type(cost) == "number" then
+			cost = cost * (s.Count or 1)
+			if type(cash) == "number" and cash < cost then return "Costs $" .. U.Short(cost) .. "  ·  $" .. U.Short(cost - cash) .. " to go", T.Warn end
+			return "Costs $" .. U.Short(cost) .. "  ·  you can afford it", T.Good
+		end
+		return "Place it and this moves on by itself", T.Sub
+	end
+	if s.K == "upgrade" then return "Upgrade it and this moves on by itself", T.Sub end
+	if s.K == "sell" then return "Sell it and this moves on by itself", T.Sub end
+	return "Press Next when it's done", T.Sub
+end
+function App.UpdateGuide()
+	local R = GD.Run
+	App.GuideGui.Enabled = R ~= nil
+	App.GuideCard.Visible = R ~= nil
+	if not R then App.GWDrawn = nil return end
+	local g = R.G
+	local n = #g.Steps
+	local done = R.I > n
+	App.GWName.Text = g.Name
+	App.GWCount.Text = done and "done" or ("step " .. R.I .. " of " .. n)
+	local d = App.Data or {}
+	local sep = '<font color="' .. T.Hex(T.Muted) .. '">  ·  </font>'
+	local bits = {}
+	if g.Map and g.Map ~= "" then
+		local now = not Live.Lobby and SR.MapName() or nil
+		local other = now and now ~= SR.UNKNOWN and not SR.MapSame(now, g.Map)
+		table.insert(bits, other and ('<font color="' .. T.Hex(T.Warn) .. '">for ' .. U.Esc(g.Map) .. ", this is " .. U.Esc(now) .. "</font>") or U.Esc(g.Map))
+	end
+	if not Live.Lobby then
+		if d.Wave ~= nil then table.insert(bits, "Wave <b>" .. tostring(d.Wave) .. "</b>") end
+		if d.Cash ~= nil then table.insert(bits, "Cash <b>$" .. U.Short(d.Cash) .. "</b>") end
+	else
+		table.insert(bits, "Lobby")
+	end
+	App.GWInfo.Text = table.concat(bits, sep)
+	-- the loadout: always in the lobby, else until the first step is done or while something's missing
+	local check, missing = GD.LoadoutCheck(g)
+	local showLoad = #check > 0 and (Live.Lobby or R.I <= 1 or (missing or 0) > 0)
+	App.GWLoad.Visible = showLoad
+	local sig = table.concat({ tostring(R.Rev or 0), R.I, tostring(g.Updated), tostring(missing), tostring(showLoad), tostring(Live.Lobby) }, "|")
+	if sig ~= App.GWDrawn then
+		App.GWDrawn = sig
+		for _, c in ipairs(App.GWIcons:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
+		local miss = {}
+		for i, x in ipairs(check) do
+			App.TowerIcon(App.GWIcons, x.Name, 26, { LayoutOrder = i }, x.Have == false)
+			if x.Have == false then table.insert(miss, x.Name) end
+		end
+		if missing == nil then
+			App.GWLoadText.Text = "Needs: " .. table.concat((function() local t = {} for _, x in ipairs(check) do table.insert(t, x.Name) end return t end)(), ", ")
+			App.GWLoadText.TextColor3 = T.Sub
+		elseif #miss > 0 then
+			App.GWLoadText.Text = "Not in your loadout: " .. table.concat(miss, ", ")
+			App.GWLoadText.TextColor3 = T.Warn
+		else
+			App.GWLoadText.Text = "Your loadout has every tower it needs"
+			App.GWLoadText.TextColor3 = T.Good
+		end
+		-- now
+		for _, c in ipairs(App.GWNowIcon:GetChildren()) do c:Destroy() end
+		local s = g.Steps[R.I]
+		if done then
+			App.GWNowWave.Text = ""
+			App.GWNowText.Text = "Guide finished"
+			App.GWNowTip.Text = "Every step is done. Press End to close the window."
+			App.GWNowTip.Visible = true
+			U.Avatar(App.GWNowIcon, "✓", T.Good, 44)
+			App.GWNext.Text = "End"
+		else
+			App.GWNowWave.Text = s.Wave and ("WAVE " .. s.Wave) or ("STEP " .. R.I)
+			App.GWNowText.Text = GD.Describe(s)
+			App.GWNowTip.Text = s.Tip or ""
+			App.GWNowTip.Visible = s.Tip ~= nil
+			if s.Tower then App.TowerIcon(App.GWNowIcon, s.Tower, 44)
+			else U.Avatar(App.GWNowIcon, s.K == "note" and "i" or "!", T.Accent, 44) end
+			App.GWNext.Text = "Next"
+		end
+		App.GWBack.Visible = R.I > 1
+		-- up next
+		for _, c in ipairs(App.GWList:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
+		local shown = 0
+		for i = R.I + 1, math.min(n, R.I + 3) do
+			local x = g.Steps[i]
+			shown += 1
+			local r = U.Frame({ Parent = App.GWList, Size = UDim2.new(1, 0, 0, 22), LayoutOrder = i })
+			if x.Tower then App.TowerIcon(r, x.Tower, 20, { Position = UDim2.fromOffset(0, 1) }) end
+			U.Text({ Parent = r, Text = (x.Wave and ("W" .. x.Wave .. "  ") or "") .. GD.Describe(x), Font = T.Font, TextSize = 12, TextColor3 = T.Sub,
+				Position = UDim2.fromOffset(28, 0), Size = UDim2.new(1, -28, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd })
+		end
+		App.GWNextL.Visible = shown > 0
+		App.GWList.Visible = shown > 0
+		-- a step that just got done by itself: a little flash
+		if R.MovedAt and os.clock() - R.MovedAt < 1 then
+			App.GWNow.BackgroundTransparency = 0.55
+			U.Tween(App.GWNow, 0.6, { BackgroundTransparency = 0.86 })
+		end
+	end
+	if not done then
+		local s = g.Steps[R.I]
+		local text, col = App.GuideState(s)
+		App.GWNowState.Text = text
+		App.GWNowState.TextColor3 = col
+		App.GWNowState.Visible = true
+	else
+		App.GWNowState.Visible = false
+	end
+end
+
+--// ==========================================================
 --// STATUS CARD  (while the window is hidden or minimised)
 --// ==========================================================
 App.HudCard = U.Frame({ Parent = App.Hud, BackgroundColor3 = T.Card, BackgroundTransparency = 0.06, Position = UDim2.fromOffset(16, 72), Size = UDim2.fromOffset(268, 0), AutomaticSize = Enum.AutomaticSize.Y })
@@ -9858,7 +10933,7 @@ do
 	local top = U.Frame({ Parent = row, Size = UDim2.new(1, 0, 0, 18), LayoutOrder = 1 })
 	local dot = U.Frame({ Parent = top, BackgroundColor3 = T.Muted, BackgroundTransparency = 0, Position = UDim2.new(0, 0, 0.5, -3.5), Size = UDim2.fromOffset(7, 7) })
 	U.Corner(UDim.new(1, 0)).Parent = dot
-	local title = U.Text({ Parent = top, Text = "Strategy", Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(15, 0), Size = UDim2.new(1, -15, 1, 0) })
+	local title = U.Text({ Parent = top, Text = "Macro", Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(15, 0), Size = UDim2.new(1, -15, 1, 0) })
 	local value = U.Text({ Parent = row, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextWrapped = true, Size = UDim2.new(1, -15, 0, 15), Position = UDim2.fromOffset(15, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
 	U.Pad(0, 0, 0, 15).Parent = value
 	row.MouseButton1Click:Connect(function()
@@ -10316,9 +11391,14 @@ function App.Report()
 	table.insert(out, "")
 	local P = SR.Play
 	table.insert(out, string.format("PICTURES  on=%s  can=%s  downloaded=%d  failed=%d", tostring(Cfg.TowerPics), tostring(App.ImgCan()), App.Img.Got, App.Img.Failed))
-	table.insert(out, string.format("STRATEGY  recording=%s  saved=%d  follow-waves=%s  place-call=%s  sell-call=%s", tostring(SR.Recording), #SR.Saved, tostring(Cfg.ReplayWaves),
+	table.insert(out, string.format("MACRO  recording=%s  saved=%d  follow-waves=%s  place-call=%s  sell-call=%s", tostring(SR.Recording), #SR.Saved, tostring(Cfg.ReplayWaves),
 		AR.Tpl and "learned" or (AR.DefaultTpl() and "default" or "none"), AR.SellTpl and "learned" or (AR.SellCall() and "default" or "none")))
 	if SR.Rec then table.insert(out, string.format("  recording %s: %d steps, %d waiting to match", tostring(SR.Rec.Map), #SR.Rec.Steps, #SR.Pending)) end
+	do
+		GD.Load()
+		local R = GD.Run
+		table.insert(out, string.format("GUIDES  saved=%d  following=%s", #GD.List, R and (R.G.Name .. " step " .. R.I .. " of " .. #R.G.Steps) or "-"))
+	end
 	if not Live.Lobby then
 		local okM, lines = pcall(SR.MapReport)
 		if okM then for _, l in ipairs(lines) do table.insert(out, l) end else table.insert(out, "MAP  error: " .. tostring(lines)) end
@@ -10502,14 +11582,18 @@ function App.Tick()
 	App.NavDot("Auto-replace", Cfg.AutoReplace and T.Good or T.Muted)
 	App.NavDot("Abilities", Cfg.AutoAbility and T.Good or T.Muted)
 	App.NavBadge("Upgrades", #UQ.List > 0 and tostring(#UQ.List) or nil, (#UQ.List > 0 and Cfg.UpgradeQueue) and T.Accent or nil)
-	App.NavDot("Strategy", SR.Recording and T.Bad or (SR.Playing() and (SR.Play.State == "paused" and T.Warn or T.Good)) or nil)
+	App.NavDot("Guides", GD.Run and T.Good or nil)
+	App.NavDot("Macro", SR.Recording and T.Bad or (SR.Playing() and (SR.Play.State == "paused" and T.Warn or T.Good)) or nil)
 	pcall(SR.MapStep)
+	pcall(GD.Step)
+	local okG, errG = pcall(App.UpdateGuide)
+	if not okG then Con.Log("WARN", "guide window: " .. tostring(errG)) end
 	pcall(SR.Autosave)
 	do
 		local okR, started, have = pcall(SR.AutoStep)
 		if okR and started then
 			App.Flash("Recording this match" .. ((have or 0) > 0 and (" (your " .. U.Plural(have, "tower") .. " already placed are the first steps)") or "") .. ". It's saved when you leave.", T.Sub)
-			pcall(App.PageUpdate.Strategy)
+			pcall(App.PageUpdate.Macro)
 		elseif not okR then
 			Con.Log("WARN", "record every match: " .. tostring(started))
 		end
@@ -10546,6 +11630,9 @@ function App.LobbyTick()
 		end
 	end
 	App.NavDot("Auto join", col)
+	App.NavDot("Guides", GD.Run and T.Good or nil)
+	local okG, errG = pcall(App.UpdateGuide)
+	if not okG then Con.Log("WARN", "guide window: " .. tostring(errG)) end
 	App.SideList.Dot.BackgroundColor3 = T.Muted
 	App.SideList.Value.Text = "in the lobby"
 	App.SideHook.Dot.BackgroundColor3 = AR.Hooked() and T.Good or T.Warn
@@ -10621,15 +11708,16 @@ G.Eleven = {
 		pcall(App.Unfocus)
 		pcall(Store.Flush)
 		for _, t in pairs(App.Tags) do pcall(function() t.Gui:Destroy() end) end
-		for _, g in ipairs({ App.Root, App.ToastGui, App.Hud, App.World }) do pcall(function() g:Destroy() end) end
+		for _, g in ipairs({ App.Root, App.ToastGui, App.Hud, App.GuideGui, App.World }) do pcall(function() g:Destroy() end) end
 		print("[Eleven] unloaded")
 	end,
-	Hash = Hash, Registry = Reg, Containers = D.Containers, Version = VERSION, AR = AR, AB = AB, AA = AA, App = App, Con = Con, Cfg = Cfg, Tele = Tele, D = D, UQ = UQ, SR = SR, VS = VS, AJ = AJ,
+	Hash = Hash, Registry = Reg, Containers = D.Containers, Version = VERSION, AR = AR, AB = AB, AA = AA, App = App, Con = Con, Cfg = Cfg, Tele = Tele, D = D, UQ = UQ, SR = SR, VS = VS, AJ = AJ, GD = GD,
 }
 
 App.Root.Parent = App.Host
 App.ToastGui.Parent = App.Host
 App.Hud.Parent = App.Host
+App.GuideGui.Parent = App.Host
 App.World.Parent = App.Host
 App.Go(Cfg.Page)
 
@@ -10678,7 +11766,7 @@ else
 		On(LP.OnTeleport, function(state)
 			if state == Enum.TeleportState.Started and SR.Recording then
 				local okS, rec = pcall(SR.Stop)
-				if okS and rec then Con.Log("INFO", "strategy recorder: saved " .. rec.Name .. " on the way out") end
+				if okS and rec then Con.Log("INFO", "macro recorder: saved " .. rec.Name .. " on the way out") end
 			end
 		end)
 	end)
@@ -10700,6 +11788,14 @@ else
 end
 App.Scale.Scale = (App.BaseScale or 1) * 0.94
 U.Tween(App.Scale, 0.5, { Scale = App.BaseScale or 1 }, Enum.EasingStyle.Back)
+task.delay(0.9, function()
+	if not Live.Alive then return end
+	local okR, resumed = pcall(GD.Resume)
+	if okR and resumed and GD.Run then
+		pcall(App.UpdateGuide)
+		if not Live.Lobby and GD.Run.I == 1 then App.Flash("Following " .. GD.Run.G.Name .. ". The guide window shows the first step.", T.Good) end
+	end
+end)
 task.delay(0.6, function()
 	if Live.Restarted then
 		local e = Prof.Get()

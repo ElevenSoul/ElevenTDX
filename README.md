@@ -1,6 +1,6 @@
 # Eleven
 
-A HUD for Tower Defense X: your towers with live stats, auto-replace for towers that die, automatic abilities, auto skip, an upgrade queue, a strategy recorder that plays your matches back, notifications, and a small status card while the window is hidden.
+A HUD for Tower Defense X: your towers with live stats, auto-replace for towers that die, automatic abilities, auto skip, an upgrade queue, a macro recorder that plays your matches back, guides that walk you through a strat, notifications, and a small status card while the window is hidden.
 
 ## Load it
 
@@ -19,7 +19,8 @@ Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in a
 - **Loadout**: your loadout towers and which ones auto-replace may place.
 - **Auto-replace** and **Abilities**: the switches, this session's numbers and what's waiting and why. Abilities you aim (Goo Gunner, airstrikes) are taught once on the Abilities page, then aimed for you.
 - **Upgrades**: the upgrade queue. Line up towers and the levels you want, and Eleven buys them as soon as you can afford them.
-- **Strategy** (beta): record a match (every place, upgrade and sell, with its wave and cash), or switch on **Record every match**, play a saved strategy back in another match, and share strategies with friends as a code. The map is found by itself, or you name it once.
+- **Macro** (beta, called Strategy before 1.12.0): record a match (every place, upgrade and sell, with its wave and cash), or switch on **Record every match**, play a saved macro back in another match, and share macros with friends as a code. The map is found by itself, or you name it once.
+- **Guides** (new): strats you play yourself. Each guide has the loadout it needs and its steps, and **Begin** opens a small window that shows the step to do now and what's next.
 - **Match** and **Players**: the match right now, auto skip, your cash goals, and everyone in your server with their loadout as tower pictures.
 - **Profiles**: each profile keeps its own settings and notes. Click the profile name under **Eleven** in the sidebar, or **Profiles** at the top of Settings.
 - **Settings**: **Back to the lobby**, accent colour, interface size, tower pictures, tags, glow, status card, notifications, keys, troubleshooting and reset.
@@ -28,7 +29,8 @@ Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in a
 In the lobby the window only has the pages that make sense there:
 
 - **Auto join** (beta): pick Matchmaking, Party or Solo and a mode, and Eleven joins for you after a short countdown. Teach it once, step by step, or use a join someone shared as a code.
-- **Strategy** (beta): look at, share and import strategies. Recording and playing need a match.
+- **Macro** (beta): look at, share and import macros. Recording and playing need a match.
+- **Guides**: write, share and import guides, and press **Begin** to check your loadout before you join. The guide carries on in your match.
 - **Profiles**, **Settings** and **About**.
 
 The yellow dot at the top-left minimises Eleven to a small pill with live numbers, and the green dot makes the window bigger. Drag the window by the sidebar or any page header.
@@ -41,6 +43,26 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
 
+### 1.12.0
+Guides, and Strategy is now called Macro. Tested in a test copy of TDX, not in a live match yet.
+
+**New: Guides**
+- A **Guides** page, in the lobby and in matches. Each guide is a strat with a name, map, mode, the loadout it needs and its steps. You can have as many as you like.
+- Write the steps one per line, like a strat on a forum: `W1 place Farm - near the start`, `W3 upgrade Farm to 2`, `W6 place 2 Snipers`, `sell Sniper`, `use Commander`, `note: save up for the boss`. `W5` or `Wave 5` is the wave, a tip goes after a dash, upgrades can be `to 2`, `2-0` or `path 2 to 3`, and `Loadout:`, `Map:` and `Mode:` lines fill those in. Short names work ("goo" is Goo Gunner).
+- Under the text, **What Eleven read** shows each step as Eleven understood it, and marks lines it couldn't fully read.
+- The loadout: type a tower and press Enter, or press **Use mine**. Click a tower to take it out. Towers you don't have equipped are shown in yellow.
+- **Begin** opens the guide window. It shows the towers you're missing, the wave and your cash, the step to do now with the tower's picture, its tip and what it costs, and the next three steps.
+- Place, upgrade and sell steps move on by themselves once your towers match them. Abilities and notes move on when you press **Next**. **Back** shows the step before.
+- Begin in the lobby to check your loadout. The guide starts again at step 1 in your next match. A restart in the same match keeps your place.
+- Drag the guide window by its top. It stays up when you hide Eleven's main window. The × closes it.
+- **Share** copies a guide as a code, and **Import** adds a friend's.
+- Saved macros have a **Guide** button that turns the macro into a guide, with its towers as the loadout.
+- Guides are saved in `Eleven_guides.json`. Copy report has a **GUIDES** line.
+
+**Changed**
+- The Strategy page is now called **Macro**. Your saved macros, settings and share codes stay the same.
+- The sidebar list is a little tighter so Guides fits.
+
 ### 1.11.0
 Map names for recordings. Tested in a test copy of TDX, not in a live match yet.
 
@@ -50,7 +72,7 @@ Map names for recordings. Tested in a test copy of TDX, not in a live match yet.
 - XWM Turret showed letters instead of its picture. Names ending in "Turret" now find their picture, and so do shortened names like "Cryo Heli" when only one picture fits.
 
 **New**
-- **This map** on the Strategy page shows the map Eleven found. If it says it isn't found, or it's wrong, type the name and press Enter. A short name works too ("purg" is Purgatory). Eleven remembers it by the shape of the map's path, so the next match on that map is named straight away. Empty the box and press Enter to undo.
+- **This map** on the Strategy page (now Macro) shows the map Eleven found. If it says it isn't found, or it's wrong, type the name and press Enter. A short name works too ("purg" is Purgatory). Eleven remembers it by the shape of the map's path, so the next match on that map is named straight away. Empty the box and press Enter to undo.
 - Naming the map also fixes recordings saved earlier in the same match.
 - Click the map on a saved strategy to set or fix it. Ones without a map say "unknown map (click to set)".
 - Playing a strategy on a different map still asks you to press Play again. Map names no longer have to match in upper and lower case.

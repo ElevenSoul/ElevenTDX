@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.14.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.14.1"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 -- one copy at a time: auto-execute and the copy queued for a teleport can both start Eleven in the same server.
 -- The second one to arrive while the first is still starting leaves it alone
@@ -1763,9 +1763,10 @@ function Tele.SafeCall(fn, ...)
 	if coroutine.status(co) ~= "dead" then return nil end
 	return ok and v or nil
 end
--- the health number in a label: "1,250 / 2,000", "85%", "HP 900" or a bare number
+-- the health number in a label: "1,250 / 2,000", "85%", "5095 HP", "HP 900" or a bare number
 function Tele.HpFromText(o)
 	local t = o.ContentText ~= "" and o.ContentText or o.Text
+	t = string.gsub(t, "<[^>]+>", "")   -- rich text tags
 	local a, b = string.match(t, "([%d,%.]+[kKmM]?)%s*/%s*([%d,%.]+[kKmM]?)")
 	if a then
 		local hp, max = Tele.Num(a), Tele.Num(b)
@@ -1773,12 +1774,20 @@ function Tele.HpFromText(o)
 	end
 	local pct = string.match(t, "^%s*([%d%.]+)%s*%%%s*$")
 	if pct and tonumber(pct) then return tonumber(pct), 100 end
-	local n = string.match(t, "^%s*[hH][pP]%s*:?%s*([%d,%.]+[kKmM]?)%s*$") or string.match(t, "^%s*([%d,%.]+[kKmM]?)%s*$")
+	local n = string.match(t, "^%s*[hH][pP]%s*:?%s*([%d,%.]+[kKmM]?)%s*$") or string.match(t, "^%s*([%d,%.]+[kKmM]?)%s*[hH][pP]%s*$")
+		or string.match(t, "^%s*([%d,%.]+[kKmM]?)%s*$") or string.match(t, "([%d,%.]+[kKmM]?)%s*[hH][pP]%f[%A]")
+		or string.match(t, "[hH][eE][aA][lL][tT][hH]%s*:?%s*([%d,%.]+[kKmM]?)") or string.match(t, "%f[%a][hH][pP]%s*:?%s*([%d,%.]+[kKmM]?)")
 	return Tele.Num(n), nil
+end
+-- the label says it's health in its own text ("5095 HP", "HP: 900", "1,500 / 2,000 HP")
+function Tele.HpUnit(o)
+	local t = string.lower(o.ContentText ~= "" and o.ContentText or o.Text)
+	return string.find(t, "%d%s*hp%f[%A]") ~= nil or string.find(t, "%f[%a]hp%s*:?%s*%d") ~= nil or string.find(t, "health", 1, true) ~= nil
 end
 Tele.HP_SKIP = { "boss", "enemy", "tower", "unit", "mob", "selected", "upgrade", "shop", "inventory" }
 -- a label that sits in something named for health (and not a boss bar, enemy or tower panel): 2 = base health by name, 1 = health
-function Tele.HpLabelName(o)
+-- (unit: its own text says HP, so the names around it needn't)
+function Tele.HpLabelName(o, unit)
 	local score, n = nil, 0
 	local p = o
 	while p and n < 5 and not p:IsA("LayerCollector") do
@@ -1794,7 +1803,7 @@ function Tele.HpLabelName(o)
 	local lc = o:FindFirstAncestorWhichIsA("LayerCollector")
 	if not (lc and lc:IsA("ScreenGui")) then return nil end   -- health bars over enemies and towers aren't the base
 	local ln = string.lower(lc.Name)
-	if not score and string.find(ln, "health", 1, true) then score = 1 end
+	if not score and (unit or string.find(ln, "health", 1, true)) then score = 1 end
 	if score and string.find(ln, "base", 1, true) then score = 2 end
 	return score
 end
@@ -1913,9 +1922,11 @@ function Tele.HpCandidates()
 	if pg then
 		Tele.Walk(pg, function(o)
 			if (o:IsA("TextLabel") or o:IsA("TextButton")) then
-				local sc = Tele.HpLabelName(o)
+				local unit = Tele.HpUnit(o)
+				local sc = Tele.HpLabelName(o, unit)
 				if sc and Tele.HpFromText(o) then
-					table.insert(out, { Kind = "screen", Inst = o, Label = o:GetFullName(), Score = 1 + sc, Alive = function() return o.Parent ~= nil end,
+					-- a number on your screen that says it's HP ("5095 HP") is what you see, so it beats a guess from a name
+					table.insert(out, { Kind = "screen", Inst = o, Label = o:GetFullName(), Score = (unit and 4.5 or 1) + sc, Alive = function() return o.Parent ~= nil end,
 						Get = function() return Tele.HpFromText(o) end })
 				end
 			end
@@ -7683,12 +7694,12 @@ local OV = { W = {}, List = {}, Editing = false, MARGIN = 12, SNAP = 10, GAP = 8
 App.OV = OV
 -- where each widget starts. A = the screen point it's pinned to (0, 0.5 or 1 across and down), X / Y = pixels from there
 OV.HOME = {
-	topbar = { A = { 0.5, 0 }, X = 0, Y = 10 },
+	topbar = { A = { 0.5, 0 }, X = 0, Y = 84 },   -- under TDX's own health and wave at the top of the screen
 	toasts = { A = { 1, 0 }, X = -16, Y = 16 },
 	guide = { A = { 1, 0.5 }, X = -16, Y = 24 },
 	towers = { A = { 0, 0.5 }, X = 16, Y = 0 },
 	nextup = { A = { 0, 1 }, X = 16, Y = -16 },
-	goal = { A = { 0.5, 0 }, X = 0, Y = 100 },
+	goal = { A = { 0.5, 0 }, X = 0, Y = 190 },
 }
 -- which widgets each preset shows
 OV.PRESETS = {
@@ -7776,6 +7787,23 @@ function OV.PinFor(left, top, size)
 	local ay = cy < vp.Y / 3 and 0 or (cy > vp.Y * 2 / 3 and 1 or 0.5)
 	return { ax, ay }, left + ax * size.X - ax * vp.X, top + ay * size.Y - ay * vp.Y
 end
+-- where something really is on the screen, in pixels from the top-left corner. AbsolutePosition doesn't count Roblox's
+-- own top bar, so in Eleven's layers (which cover it) it reads 36 to 58 px too high. A dot at each layer's own top-left
+-- says by how much, whatever the top bar's height is on this device.
+OV.Origins = {}
+function OV.Origin(gui)
+	if not gui then return Vector2.zero end
+	local o = OV.Origins[gui]
+	if not o or not o.Parent then
+		o = U.Frame({ Name = "Origin", Parent = gui, BackgroundTransparency = 1, Size = UDim2.fromOffset(0, 0), Position = UDim2.fromOffset(0, 0) })
+		OV.Origins[gui] = o
+	end
+	return o.AbsolutePosition
+end
+function OV.Abs(f, gui)
+	gui = gui or f:FindFirstAncestorWhichIsA("LayerCollector")
+	return f.AbsolutePosition - OV.Origin(gui)
+end
 -- where a dragged widget lands: the screen edges (with a margin), the middle, and other widgets' edges pull it in
 function OV.Snap(w, pos, size)
 	local vp = OV.ViewSize()
@@ -7793,7 +7821,7 @@ function OV.Snap(w, pos, size)
 	ty(m) ty(vp.Y - m - size.Y) ty(vp.Y / 2 - size.Y / 2, vp.Y / 2)
 	for _, o in ipairs(OV.List) do
 		if o ~= w and o.F.Visible then
-			local op, os = o.F.AbsolutePosition, o.F.AbsoluteSize
+			local op, os = OV.Abs(o.F, o.Gui), o.F.AbsoluteSize
 			tx(op.X) tx(op.X + os.X - size.X) tx(op.X + os.X + gap) tx(op.X - gap - size.X)
 			ty(op.Y) ty(op.Y + os.Y - size.Y) ty(op.Y + os.Y + gap) ty(op.Y - gap - size.Y)
 		end
@@ -7807,7 +7835,8 @@ function OV.Add(id, name, gui, opts)
 	opts = opts or {}
 	local f = U.Frame({ Name = "Widget_" .. id, Parent = gui, Size = UDim2.new(), AutomaticSize = Enum.AutomaticSize.XY })
 	local sc = U.New("UIScale", { Parent = f })
-	local w = { Id = id, Name = name, F = f, Scale = sc, Shown = opts.Shown or function() return true end, Always = opts.Always, OnRefresh = opts.OnRefresh }
+	local w = { Id = id, Name = name, F = f, Gui = gui, Scale = sc, Shown = opts.Shown or function() return true end, Always = opts.Always, OnRefresh = opts.OnRefresh }
+	OV.Origin(gui)
 	if opts.Ghost then
 		-- what edit mode shows while the widget has nothing to show yet
 		local gh = U.Frame({ Name = "Ghost", Parent = f, BackgroundColor3 = T.Card, BackgroundTransparency = 0.12, Size = UDim2.fromOffset(opts.Ghost.X, opts.Ghost.Y), Visible = false })
@@ -7842,6 +7871,8 @@ function OV.Refresh(w)
 	local on = OV.Editing or (shown and (not r.H or (w.Always and w.Always()) or false))
 	if w.F.Visible ~= on then w.F.Visible = on end
 	if w.GhostF then w.GhostF.Visible = OV.Editing and not shown end
+	-- while the sample shows, the (empty) real thing steps aside
+	if w.Body then w.Body.Visible = shown end
 	local c = w.Chrome
 	if c then
 		c.Box.Visible = OV.Editing
@@ -7858,7 +7889,8 @@ end
 function OV.SyncChrome(w)
 	local c = w and w.Chrome
 	if not c or not OV.Editing then return end
-	local p, sz = w.F.AbsolutePosition, w.F.AbsoluteSize
+	-- both layers start at the screen's top-left, so the widget's spot there is the outline's spot here
+	local p, sz = OV.Abs(w.F, w.Gui), w.F.AbsoluteSize
 	local pos, size = UDim2.fromOffset(math.floor(p.X + 0.5), math.floor(p.Y + 0.5)), UDim2.fromOffset(math.floor(sz.X + 0.5), math.floor(sz.Y + 0.5))
 	if c.Box.Position ~= pos then c.Box.Position = pos end
 	if c.Box.Size ~= size then c.Box.Size = size end
@@ -7928,7 +7960,7 @@ function OV.Chrome(w)
 	return c
 end
 function OV.BeginDrag(w, mode, input)
-	OV.Drag = { W = w, Mode = mode, From = Vector2.new(input.Position.X, input.Position.Y), Pos = w.F.AbsolutePosition, Size = w.F.AbsoluteSize, S = OV.Rec(w.Id).S }
+	OV.Drag = { W = w, Mode = mode, From = Vector2.new(input.Position.X, input.Position.Y), Pos = OV.Abs(w.F, w.Gui), Size = w.F.AbsoluteSize, S = OV.Rec(w.Id).S }
 	local con
 	con = input.Changed:Connect(function()
 		if input.UserInputState == Enum.UserInputState.End then
@@ -11901,6 +11933,7 @@ do
 	U.List(Enum.FillDirection.Vertical, 8).Parent = RL.Card
 end
 OV.Rail.HitFrames = function() return { App.RL.Col, App.RL.Card } end
+OV.Rail.Body = App.RL.Wrap
 -- a row in the rail (made once, then reused: a 30-tower late game doesn't rebuild anything)
 function App.RailRow(i)
 	local RL = App.RL
@@ -12237,6 +12270,7 @@ do
 	NX.Card.MouseButton1Click:Connect(function() U.Safe("next upgrade", function() App.OpenWindow() App.Go("Upgrades") end) end)
 end
 OV.Next.HitFrames = function() return { App.NX.Card } end
+OV.Next.Body = App.NX.Card
 function App.UpdateNext()
 	OV.Refresh(OV.Next)
 	if not OV.Next.F.Visible then return end
@@ -12266,7 +12300,7 @@ end
 
 -- your cash goal, under the top bar
 OV.Goal = OV.Add("goal", "Cash goal", App.Hud, {
-	Ghost = Vector2.new(300, 52), Hint = "Your cash goals and how far you are from each. Add them on the Match page.",
+	Ghost = Vector2.new(300, 66), Hint = "Your cash goals and how far you are from each. Add them on the Match page.",
 	Shown = function() return Live.Alive and not Live.Lobby and #App.Goals > 0 end,
 })
 App.GL = { Lines = {} }
@@ -12288,6 +12322,7 @@ do
 	GL.Card.MouseButton1Click:Connect(function() U.Safe("cash goal", function() App.OpenWindow() App.Go("Match") end) end)
 end
 OV.Goal.HitFrames = function() return { App.GL.Card } end
+OV.Goal.Body = App.GL.Card
 function App.UpdateGoalBar()
 	OV.Refresh(OV.Goal)
 	if not OV.Goal.F.Visible then return end

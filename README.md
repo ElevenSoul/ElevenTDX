@@ -59,6 +59,17 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
 
+### 1.14.1
+Fixes for Edit layout and base health. Tested in a test copy of TDX, not in a live match yet.
+
+**Fixed**
+- Edit layout: outlines sat about 58 px above their widgets, and a widget jumped up by the same amount when you started dragging it. Roblox doesn't count its own top bar in the positions Eleven reads, and Eleven now takes that into account on any screen.
+- Edit layout: Next upgrade and Cash goal showed an empty card over their sample text while there was nothing to show.
+- Base health: TDX's "5095 HP" at the top of the screen is now read, along with "HP: 900" and "Base Health: 4,200". A number on your screen that says HP beats a guess from a name.
+
+**Changed**
+- The top bar now starts under TDX's own health and wave at the top of the screen, and the cash goal under it. If you already moved them, they stay where you put them.
+
 ### 1.14.0
 The overlay, second part: your towers on the screen. Tested in a test copy of TDX, not in a live match yet.
 

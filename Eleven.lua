@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.10.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.11.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 -- one copy at a time: auto-execute and the copy queued for a teleport can both start Eleven in the same server.
 -- The second one to arrive while the first is still starting leaves it alone
@@ -87,19 +87,19 @@ local Cfg = {
 	Accent = "Iris", UIScale = 1, Toasts = true, Sort = "Hash", Zoomed = false, UpgradeQueue = true, ChainAbilities = true, ReplayWaves = true, LoadAfterTeleport = true,
 	AutoSkip = false, SkipMode = "all", SkipWaves = "", SkipFormat = false,
 	LobbyWindow = true, AutoJoin = false, JoinPick = "Matchmaking · Easy", JoinDelay = 10, JoinCalls = false, LobbyPage = "Auto join",
-	AimCalls = false, AimMode = {}, RecordAll = false, RecordKeep = 25,
+	AimCalls = false, AimMode = {}, RecordAll = false, RecordKeep = 25, MapPrints = {},
 }
 local DEFAULTS = {}
 for k, v in pairs(Cfg) do DEFAULTS[k] = type(v) == "table" and table.clone(v) or v end
 -- options whose "off" value is false but whose real value is a table or a string
 local FLEX = { WaveSource = "string", PlaceFormat = "table", SellFormat = "table", SkipFormat = "table", JoinCalls = "table", HudPos = "table", Pinned = "table", WinPos = "table", AimCalls = "table" }
 local LISTS = { AbilityOff = true, ARSkip = true, LoadoutExtra = true }
-local MAPS = { AimMode = true }   -- text -> text
+local MAPS = { AimMode = true, MapPrints = true }   -- text -> text
 local Store = { File = "Eleven.json", OldFile = "PrismHolo.json" }
 -- profiles: each keeps its own settings. Eleven.json is the "Main" profile's file and also keeps the shared settings
 local Prof = {
 	SHARED = {
-		JoinCalls = true, PlaceFormat = true, SellFormat = true, SkipFormat = true, WaveSource = true, AimCalls = true,   -- what Eleven learned about the game
+		JoinCalls = true, PlaceFormat = true, SellFormat = true, SkipFormat = true, WaveSource = true, AimCalls = true, MapPrints = true,   -- what Eleven learned about the game
 		HudPos = true, WinPos = true, Pinned = true, Page = true, LobbyPage = true, Zoomed = true,        -- where things are on screen
 		ToggleKey = true, UnloadKey = true,                                                              -- the keys
 	},
@@ -2210,27 +2210,397 @@ end
 SR.File = "Eleven_strategies.json"
 SR.Recording, SR.Rec, SR.ByHash, SR.Pending = false, nil, {}, {}
 SR.Saved, SR.Loaded = {}, false
-function SR.MapName()
-	local function str(v) return type(v) == "string" and v ~= "" and v or nil end
-	for _, holder in ipairs({ workspace, S.ReplicatedStorage, workspace:FindFirstChild("Game") }) do
-		if holder then
-			for _, k in ipairs({ "Map", "MapName", "CurrentMap" }) do
-				local v = str(holder:GetAttribute(k))
-				if v then return v end
-				local c = holder:FindFirstChild(k)
-				if c and c:IsA("StringValue") and str(c.Value) then return c.Value end
+--// MAP NAME
+-- Which map this match is on. TDX loads the map after the vote, so the name is looked for again every few seconds
+-- until it's found (a recording that started during the vote gets it then). Clues, best first:
+--   a name you gave this map (remembered by the shape of its path), a game value that holds a map's name, the
+--   folder the map's path is in, a model named after a map, a map's name on your screen.
+-- Only a single clear answer counts: the vote boards show several maps at once, and that means "not yet".
+SR.UNKNOWN = "unknown map"
+SR.MAPS = {   -- Tower Defense X maps (from the TDX wiki). Names you type are added to these
+	"Anchor Fort", "Summit", "Highrise", "Oil Rig", "Outpost", "Forge", "Research Base", "Western",
+	"Ancient Sky Island", "Apocalypse", "Blox Out", "Junction", "Moon Outpost", "Singularity", "Treasure Cove", "Baseplate Toilet",
+	"Lava World", "Borderlands", "Santa's Stronghold", "Assembly Line", "Chalet", "Cow Annoyance", "Danger Beach", "GDI Port City",
+	"Hakurei Shrine", "Limbo", "Military Harbor", "Purgatory", "Route", "Secret Forest", "Simulation", "Vapor City", "Vinland",
+	"Military Base", "Pond", "Calamity Factorium", "Hellspire", "Ragnarok", "Arctic Research Base", "Fortress Snowlyn",
+	"Dead End Valley", "Gas Station", "Misleading Pond", "Obscure Island", "Scorched Passage", "SFOTH", "Sorrows Harbor",
+	"Survival 202", "Unforgiving Winter", "Volcanic Mishap", "Winter Fort", "Super Secret Forest", "Toilet City",
+	"The Really Long Map", "Grasslands", "Carrier", "Asteroid", "Baseplate", "Blade Works", "Deserted Island",
+}
+-- values that never are a map's name
+SR.MAP_NOT = { [""] = true, none = true, ["nil"] = true, null = true, lobby = true, voting = true, vote = true, map = true, maps = true,
+	unknown = true, unknownmap = true, loading = true, intermission = true, waiting = true, random = true, default = true,
+	["false"] = true, ["true"] = true, tbd = true, empty = true, nothing = true, changemaps = true, override = true, overridemap = true }
+-- value names that hold the map that was picked
+SR.MAP_KEYS = { map = true, mapname = true, currentmap = true, selectedmap = true, chosenmap = true, activemap = true, mapchosen = true,
+	mapselected = true, currentmapname = true, loadedmap = true }
+-- folder names that say nothing about which map it is
+SR.MAP_GENERIC = { workspace = true, map = true, maps = true, currentmap = true, game = true, world = true, level = true, levels = true,
+	stage = true, folder = true, model = true, environment = true, geometry = true, scenery = true, decor = true, decorations = true,
+	terrain = true, assets = true, misc = true, important = true, ignore = true, debris = true, gameplay = true, mapfolder = true,
+	enemies = true, towers = true, path = true, paths = true, nodes = true, waypoints = true, track = true, route = true, routes = true }
+function SR.MapKey(s) return string.lower((string.gsub(tostring(s or ""), "[^%w]", ""))) end
+-- a folder name like MapHolder or Waypoints, not a map's name
+function SR.GenericName(s)
+	local k = SR.MapKey(s)
+	if SR.MAP_GENERIC[k] or AA.PATH_WORDS[k] or string.match(k, "^path%d*$") or string.match(k, "^route%d*$") then return true end
+	for _, w in ipairs({ "map", "folder", "holder", "container", "storage", "workspace", "path", "node", "waypoint", "spawn", "lobby", "vote" }) do
+		if string.find(k, w, 1, true) then return true end
+	end
+	return false
+end
+-- value names about another map than this one (the last match's, a favourite, the next vote)
+SR.MAP_OTHER = { "last", "prev", "next", "fav", "best", "unlock", "record", "vote", "option", "choice", "board", "queue" }
+function SR.OtherMapKey(k)
+	for _, w in ipairs(SR.MAP_OTHER) do if string.find(k, w, 1, true) then return true end end
+	return false
+end
+-- every map name Eleven knows: the built-in list and the names you gave maps. key -> name
+function SR.KnownMaps()
+	local rev = tostring(SR.KnownRev or 0)
+	if SR.KnownCache and SR.KnownAt == rev then return SR.KnownCache end
+	local out = {}
+	for _, n in ipairs(SR.MAPS) do out[SR.MapKey(n)] = n end
+	if type(Cfg.MapPrints) == "table" then
+		for _, n in pairs(Cfg.MapPrints) do if type(n) == "string" and SR.MapKey(n) ~= "" then out[SR.MapKey(n)] = n end end
+	end
+	SR.KnownCache, SR.KnownAt = out, rev
+	return out
+end
+function SR.KnownMap(text)
+	if type(text) ~= "string" then return nil end
+	return SR.KnownMaps()[SR.MapKey(text)]
+end
+function SR.NameLike(s)
+	if type(s) ~= "string" or #s < 3 or #s > 40 then return false end
+	if not string.find(s, "%a") or string.find(s, "[\n\r/\\]") or string.find(s, "://") then return false end
+	return not SR.MAP_NOT[SR.MapKey(s)]
+end
+-- the shape of the map's path: the same map always gives the same text
+function SR.MapPrint()
+	local ok, lines = pcall(AA.Paths)
+	if not ok or type(lines) ~= "table" or #lines == 0 then return nil end
+	local function r(v) return math.floor(v / 4 + 0.5) end
+	local parts = {}
+	for _, l in ipairs(lines) do
+		local a, b = l.P[1], l.P[#l.P]
+		if a and b then table.insert(parts, string.format("%d,%d,%d,%d,%d", r(a.X), r(a.Z), r(b.X), r(b.Z), math.floor((l.Len or 0) / 10 + 0.5))) end
+	end
+	if #parts == 0 then return nil end
+	table.sort(parts)
+	return "p" .. #parts .. ":" .. table.concat(parts, ";")
+end
+-- game values: attributes and StringValues with "map" in their name, on the usual holders and in state folders
+function SR.MapValues()
+	local holders, out = { workspace, S.ReplicatedStorage, LP }, {}
+	for _, root in ipairs({ S.ReplicatedStorage, workspace }) do
+		for _, c in ipairs(root:GetChildren()) do
+			if #holders > 300 then break end
+			if c:IsA("Folder") or c:IsA("Configuration") then
+				table.insert(holders, c)
+				if root == S.ReplicatedStorage then
+					for _, cc in ipairs(c:GetChildren()) do
+						if cc:IsA("Folder") or cc:IsA("Configuration") then table.insert(holders, cc) end
+					end
+				end
 			end
 		end
 	end
+	local function add(text, key, where)
+		if type(text) == "string" then table.insert(out, { Text = text, Key = SR.MapKey(key), Where = where }) end
+	end
+	for _, h in ipairs(holders) do
+		local okA, attrs = pcall(function() return h:GetAttributes() end)
+		if okA and type(attrs) == "table" then
+			for k, v in pairs(attrs) do
+				if type(v) == "string" and string.find(string.lower(k), "map", 1, true) then add(v, k, h.Name .. "@" .. k) end
+			end
+		end
+		if h ~= workspace then
+			for _, c in ipairs(h:GetChildren()) do
+				local l = string.lower(c.Name)
+				if string.find(l, "map", 1, true) then
+					if c:IsA("StringValue") then add(c.Value, c.Name, h.Name .. "." .. c.Name)
+					elseif c:IsA("ObjectValue") and typeof(c.Value) == "Instance" then add(c.Value.Name, c.Name, h.Name .. "." .. c.Name) end
+				end
+			end
+		else
+			for _, k in ipairs({ "Map", "MapName", "CurrentMap" }) do
+				local c = workspace:FindFirstChild(k)
+				if c and c:IsA("StringValue") then add(c.Value, k, "Workspace." .. k) end
+			end
+		end
+	end
+	return out
+end
+-- models and folders named after a map, a few levels into the workspace
+function SR.MapModels()
+	local known, seen, count = SR.KnownMaps(), {}, 0
+	local function look(node, depth)
+		for _, c in ipairs(node:GetChildren()) do
+			count += 1
+			if count > 6000 then return end
+			if (c:IsA("Model") or c:IsA("Folder")) and not D.Containers[c] and not c:FindFirstChildOfClass("Humanoid") then
+				local name = known[SR.MapKey(c.Name)]
+				if name then seen[name] = c:GetFullName() end
+				if depth < 3 then look(c, depth + 1) end
+			end
+		end
+	end
+	pcall(look, workspace, 0)
+	return seen
+end
+-- a map's name on your screen (the game's own windows, not Eleven's)
+function SR.MapOnScreen()
+	local known, seen = SR.KnownMaps(), {}
+	local pg = LP:FindFirstChildOfClass("PlayerGui")
+	if not pg then return seen end
+	local list = pg:GetDescendants()
+	if #list > 20000 then return seen end
+	for _, d in ipairs(list) do
+		if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Visible and d.Text ~= "" and #d.Text <= 60
+			and not (App.Root and d:IsDescendantOf(App.Root)) then
+			local t = string.gsub(d.Text, "<[^>]+>", "")
+			t = string.gsub(t, "^%s*[Mm][Aa][Pp]%s*[:%-]%s*", "")
+			local name = known[SR.MapKey(t)]
+			if name and SR.GuiShown(d, pg) then seen[name] = d:GetFullName() end
+		end
+	end
+	return seen
+end
+-- really on screen: it and everything it's in are visible, in a window that's switched on
+function SR.GuiShown(d, root)
+	local i = d
+	while i and i ~= root do
+		if i:IsA("GuiObject") and not i.Visible then return false end
+		if i:IsA("LayerCollector") and not i.Enabled then return false end
+		i = i.Parent
+	end
+	return true
+end
+function SR.Only(set)
+	local one, n, where = nil, 0, nil
+	for k, v in pairs(set) do n += 1 one, where = k, v end
+	if n == 1 then return one, where end
+	return nil, n
+end
+-- name, where it came from
+function SR.MapFind()
+	local job = game.JobId
+	local print = SR.MapPrint()
+	-- you named it in this match
+	local set = G.ElevenMapSet
+	if type(set) == "table" and set.Job == job and type(set.Name) == "string" and (set.Print == nil or print == nil or set.Print == print) then
+		return set.Name, "you named it"
+	end
+	-- you named this map before
+	if print and type(Cfg.MapPrints) == "table" and type(Cfg.MapPrints[print]) == "string" then
+		return Cfg.MapPrints[print], "you named it before"
+	end
+	-- a game value holding a map's name (one map, or one under a "current map" kind of name)
+	local vals = SR.MapValues()
+	local strong, picked, weak = {}, {}, {}
+	for _, v in ipairs(vals) do
+		local name = SR.KnownMap(v.Text)
+		if name and SR.OtherMapKey(v.Key) then
+			-- not this map
+		elseif name then
+			strong[name] = v.Where
+			if SR.MAP_KEYS[v.Key] then picked[name] = v.Where end
+		elseif SR.MAP_KEYS[v.Key] and SR.NameLike(v.Text) then
+			weak[v.Text] = v.Where
+		end
+	end
+	local name, where = SR.Only(picked)
+	if name then return name, "game value " .. where end
+	name, where = SR.Only(strong)
+	if name then return name, "game value " .. where end
+	-- the folder the map's path is in
+	local okP, lines = pcall(AA.Paths)
+	local pathKnown, pathWeak = {}, {}
+	if okP and type(lines) == "table" then
+		for _, l in ipairs(lines) do
+			local segs = string.split(tostring(l.Name or ""), ".")
+			local firstOther
+			for i, s in ipairs(segs) do
+				local n2 = SR.KnownMap(s)
+				if n2 then pathKnown[n2] = l.Name end
+				if i > 1 and i < #segs and not firstOther and not SR.GenericName(s) then
+					firstOther = s
+				end
+			end
+			if firstOther and SR.NameLike(firstOther) then pathWeak[firstOther] = l.Name end
+		end
+	end
+	name, where = SR.Only(pathKnown)
+	if name then return name, "path " .. where end
+	-- a model named after a map
+	local models = SR.MapModels()
+	name, where = SR.Only(models)
+	if name then return name, "model " .. where end
+	-- on your screen
+	local screen = SR.MapOnScreen()
+	name, where = SR.Only(screen)
+	if name then return name, "on screen " .. where end
+	-- not a known map, but the game calls it the map
+	name, where = SR.Only(weak)
+	if name then return name, "game value " .. where end
+	name, where = SR.Only(pathWeak)
+	if name then return name, "path " .. where end
+	-- a Map folder with a single map model in it
 	local m = workspace:FindFirstChild("Map")
 	if m then
-		local models = {}
-		for _, c in ipairs(m:GetChildren()) do if c:IsA("Model") or c:IsA("Folder") then table.insert(models, c) end end
-		if #models == 1 then return models[1].Name end
-		local v = str(m:GetAttribute("Name"))
-		if v then return v end
+		local models2 = {}
+		for _, c in ipairs(m:GetChildren()) do if c:IsA("Model") or c:IsA("Folder") then table.insert(models2, c) end end
+		if #models2 == 1 and SR.NameLike(models2[1].Name) and not SR.GenericName(models2[1].Name) then return models2[1].Name, "Workspace.Map" end
+		local v = m:GetAttribute("Name")
+		if SR.NameLike(v) then return v, "Workspace.Map@Name" end
 	end
-	return "unknown map"
+	return SR.UNKNOWN, nil
+end
+-- looked up again every 3 seconds until found, then every 15
+function SR.MapInfo()
+	local c = SR.MapCache
+	local now = os.clock()
+	local again = c and c.Name ~= SR.UNKNOWN and 15 or ((now - (Live.Start or 0) < 180) and 3 or 10)
+	if c and c.Job == game.JobId and now - c.At < again then return c.Name, c.From end
+	local ok, name, from = pcall(SR.MapFind)
+	if not ok then
+		Con.Log("WARN", "map name: " .. tostring(name))
+		name, from = SR.UNKNOWN, nil
+	end
+	if c and c.Name ~= name and name ~= SR.UNKNOWN then Con.Log("INFO", "map: " .. name .. " (" .. tostring(from) .. ")") end
+	SR.MapCache = { Job = game.JobId, At = now, Name = name, From = from }
+	return name, from
+end
+function SR.MapName()
+	if Live.Lobby then return SR.UNKNOWN end
+	return (SR.MapInfo())
+end
+function SR.MapSame(a, b) return SR.MapKey(a) == SR.MapKey(b) end
+-- what you typed, as a map's name: a known map when it is one ("purg" is Purgatory), else as typed
+function SR.CanonMap(text)
+	text = string.gsub(string.gsub(tostring(text or ""), "^%s+", ""), "%s+$", "")
+	text = string.sub(text, 1, 40)
+	if text == "" or SR.MAP_NOT[SR.MapKey(text)] then return nil end
+	local known = SR.KnownMaps()
+	local k = SR.MapKey(text)
+	if known[k] then return known[k] end
+	if #k >= 3 then
+		local hit
+		for kk, n in pairs(known) do
+			if string.sub(kk, 1, #k) == k then
+				if hit and hit ~= n then hit = false break end
+				hit = n
+			end
+		end
+		if hit then return hit end
+	end
+	return text
+end
+-- recordings saved earlier in this match without a map get it
+function SR.FixSaved(name)
+	if not name or name == SR.UNKNOWN then return 0 end
+	SR.Load()
+	local n = 0
+	for _, r in ipairs(SR.Saved) do
+		if r.Job == game.JobId and (r.Map == nil or r.Map == SR.UNKNOWN) then
+			SR.SetRecMap(r, name)
+			n += 1
+		end
+	end
+	if n > 0 then SR.Write() end
+	return n
+end
+-- a recording's map, and its name too if the name was made from the map
+function SR.SetRecMap(r, name)
+	local old = tostring(r.Map or SR.UNKNOWN)
+	r.Map = name
+	if type(r.Name) == "string" and old ~= name and string.sub(r.Name, 1, #old + 2) == old .. "  " then
+		r.Name = name .. string.sub(r.Name, #old + 1)
+	end
+end
+-- you name the map you're on. Kept for this match, and for good by the shape of its path when Eleven can read it.
+-- Empty clears it, so the map is found by itself again
+function SR.NameMap(text)
+	local name = SR.CanonMap(text)
+	local print = SR.MapPrint()
+	local prints = type(Cfg.MapPrints) == "table" and table.clone(Cfg.MapPrints) or {}
+	if not name then
+		G.ElevenMapSet = nil
+		if print then prints[print] = nil end
+		Cfg.MapPrints = prints
+		pcall(Store.Save)
+		SR.MapCache, SR.KnownRev = nil, (SR.KnownRev or 0) + 1
+		return nil, false
+	end
+	G.ElevenMapSet = { Job = game.JobId, Print = print, Name = name }
+	if print then
+		prints[print] = name
+		Cfg.MapPrints = prints
+		pcall(Store.Save)
+	end
+	SR.MapCache, SR.KnownRev = nil, (SR.KnownRev or 0) + 1
+	if SR.Rec and SR.Rec.Map ~= name then
+		SR.Rec.Map = name
+		SR.Rev = (SR.Rev or 0) + 1
+	end
+	SR.FixSaved(name)
+	Con.Log("INFO", "map named " .. name .. (print and " (remembered by its path)" or " (for this match)"))
+	return name, print ~= nil
+end
+-- while recording: the map that loaded after the vote goes into the recording
+function SR.MapStep()
+	if Live.Lobby then return end
+	local name = SR.MapName()
+	if name == SR.UNKNOWN then return end
+	local rec = SR.Rec
+	if SR.Recording and rec and (rec.Map == nil or rec.Map == SR.UNKNOWN) then
+		rec.Map = name
+		SR.Rev = (SR.Rev or 0) + 1
+		Con.Log("INFO", "strategy recorder: the map is " .. name)
+	end
+	if SR.FixedFor ~= game.JobId .. "|" .. name then
+		SR.FixedFor = game.JobId .. "|" .. name
+		SR.FixSaved(name)
+	end
+end
+-- for Copy report: what Eleven sees that could say which map this is
+function SR.MapReport()
+	local out = {}
+	local name, from = SR.MapInfo()
+	local print = SR.MapPrint()
+	table.insert(out, string.format("MAP  %s  from=%s  path-shape=%s  named=%d", tostring(name), tostring(from or "-"), print and "yes" or "no",
+		type(Cfg.MapPrints) == "table" and AR.Count(Cfg.MapPrints) or 0))
+	local vals = {}
+	for _, v in ipairs(SR.MapValues()) do
+		if #vals < 12 then table.insert(vals, v.Where .. "=" .. string.sub(v.Text, 1, 30)) end
+	end
+	table.insert(out, "  values: " .. (#vals > 0 and table.concat(vals, ", ") or "-"))
+	local okP, lines = pcall(AA.Paths)
+	local pl = {}
+	if okP and type(lines) == "table" then for i, l in ipairs(lines) do if i <= 4 then table.insert(pl, tostring(l.Name) .. " (" .. #l.P .. ")") end end end
+	table.insert(out, "  paths: " .. (#pl > 0 and table.concat(pl, ", ") or "-"))
+	local ms, ss = {}, {}
+	for n, w in pairs(SR.MapModels()) do if #ms < 8 then table.insert(ms, n .. " @ " .. w) end end
+	for n, w in pairs(SR.MapOnScreen()) do if #ss < 8 then table.insert(ss, n .. " @ " .. w) end end
+	table.insert(out, "  models: " .. (#ms > 0 and table.concat(ms, ", ") or "-"))
+	table.insert(out, "  on screen: " .. (#ss > 0 and table.concat(ss, ", ") or "-"))
+	local top = {}
+	for _, c in ipairs(workspace:GetChildren()) do
+		if #top >= 30 then break end
+		if not c:IsA("Terrain") and not c:IsA("Camera") and not (c:IsA("Model") and S.Players:GetPlayerFromCharacter(c)) then
+			table.insert(top, c.Name .. "[" .. c.ClassName .. "," .. #c:GetChildren() .. "]")
+		end
+	end
+	table.insert(out, "  workspace: " .. table.concat(top, ", "))
+	local m = workspace:FindFirstChild("Map")
+	if m then
+		local kids = {}
+		for _, c in ipairs(m:GetChildren()) do if #kids < 20 then table.insert(kids, c.Name .. "[" .. c.ClassName .. "]") end end
+		table.insert(out, "  Map: " .. table.concat(kids, ", "))
+	end
+	return out
 end
 function SR.Now()
 	local d = App.Data or {}
@@ -2299,7 +2669,7 @@ end
 function SR.Start()
 	if SR.Recording then return end
 	pcall(Reg.Rebuild)
-	SR.Rec = { Version = 1, Map = SR.MapName(), Place = game.PlaceId, Started = os.clock(), Created = os.date("%Y-%m-%d %H:%M"), Steps = {} }
+	SR.Rec = { Version = 1, Map = SR.MapName(), Job = game.JobId, Place = game.PlaceId, Started = os.clock(), Created = os.date("%Y-%m-%d %H:%M"), Steps = {} }
 	SR.ByHash, SR.Pending, SR.Before = {}, {}, {}
 	for _, e in ipairs(Reg.List) do if e.Hash ~= nil then SR.Before[tostring(e.Hash)] = true end end
 	SR.Recording = true
@@ -2341,6 +2711,11 @@ function SR.Stop(name)
 		end
 	end
 	rec.Started = nil
+	if rec.Map == nil or rec.Map == SR.UNKNOWN then
+		SR.MapCache = nil
+		local okM, m = pcall(SR.MapName)
+		if okM and m then rec.Map = m end
+	end
 	local waves = 0
 	for _, s in ipairs(rec.Steps) do if type(s.Wave) == "number" and s.Wave > waves then waves = s.Wave end end
 	rec.Waves = waves
@@ -2454,7 +2829,7 @@ function SR.Playing()
 end
 function SR.MapDiffers(rec)
 	local now = SR.MapName()
-	return rec.Map ~= nil and rec.Map ~= now and rec.Map ~= "unknown map" and now ~= "unknown map", now
+	return rec.Map ~= nil and not SR.MapSame(rec.Map, now) and rec.Map ~= SR.UNKNOWN and now ~= SR.UNKNOWN, now
 end
 function SR.Begin(rec)
 	if SR.Playing() then return false, "a replay is already running" end
@@ -6328,14 +6703,25 @@ xwm,zed
 	if k ~= "" then App.IMG_KEYS[k] = true end
 end
 App.Img = { Cache = {}, Wait = {}, Pending = {}, Busy = 0, Got = 0, Failed = 0 }
--- "Cryo Blaster" -> "cryoblaster"; "Slammer" -> "slammerbase", "Shield Tower" -> "shieldtower"
+-- "Cryo Blaster" -> "cryoblaster"; "Slammer" -> "slammerbase", "Shield Tower" -> "shieldtower", "XWM Turret" -> "xwm",
+-- a shortened name like "Cryo Heli" -> "cryohelicopter" (only when one picture starts with it)
 function App.ImgKey(name)
 	local k = string.gsub(string.lower(tostring(name or "")), "[^%w]", "")
 	if k == "" then return nil end
 	if App.IMG_KEYS[k] then return k end
-	for _, suf in ipairs({ "tower", "base", "factory" }) do
+	for _, suf in ipairs({ "tower", "base", "factory", "turret" }) do
 		if App.IMG_KEYS[k .. suf] then return k .. suf end
 		if #k > #suf and string.sub(k, -#suf) == suf and App.IMG_KEYS[string.sub(k, 1, -#suf - 1)] then return string.sub(k, 1, -#suf - 1) end
+	end
+	if #k >= 4 then
+		local hit
+		for key in pairs(App.IMG_KEYS) do
+			if string.sub(key, 1, #k) == k then
+				if hit then return nil end
+				hit = key
+			end
+		end
+		return hit
 	end
 	return nil
 end
@@ -7899,6 +8285,27 @@ do
 			App.Flash("Removed " .. U.Plural(before - #SR.Saved, "older recorded match", "older recorded matches"), T.Sub)
 		end
 	end, 170)
+	-- the map: found by itself, or named by you once
+	local mrow, mslot = U.OptionRow(hero, "This map", "", 7, 200)
+	for _, c in ipairs(mrow:GetChildren()) do
+		if c:IsA("TextLabel") and c.Text == "" then App.SRMapWhy = c end
+	end
+	App.SRMapRow = mrow
+	App.SRMapBox = U.Field(mslot, "Type the map's name", 200)
+	App.SRMapBox.FocusLost:Connect(function(enter)
+		if not enter then App.SRMapBox.Text = "" App.SRMapShown = nil return end
+		local typed = App.SRMapBox.Text
+		local name, kept = SR.NameMap(typed)
+		App.SRMapShown = nil
+		if name then
+			App.SRSavedSig = nil
+			App.Flash(kept and ("This map is " .. name .. ". Eleven will know it next time too.") or ("This map is " .. name .. " for this match"), T.Good)
+		else
+			App.Flash("Map name cleared. Eleven looks for it by itself again.", T.Sub)
+		end
+		pcall(App.PageUpdate.Strategy)
+	end)
+	mrow.Visible = not Live.Lobby
 	local cur = U.Panel(sc, 2, 4)
 	local sec = U.Section(cur, "This recording", 0)
 	App.SRCurTitle = sec:FindFirstChildWhichIsA("TextLabel")
@@ -8016,7 +8423,23 @@ App.PageUpdate.Strategy = function()
 	else
 		App.SRDot.BackgroundColor3 = T.Muted
 		App.SRTitle.Text = "Not recording"
-		App.SRSub.Text = "Map: " .. SR.MapName()
+		App.SRSub.Text = Live.Lobby and "Recording happens in a match" or ("Map: " .. SR.MapName())
+	end
+	if App.SRMapRow and App.SRMapRow.Visible then
+		local name, from = SR.MapInfo()
+		local typing = false
+		pcall(function() typing = App.SRMapBox:IsFocused() end)
+		if not typing then
+			local show = name ~= SR.UNKNOWN and name or ""
+			if App.SRMapShown ~= show then App.SRMapShown = show App.SRMapBox.Text = show end
+		end
+		if App.SRMapWhy then
+			local why
+			if name == SR.UNKNOWN then why = "Not found yet. It shows once the map loads, or type it here."
+			elseif from == "you named it" or from == "you named it before" then why = "You named it. Empty the box and press Enter to undo."
+			else why = "Found by itself. Wrong? Type the right name, press Enter." end
+			App.SRMapWhy.Text = why
+		end
 	end
 	local rev = (SR.Rev or 0) .. "|" .. tostring(rec) .. "|" .. tostring(P) .. "|" .. (SR.PlayRev or 0) .. "|" .. tostring(SR.Recording)
 	if App.SRStepsRev ~= rev then
@@ -8026,9 +8449,14 @@ App.PageUpdate.Strategy = function()
 	end
 	SR.Load()
 	local keys = {}
-	for _, r in ipairs(SR.Saved) do table.insert(keys, r.Name .. #r.Steps .. (r.Auto and "a" or "")) end
+	for _, r in ipairs(SR.Saved) do table.insert(keys, r.Name .. #r.Steps .. (r.Auto and "a" or "") .. tostring(r.Map)) end
 	local sig = table.concat(keys, "|")
-	if sig ~= App.SRSavedSig then
+	local editing = false
+	pcall(function()
+		local box = S.UserInputService:GetFocusedTextBox()
+		editing = box ~= nil and box:IsDescendantOf(App.SRSaved)
+	end)
+	if sig ~= App.SRSavedSig and not editing then
 		App.SRSavedSig = sig
 		for _, c in ipairs(App.SRSaved:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
 		if #SR.Saved == 0 then
@@ -8052,8 +8480,32 @@ App.PageUpdate.Strategy = function()
 			for _, s in ipairs(r.Steps) do
 				if s.K == "place" then places += 1 elseif s.K == "upgrade" then ups += 1 elseif s.K == "sell" then sells += 1 end
 			end
-			U.Text({ Parent = row, Text = string.format("%s  ·  %s, %s, %s  ·  up to wave %s", tostring(r.Map), U.Plural(places, "tower"), U.Plural(ups, "upgrade"), U.Plural(sells, "sell"), tostring(r.Waves or "?")),
-				Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(12, 25), Size = UDim2.new(1, -w, 0, 15), TextTruncate = Enum.TextTruncate.AtEnd })
+			local unknown = r.Map == nil or r.Map == SR.UNKNOWN
+			local sub = U.Text({ Parent = row, Text = string.format("%s  ·  %s, %s, %s  ·  up to wave %s", unknown and "unknown map (click to set)" or tostring(r.Map), U.Plural(places, "tower"), U.Plural(ups, "upgrade"), U.Plural(sells, "sell"), tostring(r.Waves or "?")),
+				Font = T.Regular, TextSize = 12, TextColor3 = unknown and T.Warn or T.Sub, Position = UDim2.fromOffset(12, 25), Size = UDim2.new(1, -w, 0, 15), TextTruncate = Enum.TextTruncate.AtEnd })
+			-- click the map to set or fix it
+			local hit = U.New("TextButton", { Parent = row, Name = "MapEdit", Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 24),
+				Size = UDim2.fromOffset(math.max(60, U.TextWidth(unknown and "unknown map (click to set)" or tostring(r.Map), 12, T.Regular) + 4), 17) })
+			hit.MouseButton1Click:Connect(function()
+				sub.Visible = false
+				hit.Visible = false
+				local box = U.Field(row, "Which map was this? Press Enter", 220)
+				box.Position = UDim2.fromOffset(8, 22)
+				box.Size = UDim2.fromOffset(220, 22)
+				box.TextSize = 12
+				box.Text = unknown and "" or tostring(r.Map)
+				box.FocusLost:Connect(function(enter)
+					local name = enter and SR.CanonMap(box.Text) or nil
+					if name and not SR.MapSame(name, r.Map) then
+						SR.SetRecMap(r, name)
+						SR.Write()
+						App.Flash(r.Name .. " is now on " .. name, T.Good)
+					end
+					App.SRSavedSig = nil
+					pcall(App.PageUpdate.Strategy)
+				end)
+				pcall(function() box:CaptureFocus() end)
+			end)
 			local armedPlay = 0
 			local play = U.Button(row, "Play", "primary", function()
 				if Live.Lobby then App.Flash("Join a match first, then press Play there", T.Warn) return end
@@ -9867,6 +10319,10 @@ function App.Report()
 	table.insert(out, string.format("STRATEGY  recording=%s  saved=%d  follow-waves=%s  place-call=%s  sell-call=%s", tostring(SR.Recording), #SR.Saved, tostring(Cfg.ReplayWaves),
 		AR.Tpl and "learned" or (AR.DefaultTpl() and "default" or "none"), AR.SellTpl and "learned" or (AR.SellCall() and "default" or "none")))
 	if SR.Rec then table.insert(out, string.format("  recording %s: %d steps, %d waiting to match", tostring(SR.Rec.Map), #SR.Rec.Steps, #SR.Pending)) end
+	if not Live.Lobby then
+		local okM, lines = pcall(SR.MapReport)
+		if okM then for _, l in ipairs(lines) do table.insert(out, l) end else table.insert(out, "MAP  error: " .. tostring(lines)) end
+	end
 	if P then
 		table.insert(out, string.format("  replay %s: %s, step %d of %d, %d done, %d skipped  (%s)", P.Rec.Name, P.State, P.I, #P.Rec.Steps, P.Done, P.SkipCount, tostring(P.Why)))
 		for i, why in pairs(P.Skipped) do table.insert(out, string.format("    skipped %d: %s", i, why)) end
@@ -10047,6 +10503,7 @@ function App.Tick()
 	App.NavDot("Abilities", Cfg.AutoAbility and T.Good or T.Muted)
 	App.NavBadge("Upgrades", #UQ.List > 0 and tostring(#UQ.List) or nil, (#UQ.List > 0 and Cfg.UpgradeQueue) and T.Accent or nil)
 	App.NavDot("Strategy", SR.Recording and T.Bad or (SR.Playing() and (SR.Play.State == "paused" and T.Warn or T.Good)) or nil)
+	pcall(SR.MapStep)
 	pcall(SR.Autosave)
 	do
 		local okR, started, have = pcall(SR.AutoStep)

@@ -19,7 +19,7 @@ Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in a
 - **Loadout**: your loadout towers and which ones auto-replace may place.
 - **Auto-replace** and **Abilities**: the switches, this session's numbers and what's waiting and why. Abilities you aim (Goo Gunner, airstrikes) are taught once on the Abilities page, then aimed for you.
 - **Upgrades**: the upgrade queue. Line up towers and the levels you want, and Eleven buys them as soon as you can afford them.
-- **Strategy** (beta): record a match (every place, upgrade and sell, with its wave and cash), or switch on **Record every match**, play a saved strategy back in another match, and share strategies with friends as a code.
+- **Strategy** (beta): record a match (every place, upgrade and sell, with its wave and cash), or switch on **Record every match**, play a saved strategy back in another match, and share strategies with friends as a code. The map is found by itself, or you name it once.
 - **Match** and **Players**: the match right now, auto skip, your cash goals, and everyone in your server with their loadout as tower pictures.
 - **Profiles**: each profile keeps its own settings and notes. Click the profile name under **Eleven** in the sidebar, or **Profiles** at the top of Settings.
 - **Settings**: **Back to the lobby**, accent colour, interface size, tower pictures, tags, glow, status card, notifications, keys, troubleshooting and reset.
@@ -40,6 +40,21 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.11.0
+Map names for recordings. Tested in a test copy of TDX, not in a live match yet.
+
+**Fixed**
+- Recordings said "unknown map". The map loads after the vote, and Eleven only looked once, when recording started, and in one place. Now it keeps looking until the map has loaded, and a recording that started during the vote gets the map then.
+- Eleven looks in more places: a game value that holds the map's name, the folder the map's path is in, a model named after a map, and the map's name on your screen. It knows every TDX map on the wiki. When the vote boards show several maps at once, that doesn't count as an answer.
+- XWM Turret showed letters instead of its picture. Names ending in "Turret" now find their picture, and so do shortened names like "Cryo Heli" when only one picture fits.
+
+**New**
+- **This map** on the Strategy page shows the map Eleven found. If it says it isn't found, or it's wrong, type the name and press Enter. A short name works too ("purg" is Purgatory). Eleven remembers it by the shape of the map's path, so the next match on that map is named straight away. Empty the box and press Enter to undo.
+- Naming the map also fixes recordings saved earlier in the same match.
+- Click the map on a saved strategy to set or fix it. Ones without a map say "unknown map (click to set)".
+- Playing a strategy on a different map still asks you to press Play again. Map names no longer have to match in upper and lower case.
+- Copy report has a **MAP** section: the name and where it came from, plus what Eleven sees that could say which map it is.
 
 ### 1.10.0
 Record every match. Tested in a test copy of TDX, not in a live match yet.

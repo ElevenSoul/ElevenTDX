@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.12.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.12.1"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 -- one copy at a time: auto-execute and the copy queued for a teleport can both start Eleven in the same server.
 -- The second one to arrive while the first is still starting leaves it alone
@@ -3267,13 +3267,13 @@ end
 --// ----------------------------------------------------------
 --// GUIDES  (strats you play by hand: the loadout it needs, then each step, and a window that shows what's next)
 --// ----------------------------------------------------------
--- A guide is written like a strat on a forum, one step per line:
---   W1 place Farm - near the start
---   W3 upgrade Farm to 2
---   W8 place 2 Snipers
---   sell Sniper
---   note: save for the boss
--- "Loadout: Farm, Sniper, ..." / "Map: ..." / "Mode: ..." lines set those too. While a guide runs, a step that
+-- A guide is one step per line: what to do, how many, the level, the tower.
+--   place 1 farm
+--   place 4 2-x oil derrick        (4 Oil Derricks, path 1 at level 2)
+--   place 2 2-x/2 sniper           (level 2 on either path)
+--   upgrade 2 3-x oil derrick
+--   remove 1 farm
+-- A wave ("W5 place ...") and a tip after a dash are optional. "Loadout: ..." / "Map: ..." / "Mode: ..." lines set those too. While a guide runs, a step that
 -- places, upgrades or sells moves on by itself once Eleven sees your towers match it; abilities and notes move on
 -- when you press Next.
 GD.File = "Eleven_guides.json"
@@ -3293,7 +3293,7 @@ GD.TOWERS = {
 GD.VERBS = {
 	place = "place", put = "place", build = "place", deploy = "place", drop = "place", plop = "place", buy = "place", get = "place", add = "place",
 	upgrade = "upgrade", upg = "upgrade", up = "upgrade", level = "upgrade", lvl = "upgrade",
-	sell = "sell",
+	sell = "sell", remove = "sell", rem = "sell", delete = "sell",
 	ability = "ability", use = "ability", activate = "ability", fire = "ability", trigger = "ability", press = "ability",
 	note = "note", tip = "note", info = "note",
 }
@@ -3405,7 +3405,8 @@ function GD.ParseLine(line, loadout)
 		rest = more or ""
 	else
 		-- no verb: "2 Farms" or "Farm" means place, anything else is a note
-		local t = GD.TowerAtStart((string.gsub(rest, "^%d+%s*[xX]?%s*", "")), loadout)
+		local bare = string.gsub(string.gsub(rest, "^%d+%s*[xX]?%s+", ""), "^[%dxX%-/%?%*]+%-[%dxX%-/%?%*]*%s+", "")
+		local t = GD.TowerAtStart(bare, loadout)
 		kind = t and "place" or "note"
 	end
 	s.K = kind
@@ -3413,64 +3414,93 @@ function GD.ParseLine(line, loadout)
 		s.Text = rest ~= "" and rest or line
 		return s
 	end
-	-- how many: "2 Farms", "2x Farm", "Farm x2", "two farms", "all farms"
-	local count
-	local n1, r1 = string.match(rest, "^(%d+)%s*[xX]?%s+(.+)$")
-	if n1 then count, rest = tonumber(n1), r1 end
-	if not count then
-		local word, r2 = string.match(rest, "^(%a+)%s+(.+)$")
-		if word and GD.NUMBERS[string.lower(word)] then count, rest = GD.NUMBERS[string.lower(word)], r2
-		elseif word and string.lower(word) == "all" then s.All, rest = true, r2 end
-	end
-	local tower, tail = GD.TowerAtStart(rest, loadout)
-	if not count then
-		local n2 = string.match(tail or "", "^[xX]%s*(%d+)")
-		if n2 then count, tail = tonumber(n2), string.gsub(tail, "^[xX]%s*%d+%s*", "") end
+	-- how many, the level and the tower, in any order: "4 2-x oil derrick", "oil derrick x4", "all farm"
+	local count, spec, words = nil, nil, {}
+	for tok in string.gmatch(rest, "%S+") do
+		local t = string.lower(tok)
+		local sp = GD.Spec(t)
+		if not count and #words == 0 and string.match(t, "^%d+$") then count = tonumber(t)
+		elseif not count and string.match(t, "^x%d+$") then count = tonumber(string.sub(t, 2))
+		elseif not count and string.match(t, "^%d+x$") then count = tonumber(string.sub(t, 1, -2))
+		elseif not count and #words == 0 and GD.NUMBERS[t] then count = GD.NUMBERS[t]
+		elseif #words == 0 and t == "all" then s.All = true
+		elseif sp and not spec then spec = sp
+		else table.insert(words, tok) end
 	end
 	s.Count = math.clamp(count or 1, 1, 50)
+	local tower, tail = GD.TowerAtStart(table.concat(words, " "), loadout)
 	local problem
 	if tower then
 		s.Tower = tower
 	else
-		local guess = string.match(rest, "^([%w'%s]-)%s+[Tt][Oo]%s") or string.match(rest, "^(%S+)") or ""
-		guess = GD.Trim(guess)
+		local guess = table.concat(words, " ")
+		guess = GD.Trim(string.match(guess, "^(.-)%s+[Tt][Oo]%s") or guess)
 		if kind ~= "ability" then
 			s.Tower = guess ~= "" and guess or nil
 			problem = guess ~= "" and ("which tower is " .. guess .. "?") or "which tower?"
 		end
-		tail = rest
+		tail = ""
 	end
 	tail = GD.Trim(tail or "")
-	if kind == "upgrade" then
-		local low2 = string.gsub(string.lower(tail), "\194\183", "-")
-		local a, b = string.match(low2, "(%d+)%s*[%-/|·:]%s*(%d+)")
-		if a then
-			a, b = tonumber(a), tonumber(b)
-			if a > 0 and b > 0 then s.Levels = { a, b }
-			elseif b > 0 then s.Path, s.Level = 2, b
-			else s.Path, s.Level = 1, a end
-		else
-			local p = string.match(low2, "path%s*(%d)") or string.match(low2, "p(%d)")
-			if string.find(low2, "bottom", 1, true) or string.find(low2, "right", 1, true) or string.find(low2, "second", 1, true) then p = p or "2" end
-			local l = string.match(low2, "to%s*(%d+)") or string.match(low2, "lvl%s*(%d+)") or string.match(low2, "level%s*(%d+)")
-			if not l then
-				local nums = {}
-				for d in string.gmatch((string.gsub(low2, "path%s*%d", "")), "%d+") do table.insert(nums, d) end
-				l = nums[#nums]
-			end
-			s.Path = math.clamp(tonumber(p) or 1, 1, 2)
-			s.Level = tonumber(l)
-			if not s.Level then
-				s.Level = nil
-				problem = problem or "upgrade to which level? (like \"to 3\" or \"2-0\")"
-			end
+	if kind == "upgrade" and not spec and tail ~= "" then
+		-- the long way: "farm to 3", "farm path 2 to 3"
+		local low2 = string.lower(tail)
+		local p = string.match(low2, "path%s*(%d)") or string.match(low2, "p(%d)")
+		if string.find(low2, "bottom", 1, true) or string.find(low2, "right", 1, true) or string.find(low2, "second", 1, true) then p = p or "2" end
+		local l = string.match(low2, "to%s*(%d+)") or string.match(low2, "lvl%s*(%d+)") or string.match(low2, "level%s*(%d+)")
+		if not l then
+			local nums = {}
+			for d in string.gmatch((string.gsub(low2, "path%s*%d", "")), "%d+") do table.insert(nums, d) end
+			l = nums[#nums]
 		end
-		if s.Level then s.Level = math.clamp(s.Level, 1, 20) end
-	elseif kind == "ability" then
+		l = tonumber(l)
+		if l then spec = (tonumber(p) == 2) and { { nil, l } } or { { l, nil } } end
+	end
+	if spec and kind ~= "ability" and kind ~= "sell" then s.Spec = spec end
+	if kind == "upgrade" and not s.Spec then problem = problem or "upgrade to which level? (like 2-x or x-3)" end
+	if kind == "ability" then
 		if tail ~= "" then s.Text = tail end
 		if not s.Tower and not s.Text then s.Text = rest end
 	end
 	return s, nil, problem
+end
+-- a level: "2-x" path 1 at 2, "x-2" path 2 at 2, "2-1" both, "2-x/2" or "2-x/x-2" either path at 2.
+-- -> list of { path 1 at least, path 2 at least } (nil = any), or nil if it isn't a level
+function GD.Spec(t)
+	t = string.gsub(string.lower(tostring(t or "")), "\194\183", "-")
+	if not string.find(t, "[%-/]") then return nil end
+	local alts, first = {}, nil
+	for part in string.gmatch(t, "[^/]+") do
+		local a, b = string.match(part, "^([%dx%?%*]+)%-%-?([%dx%?%*]+)$")
+		if a then
+			local alt = { tonumber(a), tonumber(b) }
+			if alt[1] == nil and alt[2] == nil then return nil end
+			table.insert(alts, alt)
+			first = first or alt
+		elseif first and string.match(part, "^%d+$") then
+			-- "2-x/2": the other path at 2
+			local n = tonumber(part)
+			if first[1] == nil then table.insert(alts, { n, nil }) else table.insert(alts, { nil, n }) end
+		else
+			return nil
+		end
+	end
+	for _, alt in ipairs(alts) do
+		if (alt[1] or 0) > 20 or (alt[2] or 0) > 20 then return nil end
+	end
+	return #alts > 0 and alts or nil
+end
+function GD.SpecText(spec)
+	if not spec then return "" end
+	local out = {}
+	for _, alt in ipairs(spec) do table.insert(out, tostring(alt[1] or "x") .. "-" .. tostring(alt[2] or "x")) end
+	return table.concat(out, " or ")
+end
+function GD.Meets(lv, spec)
+	for _, alt in ipairs(spec) do
+		if (alt[1] == nil or (lv[1] or 0) >= alt[1]) and (alt[2] == nil or (lv[2] or 0) >= alt[2]) then return true end
+	end
+	return false
 end
 -- all of a guide's text -> steps, meta, problems { { Line, Why } }
 function GD.Parse(text, loadout)
@@ -3495,17 +3525,13 @@ function GD.Parse(text, loadout)
 	end
 	return steps, meta, problems
 end
-function GD.LevelText(s)
-	if s.Levels then return s.Levels[1] .. "-" .. s.Levels[2] end
-	if not s.Level then return "?" end
-	return s.Path == 2 and ("0-" .. s.Level) or (s.Level .. "-0")
-end
 function GD.Describe(s)
 	local n = (s.Count or 1) > 1 and (s.Count .. "× ") or ""
 	local t = tostring(s.Tower or "?")
-	if s.K == "place" then return "Place " .. n .. t end
-	if s.K == "upgrade" then return "Upgrade " .. (s.All and "all " or "") .. t .. " to " .. GD.LevelText(s) end
-	if s.K == "sell" then return "Sell " .. (s.All and "all " or n) .. t end
+	local lv = s.Spec and GD.SpecText(s.Spec) or nil
+	if s.K == "place" then return "Place " .. n .. t .. (lv and (" at " .. lv) or "") end
+	if s.K == "upgrade" then return "Upgrade " .. (s.All and "all " or n) .. t .. " to " .. (lv or "?") end
+	if s.K == "sell" then return "Remove " .. (s.All and "all " or n) .. t end
 	if s.K == "ability" then return "Use " .. (s.Tower and (t .. (s.Text and (": " .. s.Text) or "'s ability")) or tostring(s.Text or "an ability")) end
 	return tostring(s.Text or "")
 end
@@ -3611,48 +3637,42 @@ function GD.Mine()
 	end
 	return out
 end
--- is step i done, judging by your towers? (abilities and notes never are: you press Next)
-function GD.Done(g, i, mine)
+-- how far step i is, judging by your towers: done?, have, need (for the window: "2 of 4 placed")
+function GD.Status(g, i, mine)
 	local s = g.Steps[i]
-	if not s or not s.Tower then return false end
+	if not s or not s.Tower or (s.K ~= "place" and s.K ~= "upgrade" and s.K ~= "sell") then return false end
 	local k = GD.Key(s.Tower)
 	local have = mine[k] or { Count = 0, Levels = {} }
-	if s.K == "place" or s.K == "sell" then
-		-- how many of this tower you should have after this step
-		local want = 0
+	-- how many of this tower you should have after this step
+	local want = 0
+	for j = 1, i do
+		local x = g.Steps[j]
+		if x.Tower and GD.Key(x.Tower) == k then
+			if x.K == "place" then want += x.Count or 1
+			elseif x.K == "sell" then want = x.All and 0 or math.max(0, want - (x.Count or 1)) end
+		end
+	end
+	if s.K == "sell" then return have.Count <= want, have.Count, want end
+	if s.K == "place" and have.Count < want then return false, have.Count, want, "placed" end
+	if not s.Spec then return s.K == "place", have.Count, want, "placed" end
+	-- at the level: as many as this step and the ones before it at the same level ask for
+	local need = 0
+	if s.All then
+		need = math.max(1, have.Count)
+	else
+		local key = GD.SpecText(s.Spec)
 		for j = 1, i do
 			local x = g.Steps[j]
-			if x.Tower and GD.Key(x.Tower) == k then
-				if x.K == "place" then want += x.Count or 1
-				elseif x.K == "sell" then want = x.All and 0 or math.max(0, want - (x.Count or 1)) end
-			end
+			if (x.K == "place" or x.K == "upgrade") and x.Spec and x.Tower and GD.Key(x.Tower) == k and GD.SpecText(x.Spec) == key then need += x.Count or 1 end
 		end
-		if s.K == "place" then return have.Count >= want end
-		return have.Count <= want
-	elseif s.K == "upgrade" then
-		local function reached(lv)
-			if s.Levels then return (lv[1] or 0) >= s.Levels[1] and (lv[2] or 0) >= s.Levels[2] end
-			if not s.Level then return false end
-			return (lv[s.Path or 1] or 0) >= s.Level
-		end
-		local need = 0
-		if s.All then
-			need = have.Count
-		else
-			-- the n-th upgrade of this tower to this level wants n of them there
-			for j = 1, i do
-				local x = g.Steps[j]
-				if x.K == "upgrade" and x.Tower and GD.Key(x.Tower) == k and x.Path == s.Path and x.Level == s.Level
-					and ((x.Levels == nil) == (s.Levels == nil)) and (not s.Levels or (x.Levels[1] == s.Levels[1] and x.Levels[2] == s.Levels[2])) then
-					need += 1
-				end
-			end
-		end
-		local n = 0
-		for _, lv in ipairs(have.Levels) do if reached(lv) then n += 1 end end
-		return need > 0 and n >= need
 	end
-	return false
+	local n = 0
+	for _, lv in ipairs(have.Levels) do if GD.Meets(lv, s.Spec) then n += 1 end end
+	return n >= need, n, need, "at " .. GD.SpecText(s.Spec)
+end
+-- is step i done? (abilities and notes never are by themselves: you press Next)
+function GD.Done(g, i, mine)
+	return (GD.Status(g, i, mine)) == true
 end
 -- start following a guide. In the lobby it shows your loadout, and carries on in your next match
 function GD.Begin(g, at)
@@ -3720,45 +3740,52 @@ function GD.Step()
 	end
 	return moved
 end
--- a saved macro as a guide: its towers become the loadout, its steps the lines
+-- a saved macro as a guide: its towers become the loadout, its steps the lines ("place 2 2-0 farm")
 function GD.FromMacro(rec)
-	local loadout, seen, lines = {}, {}, {}
-	local levels = {}   -- [place step] = { p1, p2 }
-	local last
-	local function w(s) return type(s.Wave) == "number" and ("W" .. s.Wave .. " ") or "" end
+	local loadout, seen, list = {}, {}, {}
+	local lv = {}   -- [place step] = { p1, p2 }
+	local function same(a, b) return (a == nil and b == nil) or (a ~= nil and b ~= nil and a[1] == b[1] and a[2] == b[2]) end
 	for _, s in ipairs(rec.Steps or {}) do
+		local last = list[#list]
 		if s.K == "place" then
 			local t = tostring(s.Tower)
 			if not seen[GD.Key(t)] and #loadout < 6 then seen[GD.Key(t)] = true table.insert(loadout, t) end
-			levels[s.I] = { 0, 0 }
-			-- two of the same tower in a row in the same wave: "place 2 Farm"
-			if last and last.K == "place" and last.Tower == t and last.Wave == s.Wave then
-				last.Count += 1
-				lines[#lines] = w(s) .. "place " .. last.Count .. " " .. t
-			else
-				last = { K = "place", Tower = t, Wave = s.Wave, Count = 1 }
-				table.insert(lines, w(s) .. "place " .. t)
-			end
+			lv[s.I] = { 0, 0 }
+			table.insert(list, { K = "place", Tower = t, Count = 1, Refs = { s.I } })
 		elseif s.K == "upgrade" then
 			local p = rec.Steps[s.Ref]
-			local lv = levels[s.Ref]
-			if p and lv then
-				local path = s.Path == 2 and 2 or 1
-				lv[path] += 1
-				local text = w(s) .. "upgrade " .. tostring(p.Tower) .. " to " .. lv[1] .. "-" .. lv[2]
-				-- the same tower again straight after: just the new level
-				if last and last.K == "upgrade" and last.Ref == s.Ref and last.Wave == s.Wave then
-					lines[#lines] = text
-				else
-					table.insert(lines, text)
-				end
-				last = { K = "upgrade", Ref = s.Ref, Wave = s.Wave }
+			local l = lv[s.Ref]
+			if p and l then
+				l[s.Path == 2 and 2 or 1] += 1
+				local now = { l[1], l[2] }
+				if last and last.K == "place" and #last.Refs == 1 and last.Refs[1] == s.Ref then last.Lv = now   -- straight after its place: "place 1 2-0 farm"
+				elseif last and last.K == "upgrade" and last.Ref == s.Ref then last.Lv = now
+				else table.insert(list, { K = "upgrade", Tower = tostring(p.Tower), Ref = s.Ref, Count = 1, Lv = now }) end
 			end
 		elseif s.K == "sell" then
 			local p = rec.Steps[s.Ref]
-			if p then table.insert(lines, w(s) .. "sell " .. tostring(p.Tower)) end
-			last = nil
+			if p then table.insert(list, { K = "sell", Tower = tostring(p.Tower), Count = 1 }) end
 		end
+	end
+	-- the same line again straight after: one line with a bigger number
+	local merged = {}
+	for _, e in ipairs(list) do
+		local m = merged[#merged]
+		if m and m.K == e.K and m.Tower == e.Tower and same(m.Lv, e.Lv) and e.K ~= "upgrade" then
+			m.Count += e.Count
+		elseif m and m.K == "upgrade" and e.K == "upgrade" and m.Tower == e.Tower and same(m.Lv, e.Lv) and m.Ref ~= e.Ref then
+			m.Count += 1
+			m.Ref = e.Ref
+		else
+			table.insert(merged, { K = e.K, Tower = e.Tower, Count = e.Count, Lv = e.Lv, Ref = e.Ref })
+		end
+	end
+	local lines = {}
+	for _, e in ipairs(merged) do
+		local lvt = e.Lv and (" " .. e.Lv[1] .. "-" .. e.Lv[2]) or ""
+		if e.K == "place" then table.insert(lines, "place " .. e.Count .. lvt .. " " .. e.Tower)
+		elseif e.K == "upgrade" then table.insert(lines, "upgrade " .. e.Count .. lvt .. " " .. e.Tower)
+		else table.insert(lines, "remove " .. e.Count .. " " .. e.Tower) end
 	end
 	GD.Load()
 	local g = { Id = GD.NewId(), Name = string.sub(tostring(rec.Name or "Macro"), 1, 40), Map = (rec.Map and rec.Map ~= SR.UNKNOWN) and rec.Map or "", Mode = "",
@@ -9111,8 +9138,7 @@ end
 --// ==========================================================
 App.PGD = App.ScrollPage("Guides", "Guides", "Strats you play yourself, step by step.")
 App.TagPill(App.PGD.Bar, "NEW", 22 + U.TextWidth("Guides", 19, T.Black) + 8, 24, 2)
-App.GD_HELP = "One step per line. W5 is the wave. Put a tip after a dash.\n"
-	.. "W1 place Farm - near the start\nW3 upgrade Farm to 2\nW6 place 2 Snipers\nW12 sell Sniper\nW15 use Commander\nnote: save up for the boss"
+App.GD_HELP = "place 1 farm\nplace 4 2-x oil derrick\nplace 2 x-2 sniper\nupgrade 4 3-x oil derrick\nplace 1 2-x/2 commander\nremove 1 farm"
 do
 	local sc = App.PGD.Scroll
 	-- your guides
@@ -9185,7 +9211,7 @@ do
 	U.List(Enum.FillDirection.Horizontal, 8, nil, Enum.VerticalAlignment.Top).Parent = App.GDLoad
 	U.Divider(ed, 6)
 	U.Section(ed, "Steps", 7)
-	U.Text({ Parent = ed, Text = "One step per line, like W5 place Farm. Words that work: place, upgrade (to 2, or 2-0), sell, use, note. A tip goes after a dash.",
+	U.Text({ Parent = ed, Text = "One step per line: place, upgrade or remove, how many, the level, the tower. 2-x is path 1 at 2, x-2 is path 2, 2-x/2 is either.",
 		Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 8 })
 	App.GDText = U.New("TextBox", {
 		Parent = ed, Text = "", PlaceholderText = App.GD_HELP, PlaceholderColor3 = T.Muted, Font = T.Mono or T.Regular, TextSize = 13, TextColor3 = T.Text,
@@ -10771,18 +10797,35 @@ function App.GuideState(s)
 	local d = App.Data or {}
 	if Live.Lobby then return "Join a match and the guide carries on there.", T.Sub end
 	if s.Wave and type(d.Wave) == "number" and d.Wave < s.Wave then return "Wait for wave " .. s.Wave .. " (it's wave " .. d.Wave .. ")", T.Warn end
+	local R = GD.Run
+	local okS, have, need, what = false, nil, nil, nil
+	if R then
+		local ok2, _, h, n, w = pcall(GD.Status, R.G, R.I, GD.Mine())
+		okS, have, need, what = ok2, h, n, w
+	end
+	if not okS then have = nil end
 	if s.K == "place" and s.Tower then
+		-- placed them all, now the level
+		if have and what and what ~= "placed" then return have .. " of " .. need .. " " .. what .. "  ·  upgrade them", T.Sub end
+		local left = (have and need) and math.max(1, need - have) or (s.Count or 1)
 		local okC, cost = pcall(AR.TowerCost, s.Tower)
 		local cash = d.Cash
+		local count = (have and (s.Count or 1) > 1) and (have .. " of " .. need .. " placed  ·  ") or ""
 		if okC and type(cost) == "number" then
-			cost = cost * (s.Count or 1)
-			if type(cash) == "number" and cash < cost then return "Costs $" .. U.Short(cost) .. "  ·  $" .. U.Short(cost - cash) .. " to go", T.Warn end
-			return "Costs $" .. U.Short(cost) .. "  ·  you can afford it", T.Good
+			cost = cost * left
+			if type(cash) == "number" and cash < cost then return count .. "$" .. U.Short(cost) .. "  ·  $" .. U.Short(cost - cash) .. " to go", T.Warn end
+			return count .. "$" .. U.Short(cost) .. "  ·  " .. (count ~= "" and "enough cash" or "you can afford it"), T.Good
 		end
-		return "Place it and this moves on by itself", T.Sub
+		return count .. "Place it and this moves on by itself", T.Sub
 	end
-	if s.K == "upgrade" then return "Upgrade it and this moves on by itself", T.Sub end
-	if s.K == "sell" then return "Sell it and this moves on by itself", T.Sub end
+	if s.K == "upgrade" then
+		if have and need and need > 1 then return have .. " of " .. need .. " " .. tostring(what) .. "  ·  moves on by itself", T.Sub end
+		return "Upgrade it and this moves on by itself", T.Sub
+	end
+	if s.K == "sell" then
+		if have and need and have - need > 1 then return "Remove " .. (have - need) .. " more and this moves on", T.Sub end
+		return "Remove it and this moves on by itself", T.Sub
+	end
 	return "Press Next when it's done", T.Sub
 end
 function App.UpdateGuide()

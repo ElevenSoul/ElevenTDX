@@ -43,6 +43,18 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
 
+### 1.12.1
+Shorter guide steps. Tested in a test copy of TDX, not in a live match yet.
+
+**Changed**
+- Guide steps are now written short: what to do, how many, the level, then the tower. For example `place 1 farm`, `place 4 2-x oil derrick`, `upgrade 4 3-x oil derrick`, `remove 1 farm`.
+- The level is path 1, then path 2. `2-x` is path 1 at 2 or more, `x-2` is path 2 at 2 or more, and `2-1` (or `2--2` for 2-2) needs both. `2-x/2` (or `2-x/x-2`) means level 2 on either path. Leave the level out to just place the tower.
+- `remove`, `sell` and `delete` all mean take that many of the tower out.
+- Counts are for the whole guide so far. `place 2 farm` and then `place 2 farm` again means 4 farms. An upgrade step counts the towers at that level or higher, so after `place 4 oil derrick`, `upgrade 4 2-x oil derrick` moves on once all 4 are at 2-x.
+- The guide window shows how far along a step is: "1 of 2 placed", then "0 of 2 at x-2" while you upgrade them.
+- The **Guide** button on a saved macro writes the steps this way too.
+- Waves, tips after a dash, `use Commander` and `note:` lines still work if you want them, but you don't need them.
+
 ### 1.12.0
 Guides, and Strategy is now called Macro. Tested in a test copy of TDX, not in a live match yet.
 

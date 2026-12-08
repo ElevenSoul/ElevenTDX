@@ -6,7 +6,7 @@
 	  · Auto-replace: a tower of yours that DIES is placed again on the same spot and upgraded back to its old
 	    level along the same paths you used. A tower you SELL is left alone unless you ask for it.
 	  · Auto-ability: fires every ability that needs no aiming the moment it's ready and affordable.
-	  · A status card while the window is hidden, pop-up notifications, floating tags and glow on your towers.
+	  · An overlay on the game screen (top bar, notifications, guide) you can move and resize, floating tags and glow on your towers.
 
 	How the tower list works (stateless - nothing is "bound" to a model, so nothing can be lost)
 	  1. Once, Eleven finds the GAME'S OWN tower list: a GetTowers()-style module function,
@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.12.1"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.13.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 -- one copy at a time: auto-execute and the copy queued for a teleport can both start Eleven in the same server.
 -- The second one to arrive while the first is still starting leaves it alone
@@ -88,11 +88,12 @@ local Cfg = {
 	AutoSkip = false, SkipMode = "all", SkipWaves = "", SkipFormat = false,
 	LobbyWindow = true, AutoJoin = false, JoinPick = "Matchmaking · Easy", JoinDelay = 10, JoinCalls = false, LobbyPage = "Auto join",
 	AimCalls = false, AimMode = {}, RecordAll = false, RecordKeep = 25, MapPrints = {}, GuideRun = false, GuidePos = false,
+	Overlay = false, OverlayScale = 0,
 }
 local DEFAULTS = {}
 for k, v in pairs(Cfg) do DEFAULTS[k] = type(v) == "table" and table.clone(v) or v end
 -- options whose "off" value is false but whose real value is a table or a string
-local FLEX = { WaveSource = "string", PlaceFormat = "table", SellFormat = "table", SkipFormat = "table", JoinCalls = "table", HudPos = "table", Pinned = "table", WinPos = "table", AimCalls = "table", GuideRun = "table", GuidePos = "table" }
+local FLEX = { WaveSource = "string", PlaceFormat = "table", SellFormat = "table", SkipFormat = "table", JoinCalls = "table", HudPos = "table", Pinned = "table", WinPos = "table", AimCalls = "table", GuideRun = "table", GuidePos = "table", Overlay = "table" }
 local LISTS = { AbilityOff = true, ARSkip = true, LoadoutExtra = true }
 local MAPS = { AimMode = true, MapPrints = true }   -- text -> text
 local Store = { File = "Eleven.json", OldFile = "PrismHolo.json" }
@@ -6927,15 +6928,17 @@ function App.Own(o)
 end
 App.Host = App.Parent()
 do
-	local OLD = { Eleven = 1, ElevenLobby = 1, ElevenHud = 1, ElevenToasts = 1, ElevenGuide = 1, ElevenWorld = 1, ElevenTag = 1, PrismHolo = 1, PrismHoloWorld = 1, PrismTag = 1, PrismHUD = 1 }
+	local OLD = { Eleven = 1, ElevenLobby = 1, ElevenHud = 1, ElevenToasts = 1, ElevenGuide = 1, ElevenEdit = 1, ElevenWorld = 1, ElevenTag = 1, PrismHolo = 1, PrismHoloWorld = 1, PrismTag = 1, PrismHUD = 1 }
 	for _, old in ipairs(App.Host:GetChildren()) do if OLD[old.Name] then pcall(function() old:Destroy() end) end end
 end
 App.Root = U.New("ScreenGui", { Name = "Eleven", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 60 })
 App.ToastGui = U.New("ScreenGui", { Name = "ElevenToasts", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 62 })
-App.Hud = U.New("ScreenGui", { Name = "ElevenHud", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 59, Enabled = false })
-App.GuideGui = U.New("ScreenGui", { Name = "ElevenGuide", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 61, Enabled = false })
+App.Hud = U.New("ScreenGui", { Name = "ElevenHud", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 59 })
+App.GuideGui = U.New("ScreenGui", { Name = "ElevenGuide", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 61 })
+-- edit layout: the toolbar and the snap lines, above everything else
+App.EditGui = U.New("ScreenGui", { Name = "ElevenEdit", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 63, Enabled = false })
 App.World = U.New("Folder", { Name = "ElevenWorld" })
-App.Guis = { App.Root, App.ToastGui, App.Hud, App.GuideGui }
+App.Guis = { App.Root, App.ToastGui, App.Hud, App.GuideGui, App.EditGui }
 App.Tags, App.Lights, App.LightSeen, App.Rows, App.Pages, App.Nav = {}, {}, {}, {}, {}, {}
 App.Visible, App.Mode, App.Frame, App.Query = true, nil, 0, ""
 App.SIZES = { { 920, 580 }, { 1140, 700 } }
@@ -7422,6 +7425,327 @@ function App.Icon(kind, parent, props)
 	return box, set
 end
 
+--// ==========================================================
+--// OVERLAY  (widgets on the game screen: the top bar, notifications and the guide)
+--// Each widget is pinned to the nearest corner or edge, so it stays put on any screen size.
+--// Edit layout is the only time they move: drag to move, drag the corner dot to resize, Hide / Show.
+--// ==========================================================
+local OV = { W = {}, List = {}, Editing = false, MARGIN = 12, SNAP = 10, GAP = 8 }
+App.OV = OV
+-- where each widget starts. A = the screen point it's pinned to (0, 0.5 or 1 across and down), X / Y = pixels from there
+OV.HOME = {
+	topbar = { A = { 0.5, 0 }, X = 0, Y = 10 },
+	toasts = { A = { 1, 0 }, X = -16, Y = 16 },
+	guide = { A = { 1, 0.5 }, X = -16, Y = 24 },
+}
+-- which widgets each preset shows
+OV.PRESETS = {
+	Minimal = { topbar = true, guide = true, toasts = false },
+	Standard = { topbar = true, guide = true, toasts = true },
+	Everything = { topbar = true, guide = true, toasts = true },
+}
+OV.PRESET_NAMES = { "Minimal", "Standard", "Everything" }
+OV.DEFAULT = "Standard"
+OV.SIZES = { Auto = 0, ["90%"] = 0.9, ["100%"] = 1, ["110%"] = 1.1, ["125%"] = 1.25 }
+OV.SIZE_NAMES = { "Auto", "90%", "100%", "110%", "125%" }
+
+-- the lobby and matches look different, so each widget has a place in both
+function OV.Side() return Live.Lobby and "L" or "M" end
+function OV.Data()
+	if type(Cfg.Overlay) ~= "table" then Cfg.Overlay = { Preset = OV.DEFAULT } end
+	local o = Cfg.Overlay
+	if type(o.Preset) ~= "string" or not OV.PRESETS[o.Preset] then o.Preset = OV.DEFAULT end
+	for _, side in ipairs({ "M", "L" }) do if type(o[side]) ~= "table" then o[side] = {} end end
+	-- 1.12 kept the guide window's spot on its own: carry it over once
+	if not o.Moved then
+		o.Moved = true
+		local gp = Cfg.GuidePos
+		if type(gp) == "table" and type(gp[1]) == "number" and type(gp[2]) == "number" and o.M.guide == nil then
+			o.M.guide = { A = { 0, 0 }, X = gp[1], Y = gp[2] }
+		end
+	end
+	return o, o[OV.Side()]
+end
+local function ovNum(v, lo, hi, def)
+	v = tonumber(v)
+	if not v or v ~= v then return def end
+	return math.clamp(v, lo, hi)
+end
+local function ovPin(v)
+	v = tonumber(v)
+	if v == 0 or v == 0.5 or v == 1 then return v end
+	return nil
+end
+-- a widget's place, size and state. Anything missing or broken falls back to where its preset puts it
+function OV.Rec(id)
+	local o, side = OV.Data()
+	local home = OV.HOME[id] or { A = { 0, 0 }, X = 16, Y = 16 }
+	local r = type(side[id]) == "table" and side[id] or {}
+	local a = type(r.A) == "table" and r.A or {}
+	local ax, ay = ovPin(a[1]), ovPin(a[2])
+	local ok = ax ~= nil and ay ~= nil
+	local preset = OV.PRESETS[o.Preset]
+	local hidden = preset[id] == false
+	if type(r.H) == "boolean" then hidden = r.H end
+	return {
+		A = ok and { ax, ay } or { home.A[1], home.A[2] },
+		X = ok and ovNum(r.X, -4000, 4000, home.X) or home.X,
+		Y = ok and ovNum(r.Y, -4000, 4000, home.Y) or home.Y,
+		S = ovNum(r.S, 0.75, 1.5, 1),
+		H = hidden,
+		C = r.C == true,
+	}
+end
+function OV.SetRec(id, r)
+	local _, side = OV.Data()
+	side[id] = {
+		A = { r.A[1], r.A[2] }, X = math.floor(r.X + 0.5), Y = math.floor(r.Y + 0.5), S = math.floor(r.S * 100 + 0.5) / 100,
+		H = r.H and true or false, C = r.C and true or nil,
+	}
+	Store.Save()
+end
+function OV.ViewSize()
+	local cam = workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize
+	if not vp or vp.X < 100 or vp.Y < 100 then return Vector2.new(1600, 900) end
+	return vp
+end
+-- one size for every widget: picked from your screen height unless you chose one
+function OV.Global()
+	local s = tonumber(Cfg.OverlayScale) or 0
+	if s > 0 then return math.clamp(s, 0.5, 2) end
+	return math.clamp(math.floor(OV.ViewSize().Y / 900 * 20 + 0.5) / 20, 0.85, 1.25)
+end
+-- the screen point nearest to where the widget sits, and how far from it
+function OV.PinFor(left, top, size)
+	local vp = OV.ViewSize()
+	local cx, cy = left + size.X / 2, top + size.Y / 2
+	local ax = cx < vp.X / 3 and 0 or (cx > vp.X * 2 / 3 and 1 or 0.5)
+	local ay = cy < vp.Y / 3 and 0 or (cy > vp.Y * 2 / 3 and 1 or 0.5)
+	return { ax, ay }, left + ax * size.X - ax * vp.X, top + ay * size.Y - ay * vp.Y
+end
+-- where a dragged widget lands: the screen edges (with a margin), the middle, and other widgets' edges pull it in
+function OV.Snap(w, pos, size)
+	local vp = OV.ViewSize()
+	local m, g, gap = OV.MARGIN, OV.SNAP, OV.GAP
+	local bx, by
+	local function tx(left, line)
+		local d = math.abs(left - pos.X)
+		if d <= g and (not bx or d < bx.D) then bx = { V = left, D = d, Line = line } end
+	end
+	local function ty(top, line)
+		local d = math.abs(top - pos.Y)
+		if d <= g and (not by or d < by.D) then by = { V = top, D = d, Line = line } end
+	end
+	tx(m) tx(vp.X - m - size.X) tx(vp.X / 2 - size.X / 2, vp.X / 2)
+	ty(m) ty(vp.Y - m - size.Y) ty(vp.Y / 2 - size.Y / 2, vp.Y / 2)
+	for _, o in ipairs(OV.List) do
+		if o ~= w and o.F.Visible then
+			local op, os = o.F.AbsolutePosition, o.F.AbsoluteSize
+			tx(op.X) tx(op.X + os.X - size.X) tx(op.X + os.X + gap) tx(op.X - gap - size.X)
+			ty(op.Y) ty(op.Y + os.Y - size.Y) ty(op.Y + os.Y + gap) ty(op.Y - gap - size.Y)
+		end
+	end
+	local x = math.clamp(bx and bx.V or pos.X, 0, math.max(0, vp.X - size.X))
+	local y = math.clamp(by and by.V or pos.Y, 0, math.max(0, vp.Y - size.Y))
+	return x, y, { X = bx and bx.Line, Y = by and by.Line }
+end
+-- a widget: a holder pinned to the screen with its own size, plus (in edit mode) an outline, a name tag, Hide and a corner dot
+function OV.Add(id, name, gui, opts)
+	opts = opts or {}
+	local f = U.Frame({ Name = "Widget_" .. id, Parent = gui, Size = UDim2.new(), AutomaticSize = Enum.AutomaticSize.XY })
+	local sc = U.New("UIScale", { Parent = f })
+	local w = { Id = id, Name = name, F = f, Scale = sc, Shown = opts.Shown or function() return true end, Always = opts.Always, OnRefresh = opts.OnRefresh }
+	if opts.Ghost then
+		-- what edit mode shows while the widget has nothing to show yet
+		local gh = U.Frame({ Name = "Ghost", Parent = f, BackgroundColor3 = T.Card, BackgroundTransparency = 0.12, Size = UDim2.fromOffset(opts.Ghost.X, opts.Ghost.Y), Visible = false })
+		U.Corner(14).Parent = gh
+		U.Stroke(0.84).Parent = gh
+		U.Pad(14, 16, 14, 16).Parent = gh
+		U.Text({ Parent = gh, Text = string.upper(name), Font = T.Bold, TextSize = 10, TextColor3 = T.AccentHi, Size = UDim2.new(1, 0, 0, 13) })
+		U.Text({ Parent = gh, Text = opts.Hint or "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top,
+			Position = UDim2.fromOffset(0, 19), Size = UDim2.new(1, 0, 1, -19) })
+		w.GhostF = gh
+	end
+	OV.W[id] = w
+	table.insert(OV.List, w)
+	return w
+end
+function OV.Apply(w, r)
+	r = r or OV.Rec(w.Id)
+	w.F.AnchorPoint = Vector2.new(r.A[1], r.A[2])
+	w.Scale.Scale = OV.Global() * r.S
+	-- keep it on the screen, even if the window got smaller since you placed it
+	local vp, sz = OV.ViewSize(), w.F.AbsoluteSize
+	local left = r.A[1] * vp.X + r.X - r.A[1] * sz.X
+	local top = r.A[2] * vp.Y + r.Y - r.A[2] * sz.Y
+	local cl = math.clamp(left, 0, math.max(0, vp.X - sz.X))
+	local ct = math.clamp(top, 0, math.max(0, vp.Y - sz.Y))
+	w.F.Position = UDim2.new(r.A[1], r.X + (cl - left), r.A[2], r.Y + (ct - top))
+end
+function OV.Refresh(w)
+	if not w then return end
+	local r = OV.Rec(w.Id)
+	local shown = w.Shown() and true or false
+	local on = OV.Editing or (shown and (not r.H or (w.Always and w.Always()) or false))
+	if w.F.Visible ~= on then w.F.Visible = on end
+	if w.GhostF then w.GhostF.Visible = OV.Editing and not shown end
+	local c = w.Chrome
+	if c then
+		c.Box.Visible = OV.Editing
+		c.Dim.Visible = r.H
+		c.Eye.Text = r.H and "Show" or "Hide"
+		c.Eye.TextColor3 = r.H and T.White or T.Text
+		c.Eye.BackgroundColor3 = r.H and T.Accent or T.Raised
+		if not (OV.Drag and OV.Drag.W == w) then c.Tag.Text = r.H and (w.Name .. "  ·  hidden") or w.Name end
+		-- the tag and Hide sit above the widget, or under it when it's at the top of the screen
+		local below = w.F.AbsolutePosition.Y < 34
+		c.Tag.Position = below and UDim2.new(0, 0, 1, 6) or UDim2.fromOffset(0, -26)
+		c.Eye.Position = below and UDim2.new(1, 0, 1, 6) or UDim2.new(1, 0, 0, -26)
+	end
+	if w.OnRefresh then pcall(w.OnRefresh, r) end
+end
+function OV.RefreshAll()
+	for _, w in ipairs(OV.List) do
+		OV.Apply(w)
+		OV.Refresh(w)
+	end
+end
+-- the edit outline for one widget (made the first time you edit the layout)
+function OV.Chrome(w)
+	if w.Chrome then return w.Chrome end
+	local c = {}
+	c.Box = U.Text({ Class = "TextButton", Name = "EditBox", Parent = w.F, Text = "", BackgroundColor3 = T.Accent, BackgroundTransparency = 0.9, Size = UDim2.fromScale(1, 1), ZIndex = 50, Visible = false })
+	Theme.Bind(c.Box, "BackgroundColor3", function() return T.Accent end)
+	U.Corner(14).Parent = c.Box
+	local st = U.Stroke(0, T.Accent, 2)
+	Theme.Bind(st, "Color", function() return T.Accent end)
+	st.Parent = c.Box
+	c.Dim = U.Frame({ Parent = c.Box, BackgroundColor3 = T.Ink, BackgroundTransparency = 0.3, Size = UDim2.fromScale(1, 1), Visible = false, ZIndex = 1 })
+	U.Corner(14).Parent = c.Dim
+	c.Tag = U.Text({ Parent = c.Box, Text = w.Name, Font = T.Bold, TextSize = 11, TextColor3 = T.White, BackgroundColor3 = T.Accent, BackgroundTransparency = 0,
+		AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 20), Position = UDim2.fromOffset(0, -26), ZIndex = 5 })
+	Theme.Bind(c.Tag, "BackgroundColor3", function() return T.Accent end)
+	U.Corner(UDim.new(1, 0)).Parent = c.Tag
+	U.Pad(0, 9, 0, 9).Parent = c.Tag
+	c.Eye = U.Text({ Class = "TextButton", Parent = c.Box, Text = "Hide", Font = T.Bold, TextSize = 11, TextColor3 = T.Text, TextXAlignment = Enum.TextXAlignment.Center,
+		BackgroundColor3 = T.Raised, BackgroundTransparency = 0, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, -26), Size = UDim2.fromOffset(54, 20), ZIndex = 5 })
+	U.Corner(UDim.new(1, 0)).Parent = c.Eye
+	U.Stroke(0.82).Parent = c.Eye
+	c.Grip = U.Text({ Class = "TextButton", Parent = c.Box, Text = "", BackgroundColor3 = T.White, BackgroundTransparency = 0, AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(1, 1), Size = UDim2.fromOffset(14, 14), ZIndex = 6 })
+	U.Corner(UDim.new(1, 0)).Parent = c.Grip
+	local gs = U.Stroke(0, T.Accent, 3)
+	Theme.Bind(gs, "Color", function() return T.Accent end)
+	gs.Parent = c.Grip
+	c.Eye.MouseButton1Click:Connect(function()
+		local r = OV.Rec(w.Id)
+		r.H = not r.H
+		OV.SetRec(w.Id, r)
+		OV.Refresh(w)
+	end)
+	local function begin(mode)
+		return function(input)
+			if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+			if mode == "move" and OV.Drag and OV.Drag.Mode == "size" then return end
+			OV.BeginDrag(w, mode, input)
+		end
+	end
+	c.Box.InputBegan:Connect(begin("move"))
+	c.Grip.InputBegan:Connect(begin("size"))
+	w.Chrome = c
+	return c
+end
+function OV.BeginDrag(w, mode, input)
+	OV.Drag = { W = w, Mode = mode, From = Vector2.new(input.Position.X, input.Position.Y), Pos = w.F.AbsolutePosition, Size = w.F.AbsoluteSize, S = OV.Rec(w.Id).S }
+	local con
+	con = input.Changed:Connect(function()
+		if input.UserInputState == Enum.UserInputState.End then
+			con:Disconnect()
+			if OV.Drag and OV.Drag.W == w then OV.EndDrag() end
+		end
+	end)
+end
+function OV.DragTo(p)
+	local d = OV.Drag
+	if not d then return end
+	local delta = p - d.From
+	if not d.Moved and delta.Magnitude < 3 then return end   -- a click (Hide, or just a tap) isn't a move
+	d.Moved = true
+	local w, r = d.W, OV.Rec(d.W.Id)
+	if d.Mode == "size" then
+		local w0 = math.max(40, d.Size.X)
+		r.S = math.clamp(math.floor(d.S * (w0 + delta.X) / w0 * 20 + 0.5) / 20, 0.75, 1.5)
+		if w.Chrome then w.Chrome.Tag.Text = w.Name .. "  ·  " .. math.floor(r.S * 100 + 0.5) .. "%" end
+		OV.ShowLines(nil)
+	else
+		local left, top, lines = OV.Snap(w, d.Pos + delta, d.Size)
+		r.A, r.X, r.Y = OV.PinFor(left, top, d.Size)
+		OV.ShowLines(lines)
+	end
+	d.Rec = r
+	OV.Apply(w, r)
+end
+function OV.EndDrag()
+	local d = OV.Drag
+	OV.Drag = nil
+	OV.ShowLines(nil)
+	if d and d.Moved and d.Rec then OV.SetRec(d.W.Id, d.Rec) end
+	OV.RefreshAll()
+end
+On(S.UserInputService.InputChanged, function(input)
+	if OV.Drag and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		OV.DragTo(Vector2.new(input.Position.X, input.Position.Y))
+	end
+end)
+-- pick a preset: every widget goes back to its place, size and Hide / Show from that preset
+function OV.UsePreset(name)
+	if not OV.PRESETS[name] then return false end
+	local o = OV.Data()
+	o.Preset = name
+	o[OV.Side()] = {}
+	Store.Save()
+	OV.RefreshAll()
+	pcall(App.UpdateHud)
+	pcall(App.UpdateGuide)
+	return true
+end
+-- the screen spots Eleven owns right now (so a click there isn't taken for a click on the game)
+function OV.Frames()
+	local out = {}
+	for _, w in ipairs(OV.List) do
+		if w.F.Visible and w.HitFrames then
+			for _, f in ipairs(w.HitFrames()) do table.insert(out, f) end
+		end
+	end
+	return out
+end
+if workspace.CurrentCamera then On(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"), function() pcall(OV.RefreshAll) end) end
+OV.Sets = { Preset = {}, Size = {} }   -- the preset and size pickers here and on Settings, kept in step
+function OV.SizeName()
+	local cur = tonumber(Cfg.OverlayScale) or 0
+	for k, v in pairs(OV.SIZES) do if math.abs(v - cur) < 0.01 then return k end end
+	return "Auto"
+end
+function OV.SyncPickers()
+	local p, sz = OV.Data().Preset, OV.SizeName()
+	for _, set in ipairs(OV.Sets.Preset) do pcall(set, p) end
+	for _, set in ipairs(OV.Sets.Size) do pcall(set, sz) end
+end
+function OV.PickPreset(name)
+	if OV.UsePreset(name) then
+		OV.SyncPickers()
+		App.Flash("Layout: " .. name .. ". Every widget is back in its place.", T.Accent)
+	end
+end
+function OV.PickSize(name)
+	Cfg.OverlayScale = OV.SIZES[name] or 0
+	Store.Save()
+	OV.SyncPickers()
+	OV.RefreshAll()
+	if OV.ToolScale then OV.ToolScale.Scale = OV.Global() end
+end
+
 --// ----------------------------------------------------------
 --// WINDOW SHELL
 --// ----------------------------------------------------------
@@ -7511,7 +7835,6 @@ function App.Fit()
 	App.BaseScale = math.clamp(math.min(want, (vp.X - 40) / w, (vp.Y - 40) / h), 0.45, 1.5)
 	App.Scale.Scale = App.BaseScale
 	App.ClampWindow()
-	if App.ClampHud then App.ClampHud() end
 end
 App.Fit()
 if workspace.CurrentCamera then On(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"), App.Fit) end
@@ -7750,7 +8073,7 @@ function App.OptionSwitch(parent, title, desc, key, order, after)
 	App.Switches[key] = App.Switches[key] or {}
 	table.insert(App.Switches[key], set)
 end
--- change a saved on/off option from anywhere (a switch, the status card, the overview) and keep every switch in step
+-- change a saved on/off option from anywhere (a switch, the top bar, the overview) and keep every switch in step
 function App.SetOption(key, v, fromSwitch)
 	Cfg[key] = v
 	Store.Save()
@@ -9588,7 +9911,9 @@ function App.OverEleven(pos)
 		end
 		return false
 	end
-	return (App.Root.Enabled and not App.Minimized and inside(App.Holder)) or inside(App.Mini)
+	if (App.Root.Enabled and not App.Minimized and inside(App.Holder)) or inside(App.Mini) then return true end
+	for _, f in ipairs(OV.Frames()) do if inside(f) then return true end end
+	return false
 end
 -- Matchmaking / Party / Solo: keeps the mode when it can
 function App.AJWay(way)
@@ -10178,17 +10503,28 @@ do
 		App.ABSig = nil
 	end)
 
-	local world = U.Panel(sc, 2, 10)
+	local ov = U.Panel(sc, 2, 10)
+	U.Section(ov, "Overlay", 0)
+	App.OptionSwitch(ov, "Top bar", "Wave, cash and your automation at the top of the screen. Click a pill to switch it.", "StatusHud", 1, function() pcall(App.UpdateHud) end)
+	U.Divider(ov, 2)
+	local _, ovl = U.OptionRow(ov, "Layout", "Move, resize or hide the top bar, notifications and the guide.", 3, 140)
+	U.Button(ovl, "Edit layout", "primary", function() OV.Edit(true) end, 120)
+	U.Divider(ov, 4)
+	local _, ovp = U.OptionRow(ov, "Preset", "Picking one puts every widget back in its place.", 5, 280)
+	table.insert(OV.Sets.Preset, (U.Segmented(ovp, OV.PRESET_NAMES, OV.Data().Preset, function(v) OV.PickPreset(v) end, 280)))
+	U.Divider(ov, 6)
+	local _, zslot = U.OptionRow(ov, "Overlay size", "Auto picks it from your screen height.", 7, 280)
+	table.insert(OV.Sets.Size, (U.Segmented(zslot, OV.SIZE_NAMES, OV.SizeName(), function(v) OV.PickSize(v) end, 280)))
+	U.Divider(ov, 8)
+	App.OptionSwitch(ov, "Notifications while hidden", "Pop-ups like \"Replaced EDJ\" even when the window is hidden.", "Toasts", 9)
+
+	local world = U.Panel(sc, 3, 10)
 	U.Section(world, "In the world", 0)
 	App.OptionSwitch(world, "Floating tags", "Hash, name and level above each of your towers.", "Tags", 1, function() App.Layout() end)
 	U.Divider(world, 2)
 	App.OptionSwitch(world, "Glow", "Colour each of your towers by its hash.", "Glow", 3)
-	U.Divider(world, 4)
-	App.OptionSwitch(world, "Status card", "A small card with the match and automation while the window is hidden.", "StatusHud", 5, function() pcall(App.UpdateHud) end)
-	U.Divider(world, 6)
-	App.OptionSwitch(world, "Notifications while hidden", "Pop-ups like \"Replaced EDJ\" even when the window is hidden.", "Toasts", 7)
 
-	local keys = U.Panel(sc, 3, 10)
+	local keys = U.Panel(sc, 4, 10)
 	U.Section(keys, "Keyboard", 0)
 	App.KeyRow(keys, "Show / hide Eleven", "ToggleKey", 1)
 	U.Divider(keys, 2)
@@ -10204,7 +10540,7 @@ do
 		App.LobbyBtn = U.Button(lslot, "Go to lobby", "danger", function(btn) App.BackToLobby(btn) end, 130)
 	end
 
-	local det = U.Panel(sc, 4, 10)
+	local det = U.Panel(sc, 5, 10)
 	U.Section(det, "Troubleshooting", 0)
 	U.Text({ Parent = det, Text = "If towers are missing from the list, try these in order.", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 1 })
 	local acts = U.Frame({ Parent = det, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 2 })
@@ -10220,17 +10556,15 @@ do
 	U.Divider(det, 7)
 	App.OptionSwitch(det, "Open in the lobby", "Eleven opens a smaller window in the lobby, with auto join. Off: it only shows a notice there.", "LobbyWindow", 8)
 
-	local reset = U.Panel(sc, 5, 10)
+	local reset = U.Panel(sc, 6, 10)
 	U.Section(reset, "Reset", 0)
 	local racts = U.Frame({ Parent = reset, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 1 })
 	U.List(Enum.FillDirection.Horizontal, 8).Parent = racts
 	U.Button(racts, "Centre the window", nil, function()
 		App.Holder.Position = UDim2.fromScale(0.5, 0.5)
 		Cfg.WinPos = false
-		Cfg.HudPos = false
-		App.HudCard.Position = UDim2.fromOffset(16, 72)
 		Store.Save()
-		App.Flash("Window and status card moved back", T.Sub)
+		App.Flash("Window moved back to the middle. Edit layout moves the widgets.", T.Sub)
 	end, nil, 1)
 	App.ResetArmed = 0
 	U.Button(racts, "Reset all settings", "danger", function()
@@ -10597,27 +10931,52 @@ App.PageUpdate.About = function()
 end
 
 --// ==========================================================
---// NOTIFICATIONS (stacked, top-right; also while the window is hidden if you want)
+--// NOTIFICATIONS (a widget, top right by default; also while the window is hidden if you want)
 --// ==========================================================
-App.ToastHolder = U.Frame({ Parent = App.ToastGui, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, 16), Size = UDim2.new(0, 330, 1, -32) })
 App.ToastList = {}
-App.TOAST_H, App.TOAST_GAP = 62, 8
+App.TOAST_H, App.TOAST_GAP, App.TOAST_MAX = 62, 8, 4
+-- shown while the window is open even when you hid the widget: they're how the window answers you
+OV.Toasts = OV.Add("toasts", "Notifications", App.ToastGui, {
+	Ghost = Vector2.new(330, 62), Hint = "Notifications stack here. Pinned to the bottom, they stack upwards.",
+	Shown = function() return #App.ToastList > 0 end,
+	Always = function() return App.Visible and not App.Minimized end,
+	OnRefresh = function(r)
+		local up = r.A[2] == 1
+		OV.Toasts.GhostF.AnchorPoint = Vector2.new(0, up and 1 or 0)
+		OV.Toasts.GhostF.Position = UDim2.fromScale(0, up and 1 or 0)
+	end,
+})
+OV.Toasts.HitFrames = function()
+	local out = {}
+	for _, t in ipairs(App.ToastList) do table.insert(out, t.F) end
+	return out
+end
+App.ToastHolder = U.Frame({ Name = "Toasts", Parent = OV.Toasts.F, Size = UDim2.fromOffset(330, App.TOAST_MAX * (App.TOAST_H + App.TOAST_GAP) - App.TOAST_GAP) })
+-- newest first, from the edge the widget is pinned to; they slide in from the nearest side of the screen
+function App.ToastSpot(i)
+	local r = OV.Rec("toasts")
+	local y = (i - 1) * (App.TOAST_H + App.TOAST_GAP)
+	if r.A[2] == 1 then y = App.ToastHolder.Size.Y.Offset - App.TOAST_H - y end
+	return y, r.A[1] == 0 and -360 or 360
+end
 function App.Restack()
 	for i, t in ipairs(App.ToastList) do
-		U.Tween(t.F, 0.3, { Position = UDim2.fromOffset(0, (i - 1) * (App.TOAST_H + App.TOAST_GAP)) })
+		U.Tween(t.F, 0.3, { Position = UDim2.fromOffset(0, (App.ToastSpot(i))) })
 	end
 end
 function App.DropToast(t)
 	local i = table.find(App.ToastList, t)
 	if not i then return end
 	table.remove(App.ToastList, i)
-	U.Tween(t.F, 0.3, { Position = UDim2.fromOffset(360, t.F.Position.Y.Offset) })
+	local _, side = App.ToastSpot(1)
+	U.Tween(t.F, 0.3, { Position = UDim2.fromOffset(side, t.F.Position.Y.Offset) })
 	task.delay(0.32, function() pcall(function() t.F:Destroy() end) end)
 	App.Restack()
 end
 function App.Flash(text, col)
 	if not Live.Alive or not App.ToastHolder or not App.ToastHolder.Parent then return end
-	if not App.Visible and not Cfg.Toasts then return end
+	local open = App.Visible and not App.Minimized
+	if not open and (not Cfg.Toasts or OV.Rec("toasts").H) then return end
 	col = col or T.Accent
 	text = tostring(text)
 	-- the same message twice in a row: refresh it instead of stacking a copy
@@ -10630,7 +10989,8 @@ function App.Flash(text, col)
 		task.delay(3.6, function() if top.Token == tok then App.DropToast(top) end end)
 		return
 	end
-	local f = U.Frame({ Parent = App.ToastHolder, BackgroundColor3 = T.Card, BackgroundTransparency = 0.04, Size = UDim2.new(1, 0, 0, App.TOAST_H), Position = UDim2.fromOffset(360, 0), ClipsDescendants = true })
+	local y0, side = App.ToastSpot(1)
+	local f = U.Frame({ Parent = App.ToastHolder, BackgroundColor3 = T.Card, BackgroundTransparency = 0.04, Size = UDim2.new(1, 0, 0, App.TOAST_H), Position = UDim2.fromOffset(side, y0), ClipsDescendants = true })
 	U.Corner(12).Parent = f
 	U.Stroke(0.88).Parent = f
 	local ring = U.Frame({ Parent = f, BackgroundColor3 = col, BackgroundTransparency = 0.82, Position = UDim2.new(0, 14, 0.5, -14), Size = UDim2.fromOffset(28, 28) })
@@ -10643,7 +11003,8 @@ function App.Flash(text, col)
 	local bar = U.Frame({ Parent = f, BackgroundColor3 = col, BackgroundTransparency = 0.3, AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 2) })
 	local t = { F = f, Text = text, Bar = bar, Token = 1 }
 	table.insert(App.ToastList, 1, t)
-	while #App.ToastList > 4 do App.DropToast(App.ToastList[#App.ToastList]) end
+	while #App.ToastList > App.TOAST_MAX do App.DropToast(App.ToastList[#App.ToastList]) end
+	OV.Refresh(OV.Toasts)
 	App.Restack()
 	U.Tween(bar, 3.6, { Size = UDim2.new(0, 0, 0, 2) }, Enum.EasingStyle.Linear)
 	task.delay(3.6, function() if t.Token == 1 then App.DropToast(t) end end)
@@ -10672,29 +11033,61 @@ function App.Minimize()
 	task.delay(0.2, function()
 		if App.Minimized then
 			App.Holder.Visible = false
-			App.Mini.Visible = true
 			pcall(App.UpdateHud)
-			App.Mini.Size = UDim2.fromOffset(40, 40)
-			U.Tween(App.Mini, 0.4, { Size = UDim2.fromOffset(300, 40) }, Enum.EasingStyle.Back)
+			OV.Refresh(OV.Toasts)
 		end
 	end)
 end
 function App.Restore()
 	App.Minimized = false
-	pcall(App.UpdateHud)
 	App.Mini.Visible = false
 	App.Holder.Visible = true
+	pcall(App.UpdateHud)
+	OV.Refresh(OV.Toasts)
 	if App.RowsStale then pcall(App.Sync) end
 	App.Scale.Scale = (App.BaseScale or 1) * 0.92
 	U.Tween(App.Scale, 0.32, { Scale = App.BaseScale or 1 }, Enum.EasingStyle.Back)
 end
 App.Mini.MouseButton1Click:Connect(function() App.Restore() end)
+-- the pill only shows while Eleven teaches you something (it says what to do), or when the top bar is off
+function App.PillWanted()
+	return App.Minimized and not App.Holder.Visible and (AA.Teaching ~= nil or AJ.Teaching ~= nil or not OV.TopOn())
+end
+function App.SyncPill()
+	local want = App.PillWanted() and true or false
+	if App.Mini.Visible == want then return end
+	App.Mini.Visible = want
+	if want then
+		App.Mini.Size = UDim2.fromOffset(40, 40)
+		U.Tween(App.Mini, 0.4, { Size = UDim2.fromOffset(300, 40) }, Enum.EasingStyle.Back)
+	end
+end
+function App.OpenWindow()
+	if OV.Editing then OV.Edit(false) end
+	if App.Minimized then App.Restore() end
+	if not App.Visible then App.SetVisible(true) end
+end
+-- the logo on the top bar and the show / hide key
+function App.ToggleWindow()
+	if OV.Editing then OV.Edit(false) return end
+	if App.Minimized then
+		App.Restore()
+		if not App.Visible then App.SetVisible(true) end
+		return
+	end
+	App.SetVisible(not App.Visible)
+end
 
 --// ==========================================================
 --// GUIDE WINDOW  (while you follow a guide: what to do now and next)
 --// ==========================================================
-App.GuideCard = U.Frame({ Parent = App.GuideGui, BackgroundColor3 = T.Card, BackgroundTransparency = 0.04, Position = UDim2.new(1, -356, 0, 120), Size = UDim2.fromOffset(330, 0),
+OV.Guide = OV.Add("guide", "Guide", App.GuideGui, {
+	Ghost = Vector2.new(330, 150), Hint = "Your guide shows here when you press Begin on the Guides page: the step to do now, Back and Next, and what's after it.",
+	Shown = function() return GD.Run ~= nil end,
+})
+App.GuideCard = U.Frame({ Parent = OV.Guide.F, BackgroundColor3 = T.Card, BackgroundTransparency = 0.04, Size = UDim2.fromOffset(330, 0),
 	AutomaticSize = Enum.AutomaticSize.Y, Visible = false })
+OV.Guide.HitFrames = function() return { App.GuideCard } end
 U.Corner(14).Parent = App.GuideCard
 U.Stroke(0.84).Parent = App.GuideCard
 U.Pad(12, 14, 12, 14).Parent = App.GuideCard
@@ -10704,9 +11097,21 @@ do
 	-- header: drag handle, name, step count, close
 	App.GWHead = U.Text({ Class = "TextButton", Parent = c, Text = "", Size = UDim2.new(1, 0, 0, 34), LayoutOrder = 0 })
 	U.Text({ Parent = App.GWHead, Text = "GUIDE", Font = T.Bold, TextSize = 10, TextColor3 = T.AccentHi, Size = UDim2.new(1, -40, 0, 13) })
-	App.GWName = U.Text({ Parent = App.GWHead, Text = "", Font = T.Bold, TextSize = 14, TextColor3 = T.Text, Position = UDim2.fromOffset(0, 15), Size = UDim2.new(1, -110, 0, 18), TextTruncate = Enum.TextTruncate.AtEnd })
+	App.GWName = U.Text({ Parent = App.GWHead, Text = "", Font = T.Bold, TextSize = 14, TextColor3 = T.Text, Position = UDim2.fromOffset(0, 15), Size = UDim2.new(1, -150, 0, 18), TextTruncate = Enum.TextTruncate.AtEnd })
 	App.GWCount = U.Text({ Parent = App.GWHead, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -34, 0, 15), Size = UDim2.fromOffset(80, 18) })
+		Position = UDim2.new(1, -66, 0, 15), Size = UDim2.fromOffset(80, 18) })
+	-- fold it down to the step and Back / Next
+	local fold = U.Text({ Class = "TextButton", Parent = App.GWHead, Text = "–", Font = T.Bold, TextSize = 16, TextColor3 = T.Sub, TextXAlignment = Enum.TextXAlignment.Center,
+		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -32, 0, 4), Size = UDim2.fromOffset(28, 28), BackgroundColor3 = T.White, BackgroundTransparency = 0.95 })
+	U.Corner(8).Parent = fold
+	App.GWFold = fold
+	fold.MouseButton1Click:Connect(function()
+		local r = OV.Rec("guide")
+		r.C = not r.C
+		OV.SetRec("guide", r)
+		App.GWDrawn = nil
+		pcall(App.UpdateGuide)
+	end)
 	local x = U.Text({ Class = "TextButton", Parent = App.GWHead, Text = "×", Font = T.Bold, TextSize = 18, TextColor3 = T.Sub, TextXAlignment = Enum.TextXAlignment.Center,
 		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 4), Size = UDim2.fromOffset(28, 28), BackgroundColor3 = T.White, BackgroundTransparency = 0.95 })
 	U.Corner(8).Parent = x
@@ -10757,41 +11162,6 @@ do
 	App.GWList = U.Frame({ Parent = c, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 6 })
 	U.List(Enum.FillDirection.Vertical, 4).Parent = App.GWList
 end
-function App.ClampGuide()
-	local cam = workspace.CurrentCamera
-	if not (cam and App.GuideCard) then return end
-	local vp = cam.ViewportSize
-	local p = App.GuideCard.Position
-	local x = p.X.Scale * vp.X + p.X.Offset
-	local y = p.Y.Scale * vp.Y + p.Y.Offset
-	App.GuideCard.Position = UDim2.fromOffset(math.clamp(x, 0, math.max(0, vp.X - 330)), math.clamp(y, 0, math.max(0, vp.Y - 80)))
-end
-if type(Cfg.GuidePos) == "table" and type(Cfg.GuidePos[1]) == "number" and type(Cfg.GuidePos[2]) == "number" then
-	App.GuideCard.Position = UDim2.fromOffset(Cfg.GuidePos[1], Cfg.GuidePos[2])
-end
-App.GWHead.InputBegan:Connect(function(input)
-	if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
-	App.ClampGuide()
-	App.GuideDrag = { From = Vector2.new(input.Position.X, input.Position.Y), Pos = App.GuideCard.Position }
-	local con
-	con = input.Changed:Connect(function()
-		if input.UserInputState == Enum.UserInputState.End then
-			App.GuideDrag = nil
-			con:Disconnect()
-			App.ClampGuide()
-			local pos = App.GuideCard.Position
-			Cfg.GuidePos = { pos.X.Offset, pos.Y.Offset }
-			Store.Save()
-		end
-	end)
-end)
-On(S.UserInputService.InputChanged, function(input)
-	local d = App.GuideDrag
-	if d and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-		local delta = Vector2.new(input.Position.X, input.Position.Y) - d.From
-		App.GuideCard.Position = UDim2.fromOffset(d.Pos.X.Offset + delta.X, d.Pos.Y.Offset + delta.Y)
-	end
-end)
 -- what the step needs from you right now
 function App.GuideState(s)
 	local d = App.Data or {}
@@ -10830,9 +11200,13 @@ function App.GuideState(s)
 end
 function App.UpdateGuide()
 	local R = GD.Run
-	App.GuideGui.Enabled = R ~= nil
 	App.GuideCard.Visible = R ~= nil
+	OV.Refresh(OV.Guide)
 	if not R then App.GWDrawn = nil return end
+	-- folded: just the step to do and Back / Next
+	local folded = OV.Rec("guide").C
+	App.GWFold.Text = folded and "+" or "–"
+	App.GWInfo.Visible = not folded
 	local g = R.G
 	local n = #g.Steps
 	local done = R.I > n
@@ -10855,9 +11229,9 @@ function App.UpdateGuide()
 	App.GWInfo.Text = table.concat(bits, sep)
 	-- the loadout: always in the lobby, else until the first step is done or while something's missing
 	local check, missing = GD.LoadoutCheck(g)
-	local showLoad = #check > 0 and (Live.Lobby or R.I <= 1 or (missing or 0) > 0)
+	local showLoad = #check > 0 and (Live.Lobby or R.I <= 1 or (missing or 0) > 0) and not folded
 	App.GWLoad.Visible = showLoad
-	local sig = table.concat({ tostring(R.Rev or 0), R.I, tostring(g.Updated), tostring(missing), tostring(showLoad), tostring(Live.Lobby) }, "|")
+	local sig = table.concat({ tostring(R.Rev or 0), R.I, tostring(g.Updated), tostring(missing), tostring(showLoad), tostring(Live.Lobby), tostring(folded) }, "|")
 	if sig ~= App.GWDrawn then
 		App.GWDrawn = sig
 		for _, c in ipairs(App.GWIcons:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
@@ -10907,8 +11281,8 @@ function App.UpdateGuide()
 			U.Text({ Parent = r, Text = (x.Wave and ("W" .. x.Wave .. "  ") or "") .. GD.Describe(x), Font = T.Font, TextSize = 12, TextColor3 = T.Sub,
 				Position = UDim2.fromOffset(28, 0), Size = UDim2.new(1, -28, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd })
 		end
-		App.GWNextL.Visible = shown > 0
-		App.GWList.Visible = shown > 0
+		App.GWNextL.Visible = shown > 0 and not folded
+		App.GWList.Visible = shown > 0 and not folded
 		-- a step that just got done by itself: a little flash
 		if R.MovedAt and os.clock() - R.MovedAt < 1 then
 			App.GWNow.BackgroundTransparency = 0.55
@@ -10927,190 +11301,326 @@ function App.UpdateGuide()
 end
 
 --// ==========================================================
---// STATUS CARD  (while the window is hidden or minimised)
+--// TOP BAR  (a widget: the match at a glance, your automation as pills you can click, and the way into the window)
 --// ==========================================================
-App.HudCard = U.Frame({ Parent = App.Hud, BackgroundColor3 = T.Card, BackgroundTransparency = 0.06, Position = UDim2.fromOffset(16, 72), Size = UDim2.fromOffset(268, 0), AutomaticSize = Enum.AutomaticSize.Y })
-U.Corner(14).Parent = App.HudCard
-U.Stroke(0.86).Parent = App.HudCard
-U.Pad(12, 14, 12, 14).Parent = App.HudCard
-U.List(Enum.FillDirection.Vertical, 10).Parent = App.HudCard
+function OV.TopOn() return Cfg.StatusHud and not OV.Rec("topbar").H end
+OV.Top = OV.Add("topbar", "Top bar", App.Hud, {
+	Shown = function() return Cfg.StatusHud and Live.Alive and not App.Mini.Visible end,
+})
+App.Top = {}
 do
-	-- header: drag handle
-	App.HudHead = U.Text({ Class = "TextButton", Parent = App.HudCard, Text = "", Size = UDim2.new(1, 0, 0, 22), LayoutOrder = 0 })
-	U.Logo(App.HudHead, 22, {})
-	U.Text({ Parent = App.HudHead, Text = "Eleven", Font = T.Bold, TextSize = 14, TextColor3 = T.Text, Position = UDim2.fromOffset(30, 0), Size = UDim2.new(1, -30, 1, 0) })
-	App.HudKey = U.Text({ Parent = App.HudHead, Text = "", Font = T.Regular, TextSize = 11, TextColor3 = T.Muted, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, 130, 1, 0) })
-	-- three numbers
-	local stats = U.Frame({ Parent = App.HudCard, BackgroundColor3 = T.Raised, BackgroundTransparency = 0.45, Size = UDim2.new(1, 0, 0, 46), LayoutOrder = 1 })
-	U.Corner(10).Parent = stats
-	App.HudStat = {}
-	for i, k in ipairs({ "Wave", "Cash", "Towers" }) do
-		local c = U.Frame({ Parent = stats, Position = UDim2.new((i - 1) / 3, 0, 0, 0), Size = UDim2.new(1 / 3, 0, 1, 0) })
-		App.HudStat[k] = U.Text({ Parent = c, Text = "–", Font = T.Black, TextSize = 16, TextColor3 = T.Text, TextXAlignment = Enum.TextXAlignment.Center, Position = UDim2.fromOffset(0, 6), Size = UDim2.new(1, 0, 0, 20) })
-		U.Text({ Parent = c, Text = k, Font = T.Regular, TextSize = 11, TextColor3 = T.Muted, TextXAlignment = Enum.TextXAlignment.Center, Position = UDim2.fromOffset(0, 26), Size = UDim2.new(1, 0, 0, 14) })
-		if i > 1 then U.Line(c, true, { Position = UDim2.new(0, 0, 0, 10), Size = UDim2.new(0, 1, 1, -20) }) end
+	local TB = App.Top
+	local stack = U.Frame({ Name = "Stack", Parent = OV.Top.F, Size = UDim2.new(), AutomaticSize = Enum.AutomaticSize.XY })
+	U.List(Enum.FillDirection.Vertical, 6, Enum.HorizontalAlignment.Center).Parent = stack
+	-- the bar: dark glass with a soft light from the top
+	local bar = U.Frame({ Name = "Bar", Parent = stack, BackgroundColor3 = T.White, BackgroundTransparency = 0.03, Size = UDim2.fromOffset(0, 48), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 1 })
+	U.New("UIGradient", { Parent = bar, Rotation = 90, Color = ColorSequence.new(T.Card:Lerp(T.Hover, 0.55), T.Card) })
+	U.Corner(16).Parent = bar
+	U.Stroke(0.85).Parent = bar
+	U.Pad(0, 7, 0, 7).Parent = bar
+	U.List(Enum.FillDirection.Horizontal, 2, nil, Enum.VerticalAlignment.Center).Parent = bar
+	TB.Bar = bar
+	local function hoverable(b, rest)
+		b.MouseEnter:Connect(function() b.BackgroundTransparency = 0.9 end)
+		b.MouseLeave:Connect(function() b.BackgroundTransparency = rest end)
+	end
+	-- the logo opens and closes the window
+	local logo = U.Text({ Class = "TextButton", Name = "Logo", Parent = bar, Text = "", BackgroundColor3 = T.White, BackgroundTransparency = 1, Size = UDim2.fromOffset(36, 36), LayoutOrder = 1 })
+	U.Corner(11).Parent = logo
+	U.Logo(logo, 28, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5) })
+	hoverable(logo, 1)
+	logo.MouseButton1Click:Connect(function() U.Safe("top bar logo", App.ToggleWindow) end)
+	TB.Logo = logo
+	local function sep(order)
+		local holder = U.Frame({ Parent = bar, Size = UDim2.fromOffset(9, 24), LayoutOrder = order })
+		U.Line(holder, true, { Position = UDim2.fromOffset(4, 0), BackgroundTransparency = 0.9 })
+		return holder
+	end
+	sep(2)
+	-- the numbers: a small label over a big value
+	local stats = U.Frame({ Name = "Stats", Parent = bar, Size = UDim2.fromOffset(0, 48), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 3 })
+	U.List(Enum.FillDirection.Horizontal, 0, nil, Enum.VerticalAlignment.Center).Parent = stats
+	TB.Stats = {}
+	for i = 1, 4 do
+		local b = U.Frame({ Parent = stats, Size = UDim2.fromOffset(0, 48), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = i })
+		U.Pad(0, 10, 0, 10).Parent = b
+		U.New("UISizeConstraint", { Parent = b, MinSize = Vector2.new(50, 48), MaxSize = Vector2.new(10000, 48) })
+		local k = U.Text({ Parent = b, Text = "", Font = T.Bold, TextSize = 10, TextColor3 = T.Muted, Position = UDim2.fromOffset(0, 8), Size = UDim2.fromOffset(0, 12), AutomaticSize = Enum.AutomaticSize.X })
+		local v = U.Text({ Parent = b, Text = "–", Font = T.Black, TextSize = 17, TextColor3 = T.Text, Position = UDim2.fromOffset(0, 21), Size = UDim2.fromOffset(0, 20), AutomaticSize = Enum.AutomaticSize.X })
+		local cap = U.New("UISizeConstraint", { Parent = v, MaxSize = Vector2.new(10000, 20) })
+		TB.Stats[i] = { B = b, K = k, V = v, Cap = cap }
+	end
+	sep(4)
+	-- automation: a pill each, click to switch it
+	local pills = U.Frame({ Name = "Pills", Parent = bar, Size = UDim2.fromOffset(0, 48), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 5 })
+	U.List(Enum.FillDirection.Horizontal, 6, nil, Enum.VerticalAlignment.Center).Parent = pills
+	U.Pad(0, 4, 0, 4).Parent = pills
+	local function pill(order, label, onClick)
+		local b = U.Text({ Class = "TextButton", Parent = pills, Text = "", BackgroundColor3 = T.White, BackgroundTransparency = 0.95, Size = UDim2.fromOffset(0, 28), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = order })
+		U.Corner(UDim.new(1, 0)).Parent = b
+		local st = U.Stroke(0.9)
+		st.Parent = b
+		U.Pad(0, 12, 0, 10).Parent = b
+		U.List(Enum.FillDirection.Horizontal, 7, nil, Enum.VerticalAlignment.Center).Parent = b
+		local dot = U.Frame({ Parent = b, BackgroundColor3 = T.Muted, BackgroundTransparency = 0, Size = UDim2.fromOffset(7, 7), LayoutOrder = 1 })
+		U.Corner(UDim.new(1, 0)).Parent = dot
+		local l = U.Text({ Parent = b, Text = label, Font = T.Font, TextSize = 12, TextColor3 = T.Sub, Size = UDim2.fromOffset(0, 28), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 2 })
+		b.MouseButton1Click:Connect(function() U.Safe("top bar " .. label, onClick) end)
+		return { B = b, Dot = dot, L = l, St = st }
+	end
+	local function toggle(key) return function() App.SetOption(key, not Cfg[key]) pcall(App.UpdateHud) end end
+	TB.Replace = pill(1, "Replace", toggle("AutoReplace"))
+	TB.Ability = pill(2, "Abilities", toggle("AutoAbility"))
+	TB.Skip = pill(3, "Skip", toggle("AutoSkip"))
+	TB.Macro = pill(4, "Macro", function()
+		if not SR.Playing() then App.OpenWindow() App.Go("Macro") return end
+		if SR.Play.State == "paused" then SR.Resume() else SR.Pause() end
+	end)
+	TB.Join = pill(5, "Auto join", toggle("AutoJoin"))
+	sep(6)
+	-- edit layout
+	local lay = U.Text({ Class = "TextButton", Name = "Layout", Parent = bar, Text = "", BackgroundColor3 = T.White, BackgroundTransparency = 1, Size = UDim2.fromOffset(34, 34), LayoutOrder = 7 })
+	U.Corner(10).Parent = lay
+	local _, setIcon = App.Icon("settings", lay, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5) })
+	setIcon(T.Sub)
+	lay.MouseEnter:Connect(function() lay.BackgroundTransparency = 0.9 setIcon(T.Text) end)
+	lay.MouseLeave:Connect(function() lay.BackgroundTransparency = 1 setIcon(T.Sub) end)
+	lay.MouseButton1Click:Connect(function() U.Safe("edit layout", OV.Edit, true) end)
+	TB.Layout = lay
+	-- under the bar: what the automation is busy with, only while it is
+	local now = U.Frame({ Name = "Now", Parent = stack, BackgroundColor3 = T.Card, BackgroundTransparency = 0.08, Size = UDim2.fromOffset(0, 28), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 2, Visible = false })
+	U.Corner(10).Parent = now
+	U.Stroke(0.9).Parent = now
+	U.Pad(0, 12, 0, 12).Parent = now
+	U.List(Enum.FillDirection.Horizontal, 16, nil, Enum.VerticalAlignment.Center).Parent = now
+	TB.Now = now
+	TB.Items = {}
+	for i = 1, 3 do
+		local it = U.Frame({ Parent = now, Size = UDim2.fromOffset(0, 28), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = i, Visible = false })
+		U.List(Enum.FillDirection.Horizontal, 7, nil, Enum.VerticalAlignment.Center).Parent = it
+		local dot = U.Frame({ Parent = it, BackgroundColor3 = T.Warn, BackgroundTransparency = 0, Size = UDim2.fromOffset(6, 6), LayoutOrder = 1 })
+		U.Corner(UDim.new(1, 0)).Parent = dot
+		local l = U.Text({ Parent = it, Text = "", Font = T.Font, TextSize = 12, TextColor3 = T.Sub, Size = UDim2.fromOffset(0, 28), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 2 })
+		U.New("UISizeConstraint", { Parent = l, MaxSize = Vector2.new(320, 28) })
+		l.TextTruncate = Enum.TextTruncate.AtEnd
+		TB.Items[i] = { F = it, Dot = dot, L = l }
 	end
 end
--- a row you can click to switch the feature on / off
-function App.HudRow(order, title, key)
-	local row = U.Text({ Class = "TextButton", Parent = App.HudCard, Text = "", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order })
-	U.List(Enum.FillDirection.Vertical, 3).Parent = row
-	local top = U.Frame({ Parent = row, Size = UDim2.new(1, 0, 0, 18), LayoutOrder = 1 })
-	local dot = U.Frame({ Parent = top, BackgroundColor3 = T.Muted, BackgroundTransparency = 0, Position = UDim2.new(0, 0, 0.5, -3.5), Size = UDim2.fromOffset(7, 7) })
-	U.Corner(UDim.new(1, 0)).Parent = dot
-	U.Text({ Parent = top, Text = title, Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(15, 0), Size = UDim2.new(1, -60, 1, 0) })
-	local holder = U.Frame({ Parent = top, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(30, 17) })
-	local set, sw = U.Switch(holder, Cfg[key], function(v) App.SetOption(key, v, true) end, true)
-	App.BindSwitch(key, set)
-	local value = U.Text({ Parent = row, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextWrapped = true, Size = UDim2.new(1, -15, 0, 15), Position = UDim2.fromOffset(15, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
-	U.Pad(0, 0, 0, 15).Parent = value
-	row.MouseButton1Click:Connect(function() App.SetOption(key, not Cfg[key]) end)
-	return { Row = row, Dot = dot, Value = value }
+OV.Top.HitFrames = function() return { App.Top.Bar, App.Top.Now } end
+-- on: green · busy: amber · recording: red · off: grey
+function App.PaintPill(p, state, text)
+	local col = (state == "on" and T.Good) or (state == "busy" and T.Warn) or (state == "rec" and T.Bad) or T.Muted
+	local off = state == "off"
+	p.Dot.BackgroundColor3 = col
+	p.B.BackgroundColor3 = off and T.White or col
+	p.B.BackgroundTransparency = off and 0.95 or 0.86
+	p.St.Color = off and T.White or col
+	p.St.Transparency = off and 0.9 or 0.55
+	p.L.TextColor3 = off and T.Sub or T.Text
+	if text and p.L.Text ~= text then p.L.Text = text end
 end
-App.HudAR = App.HudRow(2, "Auto-replace", "AutoReplace")
-App.HudAB = App.HudRow(3, "Auto-ability", "AutoAbility")
--- strategy: shown only while recording or replaying. Clicking it pauses or resumes a replay
-do
-	local row = U.Text({ Class = "TextButton", Parent = App.HudCard, Text = "", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 4, Visible = false })
-	U.List(Enum.FillDirection.Vertical, 3).Parent = row
-	local top = U.Frame({ Parent = row, Size = UDim2.new(1, 0, 0, 18), LayoutOrder = 1 })
-	local dot = U.Frame({ Parent = top, BackgroundColor3 = T.Muted, BackgroundTransparency = 0, Position = UDim2.new(0, 0, 0.5, -3.5), Size = UDim2.fromOffset(7, 7) })
-	U.Corner(UDim.new(1, 0)).Parent = dot
-	local title = U.Text({ Parent = top, Text = "Macro", Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(15, 0), Size = UDim2.new(1, -15, 1, 0) })
-	local value = U.Text({ Parent = row, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextWrapped = true, Size = UDim2.new(1, -15, 0, 15), Position = UDim2.fromOffset(15, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
-	U.Pad(0, 0, 0, 15).Parent = value
-	row.MouseButton1Click:Connect(function()
-		local P = SR.Play
-		if not SR.Playing() then return end
-		if P.State == "paused" then SR.Resume() else SR.Pause() end
-		pcall(App.UpdateHud)
-	end)
-	App.HudSR = { Row = row, Dot = dot, Title = title, Value = value }
+function App.SetStat(i, key, value, col, wide)
+	local s = App.Top.Stats[i]
+	s.B.Visible = key ~= nil
+	if not key then return end
+	if s.K.Text ~= key then s.K.Text = key end
+	value = tostring(value)
+	if s.V.Text ~= value then s.V.Text = value end
+	s.V.TextColor3 = col or T.Text
+	s.V.Font = wide and T.Font or T.Black
+	s.V.TextSize = wide and 14 or 17
+	s.V.TextTruncate = wide and Enum.TextTruncate.AtEnd or Enum.TextTruncate.None
+	s.Cap.MaxSize = Vector2.new(wide and 280 or 10000, 20)
 end
-App.HudVS = App.HudRow(5, "Auto skip", "AutoSkip")
-U.Text({ Parent = App.HudCard, Text = "Click a row to switch it  ·  drag the top to move", Font = T.Regular, TextSize = 11, TextColor3 = T.Muted, Size = UDim2.new(1, 0, 0, 14), LayoutOrder = 9 })
-function App.ClampHud()
-	local cam = workspace.CurrentCamera
-	if not (cam and App.HudCard) then return end
-	local vp = cam.ViewportSize
-	local p = App.HudCard.Position
-	App.HudCard.Position = UDim2.fromOffset(math.clamp(p.X.Offset, 0, math.max(0, vp.X - 268)), math.clamp(p.Y.Offset, 0, math.max(0, vp.Y - 60)))
-end
-if type(Cfg.HudPos) == "table" and type(Cfg.HudPos[1]) == "number" and type(Cfg.HudPos[2]) == "number" then
-	App.HudCard.Position = UDim2.fromOffset(Cfg.HudPos[1], Cfg.HudPos[2])
-end
-App.ClampHud()
-App.HudHead.InputBegan:Connect(function(input)
-	if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
-	App.HudDrag = { From = Vector2.new(input.Position.X, input.Position.Y), Pos = App.HudCard.Position }
-	local c
-	c = input.Changed:Connect(function()
-		if input.UserInputState == Enum.UserInputState.End then
-			App.HudDrag = nil
-			c:Disconnect()
-			App.ClampHud()
-			local pos = App.HudCard.Position
-			Cfg.HudPos = { pos.X.Offset, pos.Y.Offset }
-			Store.Save()
-		end
-	end)
-end)
-On(S.UserInputService.InputChanged, function(input)
-	local d = App.HudDrag
-	if d and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-		local delta = Vector2.new(input.Position.X, input.Position.Y) - d.From
-		App.HudCard.Position = UDim2.fromOffset(d.Pos.X.Offset + delta.X, d.Pos.Y.Offset + delta.Y)
-	end
-end)
-function App.UpdateHud()
+-- what's happening right now, one short line each
+function App.TopActivity()
+	local items = {}
 	if Live.Lobby then
-		App.Hud.Enabled = false
-		if App.Mini.Visible then
-			App.MiniText.Text = "<b>Eleven</b>" .. '<font color="' .. T.Hex(T.Sub) .. '">  ·  Lobby  ·  ' .. U.Esc(AJ.Why or "") .. "</font>"
-			local w = AJ.Teaching and 520 or 300
-			if App.Mini.Size.X.Offset >= 280 and App.Mini.Size.X.Offset ~= w then App.Mini.Size = UDim2.fromOffset(w, 40) end
-		end
-		return
+		if AJ.Teaching then table.insert(items, { "Teaching auto join: follow the steps on the pill", T.Warn }) end
+		return items
 	end
-	local show = Cfg.StatusHud and Live.Alive and (not App.Visible or App.Minimized) and true or false
-	App.Hud.Enabled = show
-	-- the minimised pill shares the numbers
-	local d = App.Data
-	local mine = App.MineCount()
+	if Cfg.AutoReplace then
+		local work = App.ARWork()
+		if #work > 0 then
+			local w = work[1]
+			local t = (w.Busy and (w.Up and "Upgrading " or "Placing ") or "Waiting: ") .. w.Name .. ((not w.Busy and w.Why) and (" (" .. w.Why .. ")") or "")
+			if #work > 1 then t = t .. "  ·  " .. (#work - 1) .. " more" end
+			table.insert(items, { t, T.Warn })
+		end
+	end
+	if SR.Playing() and SR.Play.Why and tostring(SR.Play.Why) ~= "" then
+		table.insert(items, { "Replay: " .. tostring(SR.Play.Why), SR.Play.State == "paused" and T.Warn or T.Good })
+	end
+	if Cfg.AutoAbility then
+		local any, ready, soon = App.NextAbility()
+		if any and ready == 0 and soon < math.huge and soon > 0 and soon <= 5 then table.insert(items, { "Next ability in " .. math.ceil(soon) .. "s", T.Good }) end
+	end
+	return items
+end
+function App.UpdateTop()
+	local TB = App.Top
+	local d = App.Data or {}
+	if Live.Lobby then
+		local e = Prof.Get()
+		App.SetStat(1, "PROFILE", e and e.Name or "Main")
+		App.SetStat(2, "AUTO JOIN", AJ.Why or "Waiting", nil, true)
+		App.SetStat(3, nil)
+		App.SetStat(4, nil)
+		TB.Replace.B.Visible, TB.Ability.B.Visible, TB.Skip.B.Visible, TB.Macro.B.Visible = false, false, false, false
+		TB.Join.B.Visible = true
+		App.PaintPill(TB.Join, AJ.Teaching and "busy" or (Cfg.AutoJoin and "on" or "off"))
+	else
+		App.SetStat(1, "WAVE", d.Wave ~= nil and tostring(d.Wave) or "–")
+		App.SetStat(2, "CASH", d.Cash ~= nil and ("$" .. U.Short(d.Cash)) or "–")
+		local base, bcol = "–", nil
+		if d.Hp then
+			if d.Max and d.Max > 0 then
+				local f = math.clamp(d.Hp / d.Max, 0, 1)
+				base, bcol = math.floor(f * 100 + 0.5) .. "%", U.HealthColor(f)
+			else
+				base = U.Short(d.Hp)
+			end
+		end
+		App.SetStat(3, "BASE", base, bcol)
+		App.SetStat(4, "TOWERS", tostring((App.MineCount())))
+		TB.Join.B.Visible = false
+		TB.Replace.B.Visible, TB.Ability.B.Visible, TB.Skip.B.Visible = true, true, true
+		local waiting = Cfg.AutoReplace and #AR.Queue or 0
+		App.PaintPill(TB.Replace, not Cfg.AutoReplace and "off" or (waiting > 0 and "busy" or "on"), waiting > 0 and ("Replace  " .. waiting) or "Replace")
+		App.PaintPill(TB.Ability, Cfg.AutoAbility and "on" or "off")
+		App.PaintPill(TB.Skip, Cfg.AutoSkip and "on" or "off")
+		local P = SR.Play
+		if SR.Recording and SR.Rec then
+			TB.Macro.B.Visible = true
+			App.PaintPill(TB.Macro, "rec", "Rec  " .. #SR.Rec.Steps)
+		elseif SR.Playing() then
+			TB.Macro.B.Visible = true
+			local at = math.min(P.I, #P.Rec.Steps) .. "/" .. #P.Rec.Steps
+			App.PaintPill(TB.Macro, P.State == "paused" and "busy" or "on", (P.State == "paused" and "Paused  " or "Replay  ") .. at)
+		else
+			TB.Macro.B.Visible = false
+		end
+	end
+	local items = App.TopActivity()
+	for i, it in ipairs(TB.Items) do
+		local x = items[i]
+		it.F.Visible = x ~= nil
+		if x then
+			if it.L.Text ~= x[1] then it.L.Text = x[1] end
+			it.Dot.BackgroundColor3 = x[2]
+		end
+	end
+	TB.Now.Visible = #items > 0
+end
+function App.UpdateHud()
+	App.SyncPill()
+	-- the pill (while Eleven teaches you something, or with the top bar off) has its own short line
 	if App.Mini.Visible then
 		local sec = '<font color="' .. T.Hex(T.Sub) .. '">'
-		if AA.Teaching then
+		local w = 300
+		if Live.Lobby then
+			App.MiniText.Text = "<b>Eleven</b>" .. sec .. "  ·  Lobby  ·  " .. U.Esc(AJ.Why or "") .. "</font>"
+			w = AJ.Teaching and 520 or 300
+		elseif AA.Teaching then
 			App.MiniText.Text = "<b>Eleven</b>" .. sec .. "  ·  Teaching " .. U.Esc(AA.Teaching.Name) .. ": use it now and aim it</font>"
+			w = 520
 		else
-			App.MiniText.Text = "<b>Eleven</b>" .. sec .. "  ·  " .. (d.Wave ~= nil and ("Wave " .. d.Wave .. "  ·  ") or "") .. U.Plural(mine, "tower") .. "</font>"
+			local d = App.Data or {}
+			App.MiniText.Text = "<b>Eleven</b>" .. sec .. "  ·  " .. (d.Wave ~= nil and ("Wave " .. d.Wave .. "  ·  ") or "") .. U.Plural((App.MineCount()), "tower") .. "</font>"
 		end
-		local w = AA.Teaching and 520 or 300
 		if App.Mini.Size.X.Offset >= 280 and App.Mini.Size.X.Offset ~= w then App.Mini.Size = UDim2.fromOffset(w, 40) end
 		App.MiniDots[2].BackgroundColor3 = Cfg.AutoReplace and (#AR.Queue > 0 and T.Warn or T.Good) or T.Muted
 		App.MiniDots[1].BackgroundColor3 = Cfg.AutoAbility and T.Good or T.Muted
 	end
-	if not show then return end
-	App.HudKey.Text = App.Minimized and "click the pill to open" or (Cfg.ToggleKey .. " to open")
-	App.HudStat.Wave.Text = d.Wave ~= nil and tostring(d.Wave) or "–"
-	App.HudStat.Cash.Text = d.Cash ~= nil and ("$" .. U.Short(d.Cash)) or "–"
-	App.HudStat.Towers.Text = tostring(mine)
-	-- auto-replace: what it's working on right now
-	if not Cfg.AutoReplace then
-		App.HudAR.Value.Text = "Off"
-		App.HudAR.Dot.BackgroundColor3 = T.Muted
-	else
-		local lines = {}
-		for _, w in ipairs(App.ARWork()) do
-			table.insert(lines, (w.Busy and (w.Up and "Upgrading " or "Placing ") or "Waiting: ") .. w.Name .. ((not w.Busy and w.Why) and (" (" .. w.Why .. ")") or ""))
-		end
-		if #lines > 0 then
-			-- at most 4 lines, so a long queue can't cover the screen
-			local extra = #lines - 4
-			if extra > 0 then
-				for _ = 1, extra do table.remove(lines) end
-				table.insert(lines, "+" .. extra .. " more")
-			end
-			App.HudAR.Value.Text = table.concat(lines, "\n")
-			App.HudAR.Dot.BackgroundColor3 = T.Warn
-		else
-			App.HudAR.Value.Text = string.format("On  ·  %d replaced  ·  %d upgrades", AR.Stats.Replaced, AR.Stats.Upgrades)
-			App.HudAR.Dot.BackgroundColor3 = T.Good
-		end
-	end
-	-- strategy recorder / replay
-	local P = SR.Play
-	if SR.Recording and SR.Rec then
-		App.HudSR.Row.Visible = true
-		App.HudSR.Title.Text = "Recording"
-		App.HudSR.Dot.BackgroundColor3 = T.Bad
-		App.HudSR.Value.Text = U.Plural(#SR.Rec.Steps, "step") .. " so far"
-	elseif SR.Playing() then
-		App.HudSR.Row.Visible = true
-		App.HudSR.Title.Text = P.State == "paused" and "Replay paused" or "Replaying"
-		App.HudSR.Dot.BackgroundColor3 = P.State == "paused" and T.Warn or T.Good
-		App.HudSR.Value.Text = string.format("Step %d of %d  ·  %s", math.min(P.I, #P.Rec.Steps), #P.Rec.Steps, tostring(P.Why or ""))
-	else
-		App.HudSR.Row.Visible = false
-	end
-	-- auto skip
-	if not Cfg.AutoSkip then
-		App.HudVS.Value.Text = "Off"
-		App.HudVS.Dot.BackgroundColor3 = T.Muted
-	else
-		App.HudVS.Value.Text = tostring(VS.Why or "") .. "  ·  " .. U.Plural(VS.Votes, "vote")
-		App.HudVS.Dot.BackgroundColor3 = T.Good
-	end
-	-- abilities: how many fired, and when the next one is ready
-	if not Cfg.AutoAbility then
-		App.HudAB.Value.Text = "Off"
-		App.HudAB.Dot.BackgroundColor3 = T.Muted
-	else
-		local any, ready, soon = App.NextAbility()
-		local nextTxt = (any and ready == 0 and soon < math.huge and soon > 0) and ("  ·  next in " .. math.ceil(soon) .. "s") or ""
-		App.HudAB.Value.Text = any and ("On  ·  " .. AB.Used .. " used" .. nextTxt) or "On  ·  no abilities on your towers"
-		App.HudAB.Dot.BackgroundColor3 = any and T.Good or T.Muted
-	end
+	OV.Refresh(OV.Top)
+	if OV.Top.F.Visible then App.UpdateTop() end
 end
+
+--// ==========================================================
+--// EDIT LAYOUT  (move, resize and hide the widgets; a dim screen so clicks don't reach the game meanwhile)
+--// ==========================================================
+OV.Dim = U.Text({ Class = "TextButton", Name = "EditDim", Parent = App.Hud, Text = "", BackgroundColor3 = T.Ink, BackgroundTransparency = 0.42, Size = UDim2.fromScale(1, 1), ZIndex = 0, Visible = false })
+OV.LineX = U.Frame({ Name = "SnapX", Parent = App.EditGui, BackgroundColor3 = T.Accent, BackgroundTransparency = 0.25, Size = UDim2.new(0, 2, 1, 0), Visible = false })
+OV.LineY = U.Frame({ Name = "SnapY", Parent = App.EditGui, BackgroundColor3 = T.Accent, BackgroundTransparency = 0.25, Size = UDim2.new(1, 0, 0, 2), Visible = false })
+Theme.Bind(OV.LineX, "BackgroundColor3", function() return T.Accent end)
+Theme.Bind(OV.LineY, "BackgroundColor3", function() return T.Accent end)
+function OV.ShowLines(lines)
+	OV.LineX.Visible = lines ~= nil and lines.X ~= nil
+	OV.LineY.Visible = lines ~= nil and lines.Y ~= nil
+	if OV.LineX.Visible then OV.LineX.Position = UDim2.fromOffset(lines.X - 1, 0) end
+	if OV.LineY.Visible then OV.LineY.Position = UDim2.fromOffset(0, lines.Y - 1) end
+end
+-- the toolbar in the middle of the screen
+OV.Tool = U.Frame({ Name = "EditBar", Parent = App.EditGui, BackgroundColor3 = T.Card, BackgroundTransparency = 0.02, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(500, 0), AutomaticSize = Enum.AutomaticSize.Y })
+OV.ToolScale = U.New("UIScale", { Parent = OV.Tool })
+U.Corner(18).Parent = OV.Tool
+U.Stroke(0.82).Parent = OV.Tool
+U.Pad(18, 20, 18, 20).Parent = OV.Tool
+U.List(Enum.FillDirection.Vertical, 12).Parent = OV.Tool
+do
+	local head = U.Text({ Class = "TextButton", Name = "Head", Parent = OV.Tool, Text = "", Size = UDim2.new(1, 0, 0, 36), LayoutOrder = 1 })
+	U.Logo(head, 34, {})
+	U.Text({ Parent = head, Text = "Edit layout", Font = T.Bold, TextSize = 17, TextColor3 = T.Text, Position = UDim2.fromOffset(46, 0), Size = UDim2.new(1, -150, 0, 20) })
+	U.Text({ Parent = head, Text = "Top bar, notifications and guide", Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Position = UDim2.fromOffset(46, 20), Size = UDim2.new(1, -150, 0, 16) })
+	local done = U.Button(head, "Done", "primary", function() OV.Edit(false) end, 84)
+	done.AnchorPoint = Vector2.new(1, 0.5)
+	done.Position = UDim2.new(1, 0, 0.5, 0)
+	OV.DoneBtn = done
+	-- the toolbar moves too, in case it's over the spot you want
+	head.InputBegan:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+		local from, pos = Vector2.new(input.Position.X, input.Position.Y), OV.Tool.Position
+		local mv = S.UserInputService.InputChanged:Connect(function(i2)
+			if i2.UserInputType == Enum.UserInputType.MouseMovement or i2.UserInputType == Enum.UserInputType.Touch then
+				local dd = Vector2.new(i2.Position.X, i2.Position.Y) - from
+				OV.Tool.Position = UDim2.new(pos.X.Scale, pos.X.Offset + dd.X, pos.Y.Scale, pos.Y.Offset + dd.Y)
+			end
+		end)
+		local c
+		c = input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then c:Disconnect() pcall(function() mv:Disconnect() end) end
+		end)
+	end)
+	U.Text({ Parent = OV.Tool, Text = "Drag a widget to move it, and its corner dot to resize it. They snap to the screen edges, the middle and each other. Clicks don't reach the game until you press Done.",
+		Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, TextWrapped = true, Size = UDim2.new(1, 0, 0, 30), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
+	U.Divider(OV.Tool, 3)
+	local _, pslot = U.OptionRow(OV.Tool, "Preset", "Puts every widget back.", 4, 280)
+	table.insert(OV.Sets.Preset, (U.Segmented(pslot, OV.PRESET_NAMES, OV.Data().Preset, function(v) OV.PickPreset(v) end, 280)))
+	local _, sslot = U.OptionRow(OV.Tool, "Size", "Auto fits your screen.", 5, 280)
+	table.insert(OV.Sets.Size, (U.Segmented(sslot, OV.SIZE_NAMES, OV.SizeName(), function(v) OV.PickSize(v) end, 280)))
+	local foot = U.Frame({ Parent = OV.Tool, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 6 })
+	U.Text({ Parent = foot, Text = "Esc or Done to finish. It saves by itself.", Font = T.Regular, TextSize = 11, TextColor3 = T.Muted, Size = UDim2.new(1, -150, 1, 0) })
+	local reset = U.Button(foot, "Reset to preset", "ghost", function() OV.PickPreset(OV.Data().Preset) end, 130)
+	reset.AnchorPoint = Vector2.new(1, 0)
+	reset.Position = UDim2.fromScale(1, 0)
+end
+function OV.Edit(on)
+	on = on and true or false
+	if OV.Editing == on then return end
+	OV.Editing = on
+	if on then
+		OV.WasOpen = App.Visible and not App.Minimized
+		if App.Visible then App.SetVisible(false) end
+		for _, w in ipairs(OV.List) do OV.Chrome(w) end
+		OV.ToolScale.Scale = OV.Global()
+		OV.Tool.Position = UDim2.fromScale(0.5, 0.5)
+		OV.SyncPickers()
+	else
+		OV.Drag = nil
+		OV.ShowLines(nil)
+		Store.Save()
+		if OV.WasOpen then App.SetVisible(true) end
+		OV.WasOpen = nil
+	end
+	OV.Dim.Visible = on
+	App.EditGui.Enabled = on
+	pcall(App.UpdateGuide)
+	pcall(App.UpdateHud)
+	OV.RefreshAll()
+	if on then App.Flash("Editing the layout. Press Done or Esc when it's right.", T.Accent) end
+end
+OV.RefreshAll()
 
 --// ==========================================================
 --// WORLD LAYER: tags + glow
@@ -11441,6 +11951,12 @@ function App.Report()
 		GD.Load()
 		local R = GD.Run
 		table.insert(out, string.format("GUIDES  saved=%d  following=%s", #GD.List, R and (R.G.Name .. " step " .. R.I .. " of " .. #R.G.Steps) or "-"))
+		local ws = {}
+		for _, w in ipairs(OV.List) do
+			local r = OV.Rec(w.Id)
+			table.insert(ws, string.format("%s=%s(%g,%g %+d,%+d %d%%%s)", w.Id, w.F.Visible and "shown" or "off", r.A[1], r.A[2], math.floor(r.X + 0.5), math.floor(r.Y + 0.5), math.floor(r.S * 100 + 0.5), r.H and " hidden" or ""))
+		end
+		table.insert(out, string.format("OVERLAY  preset=%s  size=%s (%.2f)  topbar=%s  %s", OV.Data().Preset, OV.SizeName(), OV.Global(), Cfg.StatusHud and "on" or "off", table.concat(ws, "  ")))
 	end
 	if not Live.Lobby then
 		local okM, lines = pcall(SR.MapReport)
@@ -11493,6 +12009,7 @@ function App.SetVisible(v)
 	App.Visible = v
 	App.Root.Enabled = v
 	pcall(App.UpdateHud)
+	OV.Refresh(OV.Toasts)
 	for _, t in pairs(App.Tags) do t.Gui.Enabled = Cfg.Tags and v end
 	for _, h in pairs(App.Lights) do h.Enabled = Cfg.Glow and v end
 	if v and App.PageUpdate[Cfg.Page] then U.Safe("page", App.PageUpdate[Cfg.Page]) end
@@ -11503,7 +12020,9 @@ function App.Rebuild()
 	T.SetAccent(Cfg.Accent)
 	Theme.Apply()
 	for key, sets in pairs(App.Switches) do for _, set in ipairs(sets) do pcall(set, Cfg[key]) end end
-	if App.HudCard then App.HudCard.Position = UDim2.fromOffset(16, 72) end
+	pcall(OV.SyncPickers)
+	pcall(OV.RefreshAll)
+	pcall(App.UpdateHud)
 	App.Holder.Size = UDim2.fromOffset(App.WinSize())
 	App.Holder.Position = UDim2.fromScale(0.5, 0.5)
 	App.Fit()
@@ -11547,11 +12066,13 @@ On(S.UserInputService.InputBegan, function(input, gp)
 		return
 	end
 	if input.KeyCode.Name == Cfg.ToggleKey and not gp then
-		App.SetVisible(not App.Visible)
+		App.ToggleWindow()
 		return
 	end
 	if input.KeyCode == Enum.KeyCode.Escape then
-		if App.Mode then
+		if OV.Editing then
+			OV.Edit(false)
+		elseif App.Mode then
 			App.EndPick()
 			App.Flash("Pick cancelled", T.Sub)
 		elseif App.Focused then
@@ -11593,7 +12114,7 @@ function App.Tick()
 	if #App.Goals > 0 then U.Safe("cash goals", App.CheckGoals, exact or App.Data.Cash) end
 	local d = App.Data
 	local okH, errH = pcall(App.UpdateHud)
-	if not okH then Con.Log("WARN", "status card: " .. tostring(errH)) end
+	if not okH then Con.Log("WARN", "top bar: " .. tostring(errH)) end
 	-- status bar
 	local sep = '<font color="' .. T.Hex(T.Muted) .. '">   ·   </font>'
 	local bits = {}
@@ -11751,7 +12272,7 @@ G.Eleven = {
 		pcall(App.Unfocus)
 		pcall(Store.Flush)
 		for _, t in pairs(App.Tags) do pcall(function() t.Gui:Destroy() end) end
-		for _, g in ipairs({ App.Root, App.ToastGui, App.Hud, App.GuideGui, App.World }) do pcall(function() g:Destroy() end) end
+		for _, g in ipairs({ App.Root, App.ToastGui, App.Hud, App.GuideGui, App.EditGui, App.World }) do pcall(function() g:Destroy() end) end
 		print("[Eleven] unloaded")
 	end,
 	Hash = Hash, Registry = Reg, Containers = D.Containers, Version = VERSION, AR = AR, AB = AB, AA = AA, App = App, Con = Con, Cfg = Cfg, Tele = Tele, D = D, UQ = UQ, SR = SR, VS = VS, AJ = AJ, GD = GD,
@@ -11761,6 +12282,7 @@ App.Root.Parent = App.Host
 App.ToastGui.Parent = App.Host
 App.Hud.Parent = App.Host
 App.GuideGui.Parent = App.Host
+App.EditGui.Parent = App.Host
 App.World.Parent = App.Host
 App.Go(Cfg.Page)
 

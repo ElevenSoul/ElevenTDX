@@ -1,6 +1,6 @@
 # Eleven
 
-A HUD for Tower Defense X: your towers with live stats, auto-replace for towers that die, automatic abilities, auto skip, an upgrade queue, a macro recorder that plays your matches back, guides that walk you through a strat, notifications, and a small status card while the window is hidden.
+A HUD for Tower Defense X: your towers with live stats, auto-replace for towers that die, automatic abilities, auto skip, an upgrade queue, a macro recorder that plays your matches back, guides that walk you through a strat, and an overlay on the game screen: a top bar with the match and your automation, notifications and the guide, each one where you want it.
 
 ## Load it
 
@@ -11,6 +11,18 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/ElevenSoul/ElevenTDX/
 ```
 
 Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in any other game it doesn't load and only shows a notification saying why. In the lobby it opens a smaller window with auto join (see below), and it starts by itself when you join a match, and again in every match after that, even if your executor's auto-execute doesn't run after a teleport. If you'd rather it stays hidden in the lobby, switch off **Open in the lobby** in Settings → Troubleshooting and it only shows a notice there, like before 1.5.0. It always loads the newest version. Right after an update, GitHub can serve the old copy for a few minutes. Press **RightShift** to show or hide the window and **End** to unload Eleven. Your settings are saved in `Eleven.json` in your executor's workspace folder, so updates don't reset them. Extra profiles are saved in `Eleven/profiles.json` and `Eleven/profiles/`.
+
+## The overlay
+
+Eleven puts a few small widgets on the game screen and keeps the middle clear for the game. They show with the window open or hidden.
+
+- **Top bar** (top middle): wave, cash, base health and your towers, then a pill each for auto-replace, abilities and auto skip. Green is on, amber is busy, grey is off. Click a pill to switch it. A red **Rec** pill shows while you record a macro, and a **Replay** pill while one plays (click it to pause or resume). When auto-replace is waiting or a replay is held up, a small line under the bar says why. The logo opens and closes the window, and the sliders button opens **Edit layout**. In the lobby it shows your profile and auto join instead.
+- **Notifications** (top right): pop-ups like "Replaced EDJ".
+- **Guide** (right): the guide you're following. **–** folds it down to the step and Back / Next.
+
+**Edit layout** (the sliders button on the top bar, or Settings → Overlay): the screen dims and every widget gets an outline. Drag a widget to move it, drag its corner dot to resize it (75% to 150%), and press **Hide** to hide it. Widgets snap to the screen edges, the middle and each other, and each one is pinned to the nearest corner or edge so it stays put on any screen size. Press **Done** or Esc when it's right. The lobby and matches each keep their own layout, and each profile keeps its own.
+
+Three presets: **Minimal** (top bar and guide), **Standard** (everything, the default) and **Everything** (the same for now; more widgets are coming). **Overlay size** scales them all, and Auto picks it from your screen height.
 
 ## The window
 
@@ -23,7 +35,7 @@ Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in a
 - **Guides** (new): strats you play yourself. Each guide has the loadout it needs and its steps, and **Begin** opens a small window that shows the step to do now and what's next.
 - **Match** and **Players**: the match right now, auto skip, your cash goals, and everyone in your server with their loadout as tower pictures.
 - **Profiles**: each profile keeps its own settings and notes. Click the profile name under **Eleven** in the sidebar, or **Profiles** at the top of Settings.
-- **Settings**: **Back to the lobby**, accent colour, interface size, tower pictures, tags, glow, status card, notifications, keys, troubleshooting and reset.
+- **Settings**: **Back to the lobby**, accent colour, interface size, the overlay (top bar, Edit layout, preset and size), notifications, tower pictures, tags, glow, keys, troubleshooting and reset.
 - **About**: version, what your executor supports, and **Copy report**.
 
 In the lobby the window only has the pages that make sense there:
@@ -33,7 +45,7 @@ In the lobby the window only has the pages that make sense there:
 - **Guides**: write, share and import guides, and press **Begin** to check your loadout before you join. The guide carries on in your match.
 - **Profiles**, **Settings** and **About**.
 
-The yellow dot at the top-left minimises Eleven to a small pill with live numbers, and the green dot makes the window bigger. Drag the window by the sidebar or any page header.
+The yellow dot at the top-left minimises the window: the top bar stays, and its logo brings the window back. The green dot makes the window bigger. Drag the window by the sidebar or any page header.
 
 ## Changelog
 
@@ -42,6 +54,23 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.13.0
+The overlay, first part: Eleven's widgets on the game screen, and a way to move them. Tested in a test copy of TDX, not in a live match yet.
+
+**New**
+- **Top bar**, top middle: wave, cash, base health and towers, and a pill each for auto-replace, abilities and auto skip that you click to switch. A Rec or Replay pill shows while a macro records or plays, and a line under the bar says what auto-replace or a replay is waiting for. The logo opens and closes the window. In the lobby it shows your profile and auto join. It shows with the window open too.
+- **Edit layout**, from the sliders button on the top bar or Settings → Overlay: drag a widget to move it, drag its corner dot to resize it, **Hide** to hide it. They snap to the screen edges, the middle and each other, and stay pinned to the nearest corner or edge, so a different window size doesn't lose them. The screen dims so your clicks don't reach the game while you edit. Done or Esc to finish.
+- **Presets**: Minimal, Standard (the default) and Everything, and **Reset to preset**. **Overlay size**: Auto (from your screen height), 90% to 125%.
+- The layout is saved per profile, and the lobby and matches each have their own.
+- The guide window can fold down to the step and Back / Next with **–**.
+
+**Changed**
+- The status card is gone: the top bar does its job, all the time.
+- Notifications and the guide window are now widgets: move them in Edit layout. Notifications pinned to the bottom stack upwards. The guide window no longer drags by its top; its old spot carries over once.
+- Minimising the window keeps the top bar instead of showing the pill. The pill still shows while Eleven teaches you something (aiming an ability, auto join), or if you switch the top bar off.
+- Hiding the notifications widget hides them while the window is hidden. With the window open they still show, because that's how the window answers you.
+- Settings has a new **Overlay** section: the top bar switch, Edit layout, preset, size, and notifications while hidden. **Centre the window** now only moves the window.
 
 ### 1.12.1
 Shorter guide steps. Tested in a test copy of TDX, not in a live match yet.

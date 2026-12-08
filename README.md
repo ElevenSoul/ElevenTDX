@@ -1,6 +1,6 @@
 # Eleven
 
-A HUD for Tower Defense X: your towers with live stats, auto-replace for towers that die, automatic abilities, auto skip, an upgrade queue, a macro recorder that plays your matches back, guides that walk you through a strat, and an overlay on the game screen: a top bar with the match and your automation, notifications and the guide, each one where you want it.
+A HUD for Tower Defense X: your towers with live stats, auto-replace for towers that die, automatic abilities, auto skip, an upgrade queue, a macro recorder that turns your matches into guides, guides that walk you through a strat, and an overlay on the game screen: a top bar with the match and your automation, notifications and the guide, each one where you want it.
 
 ## Load it
 
@@ -16,7 +16,7 @@ Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in a
 
 Eleven puts a few small widgets on the game screen and keeps the middle clear for the game. They show with the window open or hidden.
 
-- **Top bar** (top middle): wave, cash, base health and your towers, then a pill each for auto-replace, abilities and auto skip. Green is on, amber is busy, grey is off. Click a pill to switch it. A red **Rec** pill shows while you record a macro, and a **Replay** pill while one plays (click it to pause or resume). When auto-replace is waiting or a replay is held up, a small line under the bar says why. The logo opens and closes the window, and the sliders button opens **Edit layout**. In the lobby it shows your profile and auto join instead.
+- **Top bar** (top middle): wave, cash, base health and your towers, then a pill each for auto-replace, abilities and auto skip. Green is on, amber is busy, grey is off. Click a pill to switch it. A red **Rec** pill shows while you record a macro (click it to open the Macro page). When auto-replace is waiting, a small line under the bar says why. The logo opens and closes the window, and the sliders button opens **Edit layout**. In the lobby it shows your profile and auto join instead.
 - **Notifications** (top right): pop-ups like "Replaced EDJ".
 - **Guide** (right): the guide you're following. **–** folds it down to the step and Back / Next.
 - **Towers** (left): a row for each of your towers in the order you placed them, with its picture, level, and its ability: **Ready**, the seconds left, or **Aim** for one you aim yourself. A tower auto-replace is putting back shows as **Replacing** with what it's waiting for. If they don't all fit, the last row opens the full list.
@@ -35,7 +35,7 @@ Three presets: **Minimal** (top bar and guide), **Standard** (everything, the de
 - **Loadout**: your loadout towers and which ones auto-replace may place.
 - **Auto-replace** and **Abilities**: the switches, this session's numbers and what's waiting and why. Abilities you aim (Goo Gunner, airstrikes) are taught once on the Abilities page, then aimed for you.
 - **Upgrades**: the upgrade queue. Line up towers and the levels you want, and Eleven buys them as soon as you can afford them.
-- **Macro** (beta, called Strategy before 1.12.0): record a match (every place, upgrade and sell, with its wave and cash), or switch on **Record every match**, play a saved macro back in another match, and share macros with friends as a code. The map is found by itself, or you name it once.
+- **Macro** (beta, called Strategy before 1.12.0): record a match (every place, upgrade and sell, with its wave and cash), or switch on **Record every match**. **Stop** turns the recording into a guide, with the wave on each step, that you follow yourself on the Guides page. Eleven never plays a macro back for you. Share macros with friends as a code. The map is found by itself, or you name it once.
 - **Guides** (new): strats you play yourself. Each guide has the loadout it needs and its steps, and **Begin** opens a small window that shows the step to do now and what's next.
 - **Match** and **Players**: the match right now, auto skip, your cash goals, where wave and base health are read from, and everyone in your server with their loadout as tower pictures.
 - **Profiles**: each profile keeps its own settings and notes. Click the profile name under **Eleven** in the sidebar, or **Profiles** at the top of Settings.
@@ -45,7 +45,7 @@ Three presets: **Minimal** (top bar and guide), **Standard** (everything, the de
 In the lobby the window only has the pages that make sense there:
 
 - **Auto join** (beta): pick Matchmaking, Party or Solo and a mode, and Eleven joins for you after a short countdown. Teach it once, step by step, or use a join someone shared as a code.
-- **Macro** (beta): look at, share and import macros. Recording and playing need a match.
+- **Macro** (beta): look at, share and import macros, and open the guide made from one. Recording needs a match.
 - **Guides**: write, share and import guides, and press **Begin** to check your loadout before you join. The guide carries on in your match.
 - **Profiles**, **Settings** and **About**.
 
@@ -58,6 +58,23 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.15.0
+Recordings become guides, and automatic replay is gone. TDX looks for macros, so Eleven no longer plays your matches back for you. What you record becomes a guide you follow yourself. Tested in a test copy of TDX, not in a live match yet.
+
+**New**
+- **Stop turns a recording into a guide.** Press **Stop** on the Macro page and the recording is saved, and a guide with the same name shows up on the Guides page. Its loadout is the towers you used, and each step is a line like `W4 place 1 2-0 Farm`, so the guide window tells you the wave each step was done on.
+- A recording you started yourself also becomes a guide when the match ends and sends you back to the lobby.
+- Matches saved by **Record every match** don't fill your guides up by themselves. Press **Guide** on one to make its guide, or press **Stop** on it while it records.
+- **Guide** on a saved macro opens the guide made from it. If you deleted that guide, it makes a new one.
+
+**Changed**
+- Lines in a guide made from a recording only join up within the same wave: placing 2 Farms on wave 1 is one line, and a Farm on wave 1 and another on wave 3 are two.
+- Copy report: the MACRO line says how many saved macros have their guide (`as-guides=`) instead of the replay settings.
+
+**Removed**
+- Automatic replay: the **Play** button on saved macros, **Pause** and **Stop replay**, the **Replay** pill in the top bar, the **Follow the waves** switch and the replay line under the top bar. Eleven never places, upgrades or sells from a macro now. Recording, saved macros, sharing codes and importing all stay as they were.
+- The **Follow the waves** setting is dropped from `Eleven.json` the next time it's saved.
 
 ### 1.14.1
 Fixes for Edit layout and base health. Tested in a test copy of TDX, not in a live match yet.

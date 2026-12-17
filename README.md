@@ -1,6 +1,6 @@
 # Eleven
 
-A HUD for Tower Defense X: your towers with live stats, auto-replace for towers that die, automatic abilities, auto skip, an upgrade queue, a macro recorder that turns your matches into guides, guides that walk you through a strat, and an overlay on the game screen: a top bar with the match and your automation, notifications and the guide, each one where you want it.
+A HUD for Tower Defense X: your towers with live stats, auto-replace for towers that die, automatic abilities, auto skip, an upgrade queue, a macro recorder that turns your matches into guides, and guides that walk you through a strat, all in a slim panel docked to the side of your screen.
 
 ## Load it
 
@@ -10,54 +10,67 @@ Run this in your executor while in TDX:
 loadstring(game:HttpGet("https://raw.githubusercontent.com/ElevenSoul/ElevenTDX/main/Eleven.lua"))()
 ```
 
-Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in any other game it doesn't load and only shows a notification saying why. In the lobby it opens a smaller window with auto join (see below), and it starts by itself when you join a match, and again in every match after that, even if your executor's auto-execute doesn't run after a teleport. If you'd rather it stays hidden in the lobby, switch off **Open in the lobby** in Settings → Troubleshooting and it only shows a notice there, like before 1.5.0. It always loads the newest version. Right after an update, GitHub can serve the old copy for a few minutes. Press **RightShift** to show or hide the window and **End** to unload Eleven. Your settings are saved in `Eleven.json` in your executor's workspace folder, so updates don't reset them. Extra profiles are saved in `Eleven/profiles.json` and `Eleven/profiles/`.
+Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in any other game it doesn't load and only shows a notification saying why. In the lobby it shows the panel with your guides, macros, profiles and settings. It starts by itself when you join a match, and again in every match after that, even if your executor's auto-execute doesn't run after a teleport. If you'd rather it waits for a match, switch off **Run in the lobby** in Settings → Panel and it only shows a notice there. It always loads the newest version. Right after an update, GitHub can serve the old copy for a few minutes. Press **RightShift** to show or hide Eleven and **End** to unload it. Your settings are saved in `Eleven.json` in your executor's workspace folder, so updates don't reset them. Extra profiles are saved in `Eleven/profiles.json` and `Eleven/profiles/`.
 
-## The overlay
+## The panel
 
-Eleven puts a few small widgets on the game screen and keeps the middle clear for the game. They show with the window open or hidden.
+Eleven is a slim **rail** pinned to the right edge of the screen (or the left, in Settings → Panel). It never covers the middle of the screen.
 
-- **Top bar** (top middle): wave, cash, base health and your towers, then a pill each for auto-replace, abilities and auto skip. Green is on, amber is busy, grey is off. Click a pill to switch it. A red **Rec** pill shows while you record a macro (click it to open the Macro page). When auto-replace is waiting, a small line under the bar says why. The logo opens and closes the window, and the sliders button opens **Edit layout**. In the lobby it shows your profile and auto join instead.
-- **Notifications** (top right): pop-ups like "Replaced EDJ".
-- **Guide** (right): the guide you're following. **–** folds it down to the step and Back / Next.
-- **Towers** (left): a row for each of your towers in the order you placed them, with its picture, level, and its ability: **Ready**, the seconds left, or **Aim** for one you aim yourself. A tower auto-replace is putting back shows as **Replacing** with what it's waiting for. If they don't all fit, the last row opens the full list.
-- **Tower card**: click a tower in the rail. **Upgrade** buys one level on a path with the game's own price and checks (it's remembered for re-upgrading, and goes into a macro you're recording), **Use** fires an ability that's ready, and a switch turns auto-replace on or off for that kind of tower. **Focus camera** and **Queue, details** (the inspector in the window) are at the bottom. Click the tower again or **×** to close it. There's no sell button, on purpose.
-- **Next upgrade** (bottom left): the top of your upgrade queue, its target level, and how much cash you still need. It shows only while something is queued. Click it for the Upgrades page.
-- **Cash goal** (under the top bar): up to two of your cash goals with how far you are from each. It shows only while you have a goal. Click it for the Match page.
+- **11** at the top opens and closes the **drawer**, which slides out next to the rail with the section you pick.
+- **The sections**, one button each: Home, Towers, Replace, Abilities, Queue, Guides, Macro, Match, Profiles and Settings. Click the one that's open to close the drawer. A small mark over a section shows what's going on in it: your tower count, the towers waiting to be replaced, a green dot while something runs, **REC** while you record.
+- **At the bottom of the rail**, in a match: wave, cash and base health, and a switch each for auto-replace (**RPL**), auto-ability (**ABL**) and auto skip (**SKP**). Green is on, amber is busy, grey is off. Click one to switch it; right-click it to open its section.
+- **Next to the rail**: notifications at the top, and the guide you're following at the bottom. While you teach an aimed ability or pick a tower, a strip at the top says what to do and has **Cancel**; the drawer moves out of the way and comes back when you're done.
+- **Esc** closes a pick, then the camera, then an open tower, then the drawer.
 
-**Edit layout** (the sliders button on the top bar, or Settings → Overlay): the screen dims and every widget gets an outline. Drag a widget to move it, drag its corner dot to resize it (75% to 150%), and press **Hide** to hide it. Widgets snap to the screen edges, the middle and each other, and each one is pinned to the nearest corner or edge so it stays put on any screen size. Press **Done** or Esc when it's right. The lobby and matches each keep their own layout, and each profile keeps its own.
+The sections:
 
-Three presets: **Minimal** (top bar and guide), **Standard** (everything, the default) and **Everything** (the same for now; more widgets are coming). **Overlay size** scales them all, and Auto picks it from your screen height.
+- **Home**: wave, cash, base health and your towers at a glance, your automation with what it's doing, recent activity, and whether Eleven found the game's tower list and remotes.
+- **Towers**: your towers with level, health and stats. Sort by hash, name, level or stats, and search by name or `#hash`. Click one to open it: buy its next level on each path with the game's own price, use its abilities, queue the levels you want, switch auto-replace for that kind of tower, put the camera on it, copy its hash, and see its details. There's no sell button, on purpose.
+- **Replace**: auto-replace, re-upgrading, replacing sold towers, this match's numbers, what's waiting and why, and your loadout with which towers it may place.
+- **Abilities**: auto-ability, chaining, and every ability your towers have. Abilities you aim (Goo Gunner, airstrikes) are taught once here, then aimed for you.
+- **Queue**: the upgrade queue. Eleven buys the levels you queued as soon as you can afford them.
+- **Guides**: strats you play yourself. Each guide has the loadout it needs and its steps, and **Begin** shows the step to do now next to the panel.
+- **Macro** (beta): record a match (every place, upgrade and sell, with its wave and cash), or switch on **Record every match**. **Stop** turns the recording into a guide. Eleven never plays a macro back for you. Share macros as a code. The map is found by itself, or you name it once.
+- **Match**: auto skip, cash goals, everyone in your server with their loadout, where wave and base health are read from, and **Go to lobby**.
+- **Profiles**: each profile keeps its own settings and notes.
+- **Settings**: the panel's side and size, accent colour, tower pictures, notifications, tags and outlines, keys, troubleshooting (with **Copy report**), what your executor supports, and reset.
 
-## The window
+In the lobby the rail has Guides, Macro, Profiles and Settings.
 
-- **Overview**: wave, cash, base health and your towers at a glance, auto-replace and auto-ability with their switches, recent activity, and whether Eleven found the game's tower list and remotes.
-- **Towers**: your towers with level, health and stats. Sort by hash, name, level or stats, search by name or `#hash`, and click a row to open the inspector.
-- **Loadout**: your loadout towers and which ones auto-replace may place.
-- **Auto-replace** and **Abilities**: the switches, this session's numbers and what's waiting and why. Abilities you aim (Goo Gunner, airstrikes) are taught once on the Abilities page, then aimed for you.
-- **Upgrades**: the upgrade queue. Line up towers and the levels you want, and Eleven buys them as soon as you can afford them.
-- **Macro** (beta, called Strategy before 1.12.0): record a match (every place, upgrade and sell, with its wave and cash), or switch on **Record every match**. **Stop** turns the recording into a guide, with the wave on each step, that you follow yourself on the Guides page. Eleven never plays a macro back for you. Share macros with friends as a code. The map is found by itself, or you name it once.
-- **Guides** (new): strats you play yourself. Each guide has the loadout it needs and its steps, and **Begin** opens a small window that shows the step to do now and what's next.
-- **Match** and **Players**: the match right now, auto skip, your cash goals, where wave and base health are read from, and everyone in your server with their loadout as tower pictures.
-- **Profiles**: each profile keeps its own settings and notes. Click the profile name under **Eleven** in the sidebar, or **Profiles** at the top of Settings.
-- **Settings**: **Back to the lobby**, accent colour, interface size, the overlay (top bar, Edit layout, preset and size), notifications, tower pictures, tags, glow, keys, troubleshooting and reset.
-- **About**: version, what your executor supports, and **Copy report**.
+## On your towers
 
-In the lobby the window only has the pages that make sense there:
+Each of your towers gets a **name tag**: a small plate on a stem over the tower, with a stripe in the tower's hash colour, its name and level, its hash, and a health line. Each one also gets an **outline** in the same colour that traces the tower without filling it in. The tower you open or point at in the panel gets a soft fill and a white edge, and its tag stands out.
 
-- **Auto join** (beta): pick Matchmaking, Party or Solo and a mode, and Eleven joins for you after a short countdown. Teach it once, step by step, or use a join someone shared as a code.
-- **Macro** (beta): look at, share and import macros, and open the guide made from one. Recording needs a match.
-- **Guides**: write, share and import guides, and press **Begin** to check your loadout before you join. The guide carries on in your match.
-- **Profiles**, **Settings** and **About**.
-
-The yellow dot at the top-left minimises the window: the top bar stays, and its logo brings the window back. The green dot makes the window bigger. Drag the window by the sidebar or any page header.
+Both show while the drawer is open. Switch on **Show tags with the panel closed** and **Show outlines with the panel closed** in Settings → On your towers to keep them up all the time. Roblox draws 31 outlines at most, so with more towers than that the nearest ones get them.
 
 ## Changelog
 
-Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't stable yet. The number shown next to the name in the sidebar, on the About page and at the top of a Copy Report is the `VERSION` line near the top of `Eleven.lua`.
+Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't stable yet. The number shown in Settings and at the top of a Copy Report is the `VERSION` line near the top of `Eleven.lua`.
 
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.16.0
+A new look: Eleven is now a panel docked to the side of the screen, and the window, the top bar and the overlay widgets are gone. Auto join is removed. Not tested in a live match yet.
+
+**New**
+- **The side panel.** A slim rail on the right edge of the screen (or the left) with a button per section, and a drawer that slides out with the section you pick. The middle of the screen stays the game's. The rail shows wave, cash and base health, and switches for auto-replace, auto-ability and auto skip.
+- **New name tags**: a plate on a stem over each tower, with its hash colour as a stripe, its name and level, its hash and a health line.
+- **New outlines**: your towers are traced in their hash colour instead of filled in. The tower you open or point at gets a soft fill and a white edge. With more than 31 towers, the nearest get outlines.
+- **Show tags with the panel closed** and **Show outlines with the panel closed** (Settings → On your towers): keep them up all the time, even with the panel closed or hidden.
+- Settings → Panel: **Side of the screen**, left or right.
+
+**Changed**
+- Every page is now a section of the panel. Overview is **Home**, Auto-replace and Loadout are **Replace**, Upgrades is **Queue**, Players is part of **Match**, and About is part of **Settings**. The tower card and the inspector are one view: open a tower in **Towers**.
+- Notifications sit next to the panel at the top, and the guide card at the bottom.
+- Teaching an aimed ability or picking a tower closes the drawer while you do it and opens it again afterwards. A strip next to the panel says what to do, with **Cancel**.
+- Esc closes the drawer when nothing else is open.
+- Switches are square check boxes, cards are flat with a coloured stripe by their title, and buttons that delete or reset ask you to press them twice.
+
+**Removed**
+- Auto join, in the lobby and in your settings. What you taught it is no longer used.
+- The window (traffic lights, minimise and zoom), the top bar, the tower rail, the tower card, the next upgrade and cash goal widgets, and Edit layout with its presets and sizes. Your old layout settings are dropped quietly.
 
 ### 1.15.1
 Fixes aimed abilities (Goo Gunner, airstrikes) that the game refused after you taught them. Not tested in a live match yet.

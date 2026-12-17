@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.16.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.17.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 -- one copy at a time: auto-execute and the copy queued for a teleport can both start Eleven in the same server.
 -- The second one to arrive while the first is still starting leaves it alone
@@ -86,7 +86,7 @@ local Cfg = {
 	ARSkip = {}, LoadoutExtra = {}, Pinned = false, Page = "Home",
 	Accent = "Iris", UIScale = 1, Toasts = true, Sort = "Hash", UpgradeQueue = true, ChainAbilities = true, LoadAfterTeleport = true,
 	AutoSkip = false, SkipMode = "all", SkipWaves = "", SkipFormat = false,
-	LobbyWindow = true, LobbyPage = "Guides", Dock = "Right", PanelOpen = false, TagsAlways = false, GlowAlways = false,
+	LobbyWindow = true, LobbyPage = "Guides", Dock = "Right", PanelOpen = false, Tucked = false, TagsAlways = false, GlowAlways = false,
 	AimCalls = false, AimMode = {}, RecordAll = false, RecordKeep = 25, MapPrints = {}, GuideRun = false,
 }
 local DEFAULTS = {}
@@ -5892,12 +5892,15 @@ App.World = U.New("Folder", { Name = "ElevenWorld" })
 App.Guis = { App.Root, App.ToastGui }
 App.Tags, App.Lights, App.LightSeen, App.Rows, App.Pages = {}, {}, {}, {}, {}
 App.Visible, App.Open, App.Mode, App.Frame, App.Query = true, false, nil, 0, ""
-App.RAIL, App.DRAWER, App.FLOAT = 58, 340, 300   -- widths: the rail, the drawer, the guide and notification cards
+App.RAIL, App.DRAWER, App.FLOAT = 56, 360, 300   -- widths: the rail, the drawer, the guide and notification cards
 App.PageUpdate = {}
 App.Data = {}   -- what the game shows right now: Wave, Cash, Hp, Max (refreshed twice a second)
 
 --// ----------------------------------------------------------
---// KIT  (the panel's building blocks: flat cards, square checks, small caps labels)
+--// KIT  (the panel's building blocks)
+--// No boxes around groups: a section is a title and what's under it. On / off settings are quick tiles in a grid
+--// (the whole tile is the switch, filled with your accent colour when on). Buttons, fields, choices and tags are
+--// capsules. What a tile does shows in the strip at the bottom of the drawer while you point at it.
 --// ----------------------------------------------------------
 local K = {}
 local AUTO_X, AUTO_Y, AUTO_NONE = Enum.AutomaticSize.X, Enum.AutomaticSize.Y, Enum.AutomaticSize.None
@@ -5906,6 +5909,7 @@ local AL_LEFT, AL_RIGHT, AL_CENTER = Enum.HorizontalAlignment.Left, Enum.Horizon
 local VA_CENTER = Enum.VerticalAlignment.Center
 local TX_CENTER, TX_RIGHT = Enum.TextXAlignment.Center, Enum.TextXAlignment.Right
 local NO_CUT = Enum.TextTruncate.None
+local ROUND = UDim.new(1, 0)
 
 function U.Initials(name)
 	name = tostring(name or "?")
@@ -5913,7 +5917,7 @@ function U.Initials(name)
 	if a then return string.upper(a .. b) end
 	return string.upper(string.sub(name, 1, 1)) .. string.lower(string.sub(name, 2, 2))
 end
--- a square tile with letters on it (tower pictures sit on top of one)
+-- a rounded tile with letters on it (tower pictures sit on top of one)
 function U.Avatar(parent, text, color, size, props)
 	props = props or {}
 	props.Parent = parent
@@ -5921,7 +5925,7 @@ function U.Avatar(parent, text, color, size, props)
 	props.BackgroundTransparency = 0.55
 	props.Size = UDim2.fromOffset(size, size)
 	local f = U.Frame(props)
-	U.Corner(math.max(3, math.floor(size * 0.18))).Parent = f
+	U.Corner(math.max(4, math.floor(size * 0.3))).Parent = f
 	local l = U.Text({ Parent = f, Text = text, Font = T.Bold, TextSize = math.max(9, math.floor(size * 0.4)), TextColor3 = T.White, TextXAlignment = TX_CENTER, Size = UDim2.fromScale(1, 1), TextTruncate = NO_CUT })
 	return f, l
 end
@@ -5942,7 +5946,6 @@ function K.Text(parent, text, size, color, font, order, props)
 	props.Size = props.Size or UDim2.new(1, 0, 0, (size or 13) + 4)
 	return U.Text(props)
 end
--- a wrapped paragraph
 function K.Para(parent, text, color, order)
 	return U.Text({ Parent = parent, Text = text or "", Font = T.Regular, TextSize = 12, TextColor3 = color or T.Sub, TextWrapped = true, RichText = true,
 		AutomaticSize = AUTO_Y, Size = UDim2.new(1, 0, 0, 14), LayoutOrder = order })
@@ -5957,7 +5960,6 @@ function K.Stack(parent, order, gap, props)
 	U.List(DIR_V, gap or 6).Parent = f
 	return f
 end
--- a row of things that wraps onto the next line
 function K.Flow(parent, order, gap)
 	local f = U.Frame({ Parent = parent, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AUTO_Y, LayoutOrder = order })
 	local l = U.List(DIR_H, gap or 6, AL_LEFT, VA_CENTER)
@@ -5967,82 +5969,77 @@ function K.Flow(parent, order, gap)
 end
 function K.Grid(parent, cols, h, order)
 	local f = U.Frame({ Parent = parent, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AUTO_Y, LayoutOrder = order })
-	U.New("UIGridLayout", { Parent = f, CellSize = UDim2.new(1 / cols, -math.ceil(6 * (cols - 1) / cols), 0, h), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder })
+	U.New("UIGridLayout", { Parent = f, CellSize = UDim2.new(1 / cols, -math.ceil(8 * (cols - 1) / cols), 0, h), CellPadding = UDim2.fromOffset(8, 8), SortOrder = Enum.SortOrder.LayoutOrder })
 	return f
 end
--- a card: a small caps title with a stripe in your accent colour, a slot on the right of it, and a body
+-- a section: its title (and a slot on the right of it for buttons), then what's in it. No box around it
 function K.Card(parent, title, order)
-	local c = U.Frame({ Parent = parent, BackgroundColor3 = T.Card, BackgroundTransparency = 0.15, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AUTO_Y, LayoutOrder = order })
-	U.Corner(5).Parent = c
+	local c = U.Frame({ Parent = parent, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AUTO_Y, LayoutOrder = order })
+	U.List(DIR_V, 10).Parent = c
 	local right
-	local top = 12
 	if title then
-		top = 38
-		local stripe = U.Frame({ Parent = c, BackgroundColor3 = T.Accent, BackgroundTransparency = 0, Position = UDim2.fromOffset(0, 13), Size = UDim2.fromOffset(2, 12) })
-		Theme.Bind(stripe, "BackgroundColor3", function() return T.Accent end)
-		U.Text({ Parent = c, Name = "Title", Text = string.upper(title), Font = T.Bold, TextSize = 11, TextColor3 = T.Sub, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -24, 0, 38) })
-		right = U.Frame({ Parent = c, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 7), Size = UDim2.new(0.7, 0, 0, 24) })
+		local head = U.Frame({ Parent = c, Size = UDim2.new(1, 0, 0, 26), LayoutOrder = 1 })
+		U.Text({ Parent = head, Name = "Title", Text = title, Font = T.Bold, TextSize = 15, TextColor3 = T.Text, Size = UDim2.new(1, 0, 1, 0) })
+		right = U.Frame({ Parent = head, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.new(0.7, 0, 0, 28) })
 		U.List(DIR_H, 6, AL_RIGHT, VA_CENTER).Parent = right
 	end
-	local body = U.Frame({ Parent = c, Position = UDim2.fromOffset(0, top), Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AUTO_Y })
-	U.Pad(0, 12, 12, 12).Parent = body
+	local body = U.Frame({ Parent = c, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AUTO_Y, LayoutOrder = 2 })
 	U.List(DIR_V, 8).Parent = body
 	return body, right, c
 end
--- a button. kind: nil (quiet), "solid" (your accent colour) or "danger". cb(button)
+-- a capsule button. kind: nil (soft), "solid" (your accent colour), "danger" or "quiet" (no fill). cb(button)
 function K.Btn(parent, text, kind, cb, w, order)
-	local solid, danger = kind == "solid", kind == "danger"
-	local rest = solid and 0 or 0.93
+	local solid, danger, quiet = kind == "solid", kind == "danger", kind == "quiet"
+	local fill = solid and T.Accent or (danger and T.Bad or T.White)
+	local rest = solid and 0 or (danger and 0.84 or (quiet and 1 or 0.91))
 	local b = U.Text({
 		Class = "TextButton", Parent = parent, Text = text, Font = T.Bold, TextSize = 12, TextXAlignment = TX_CENTER, TextTruncate = NO_CUT,
-		TextColor3 = solid and T.White or (danger and T.Bad or T.Text), BackgroundColor3 = solid and T.Accent or (danger and T.Bad or T.White),
-		BackgroundTransparency = danger and 0.86 or rest, Size = UDim2.fromOffset(w or 0, 26), AutomaticSize = w and AUTO_NONE or AUTO_X, LayoutOrder = order,
+		TextColor3 = solid and T.White or (danger and T.Bad or T.Text), BackgroundColor3 = fill, BackgroundTransparency = rest,
+		Size = UDim2.fromOffset(w or 0, 30), AutomaticSize = w and AUTO_NONE or AUTO_X, LayoutOrder = order,
 	})
-	U.Corner(4).Parent = b
-	if not w then U.Pad(0, 10, 0, 10).Parent = b end
+	U.Corner(ROUND).Parent = b
+	if not w then U.Pad(0, 14, 0, 14).Parent = b end
 	if solid then Theme.Bind(b, "BackgroundColor3", function() return T.Accent end) end
-	local base = b.BackgroundTransparency
-	b.MouseEnter:Connect(function() b.BackgroundTransparency = math.max(0, base - (solid and 0 or 0.06)) b.TextTransparency = 0 end)
-	b.MouseLeave:Connect(function() b.BackgroundTransparency = base end)
+	b.MouseEnter:Connect(function() b.BackgroundTransparency = solid and 0.12 or math.max(0, rest - 0.06) end)
+	b.MouseLeave:Connect(function() b.BackgroundTransparency = rest end)
 	b.MouseButton1Click:Connect(function() U.Safe("button " .. text, cb, b) end)
 	return b
 end
--- a square check box with ON / OFF beside it. Returns set(on) and the button
+-- a round switch for lists: an empty ring when off, a filled dot in your accent colour when on. Returns set(on), the button
 function K.Check(parent, on, cb)
-	local b = U.Text({ Class = "TextButton", Parent = parent, Text = "", Size = UDim2.fromOffset(52, 22), BackgroundTransparency = 1 })
-	local box = U.Frame({ Parent = b, BackgroundColor3 = T.White, BackgroundTransparency = 0.92, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(20, 20) })
-	U.Corner(4).Parent = box
-	local st = U.Stroke(0.75, T.White, 1)
-	st.Parent = box
-	local fill = U.Frame({ Parent = box, BackgroundColor3 = T.Accent, BackgroundTransparency = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(0, 0) })
-	U.Corner(2).Parent = fill
-	Theme.Bind(fill, "BackgroundColor3", function() return T.Accent end)
-	local lbl = U.Text({ Parent = b, Text = "", Font = T.Bold, TextSize = 10, TextColor3 = T.Muted, TextXAlignment = TX_RIGHT, Size = UDim2.new(1, -26, 1, 0), TextTruncate = NO_CUT })
+	local b = U.Text({ Class = "TextButton", Parent = parent, Text = "", BackgroundColor3 = T.Accent, BackgroundTransparency = 1, Size = UDim2.fromOffset(24, 24) })
+	U.Corner(ROUND).Parent = b
+	local ring = U.Stroke(0.55, T.White, 1.5)
+	ring.Parent = b
+	local dot = U.Frame({ Parent = b, BackgroundColor3 = T.White, BackgroundTransparency = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(0, 0) })
+	U.Corner(ROUND).Parent = dot
 	local state = on and true or false
 	local function set(v, anim)
 		state = v and true or false
-		U.Tween(fill, anim and 0.16 or 0.01, { Size = state and UDim2.fromOffset(12, 12) or UDim2.fromOffset(0, 0) })
-		lbl.Text = state and "ON" or "OFF"
-		lbl.TextColor3 = state and T.Text or T.Muted
-		st.Transparency = state and 0.45 or 0.75
+		b.BackgroundColor3 = T.Accent
+		b.BackgroundTransparency = state and 0 or 1
+		ring.Transparency = state and 1 or 0.55
+		U.Tween(dot, anim and 0.18 or 0.01, { Size = state and UDim2.fromOffset(8, 8) or UDim2.fromOffset(0, 0) }, Enum.EasingStyle.Back)
 	end
 	set(state)
+	Theme.Paint(b, function() set(state) end)
 	b.MouseButton1Click:Connect(function()
 		set(not state, true)
 		U.Safe("switch", cb, state)
 	end)
 	return set, b
 end
--- a line with a title (and a smaller line under it) on the left and a slot on the right
+-- a line in a list: a title (and a smaller line under it) on the left, a slot on the right
 function K.Row(parent, title, desc, order, slotW)
-	slotW = slotW or 56
+	slotW = slotW or 30
 	local r = U.Frame({ Parent = parent, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AUTO_Y, LayoutOrder = order })
-	local left = U.Frame({ Parent = r, Size = UDim2.new(1, -slotW - 8, 0, 0), AutomaticSize = AUTO_Y })
+	U.Pad(4, 0, 4, 0).Parent = r
+	local left = U.Frame({ Parent = r, Size = UDim2.new(1, -slotW - 10, 0, 0), AutomaticSize = AUTO_Y })
 	U.List(DIR_V, 2).Parent = left
 	local t = U.Text({ Parent = left, Text = title or "", Font = T.Font, TextSize = 13, TextColor3 = T.Text, TextWrapped = true, AutomaticSize = AUTO_Y, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 1 })
 	local d = U.Text({ Parent = left, Text = desc or "", Font = T.Regular, TextSize = 11, TextColor3 = T.Muted, TextWrapped = true, RichText = true, AutomaticSize = AUTO_Y,
 		Size = UDim2.new(1, 0, 0, 13), LayoutOrder = 2, Visible = desc ~= nil and desc ~= "" })
-	local slot = U.Frame({ Parent = r, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.fromOffset(slotW, 22) })
+	local slot = U.Frame({ Parent = r, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(slotW, 30) })
 	U.List(DIR_H, 6, AL_RIGHT, VA_CENTER).Parent = slot
 	return r, slot, t, d
 end
@@ -6060,29 +6057,82 @@ function App.SetOption(key, v)
 	local after = App.SwitchAfter[key]
 	if after then U.Safe("option " .. key, after, v) end
 end
-function K.Option(parent, title, desc, key, order, after)
-	local r, slot, t, d = K.Row(parent, title, desc, order, 56)
-	if after then App.SwitchAfter[key] = after end
-	App.BindSwitch(key, (K.Check(slot, Cfg[key], function(v) App.SetOption(key, v) end)))
-	return r, d
+-- options next to each other share a grid of tiles, two to a row
+App.Trays = setmetatable({}, { __mode = "k" })
+function K.Tray(parent, order)
+	local t = App.Trays[parent]
+	if t and t.F.Parent == parent and order == t.Last + 1 then
+		t.Last = order
+		return t.F
+	end
+	local f = U.Frame({ Parent = parent, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AUTO_Y, LayoutOrder = order })
+	U.New("UIGridLayout", { Parent = f, CellSize = UDim2.new(0.5, -4, 0, 70), CellPadding = UDim2.fromOffset(8, 8), SortOrder = Enum.SortOrder.LayoutOrder })
+	App.Trays[parent] = { F = f, Last = order }
+	return f
 end
--- one of a few choices, as chips. Returns set(value)
+-- a quick tile for an on / off setting. Returns the tile and its second line (a status you can write into)
+function K.Option(parent, title, desc, key, order, after)
+	if after then App.SwitchAfter[key] = after end
+	local tray = K.Tray(parent, order or 0)
+	local b = U.Text({ Class = "TextButton", Parent = tray, Text = "", BackgroundColor3 = T.White, BackgroundTransparency = 0.95, LayoutOrder = order })
+	U.Corner(18).Parent = b
+	local title_ = U.Text({ Parent = b, Text = title, Font = T.Bold, TextSize = 12, TextColor3 = T.Text, TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top,
+		TextTruncate = Enum.TextTruncate.AtEnd, Position = UDim2.fromOffset(14, 12), Size = UDim2.new(1, -48, 0, 30) })
+	local status = U.Text({ Parent = b, Text = "", Font = T.Regular, TextSize = 10, TextColor3 = T.Muted, Position = UDim2.new(0, 14, 1, -24), Size = UDim2.new(1, -24, 0, 13) })
+	local knob = U.Frame({ Parent = b, BackgroundColor3 = T.White, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 12), Size = UDim2.fromOffset(18, 18) })
+	U.Corner(ROUND).Parent = knob
+	local kring = U.Stroke(0.5, T.White, 1.5)
+	kring.Parent = knob
+	local state = Cfg[key] and true or false
+	local hover = false
+	local function paint()
+		b.BackgroundColor3 = state and T.Accent or T.White
+		b.BackgroundTransparency = state and (hover and 0.1 or 0) or (hover and 0.91 or 0.95)
+		title_.TextColor3 = state and T.White or T.Text
+		status.TextColor3 = state and T.White or T.Muted
+		status.TextTransparency = state and 0.25 or 0
+		knob.BackgroundTransparency = state and 0 or 1
+		kring.Transparency = state and 1 or 0.5
+	end
+	local function set(v)
+		state = v and true or false
+		status.Text = state and "On" or "Off"
+		paint()
+	end
+	set(state)
+	Theme.Paint(b, paint)
+	App.BindSwitch(key, set)
+	b.MouseEnter:Connect(function()
+		hover = true
+		paint()
+		if App.SetHint then App.SetHint(desc ~= " " and desc or title) end
+	end)
+	b.MouseLeave:Connect(function()
+		hover = false
+		paint()
+		if App.SetHint then App.SetHint(nil) end
+	end)
+	b.MouseButton1Click:Connect(function() App.SetOption(key, not Cfg[key]) end)
+	return b, status
+end
+-- a capsule with its choices inside; the picked one is filled. Returns set(value)
 function K.Choice(parent, options, value, cb, order)
-	local f = K.Flow(parent, order, 4)
+	local track = U.Frame({ Parent = parent, BackgroundColor3 = T.White, BackgroundTransparency = 0.94, Size = UDim2.new(1, 0, 0, 34), LayoutOrder = order })
+	U.Corner(ROUND).Parent = track
+	U.Pad(3, 3, 3, 3).Parent = track
+	U.New("UIGridLayout", { Parent = track, CellSize = UDim2.new(1 / #options, 0, 1, 0), CellPadding = UDim2.fromOffset(0, 0), SortOrder = Enum.SortOrder.LayoutOrder })
 	local btns, cur = {}, value
 	local function paint()
 		for o, b in pairs(btns) do
 			local on = o == cur
-			b.BackgroundColor3 = on and T.Accent or T.White
-			b.BackgroundTransparency = on and 0.1 or 0.93
+			b.BackgroundColor3 = T.Accent
+			b.BackgroundTransparency = on and 0 or 1
 			b.TextColor3 = on and T.White or T.Sub
 		end
 	end
 	for i, o in ipairs(options) do
-		local b = U.Text({ Class = "TextButton", Parent = f, Text = o, Font = T.Bold, TextSize = 11, TextXAlignment = TX_CENTER, TextTruncate = NO_CUT,
-			BackgroundColor3 = T.White, BackgroundTransparency = 0.93, Size = UDim2.fromOffset(0, 24), AutomaticSize = AUTO_X, LayoutOrder = i })
-		U.Corner(4).Parent = b
-		U.Pad(0, 9, 0, 9).Parent = b
+		local b = U.Text({ Class = "TextButton", Parent = track, Text = o, Font = T.Bold, TextSize = 11, TextXAlignment = TX_CENTER, BackgroundColor3 = T.Accent, BackgroundTransparency = 1, LayoutOrder = i })
+		U.Corner(ROUND).Parent = b
 		btns[o] = b
 		b.MouseButton1Click:Connect(function()
 			if cur == o then return end
@@ -6091,36 +6141,37 @@ function K.Choice(parent, options, value, cb, order)
 			U.Safe("choice", cb, o)
 		end)
 	end
-	Theme.Paint(f, paint)
-	return function(v) cur = v paint() end, f
+	Theme.Paint(track, paint)
+	return function(v) cur = v paint() end, track
 end
 function K.Field(parent, placeholder, order, w)
 	local b = U.New("TextBox", {
 		Parent = parent, Text = "", PlaceholderText = placeholder or "", PlaceholderColor3 = T.Muted, Font = T.Regular, TextSize = 12, TextColor3 = T.Text,
-		TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false, BackgroundColor3 = T.Ink, BackgroundTransparency = 0.35, BorderSizePixel = 0,
-		Size = w and UDim2.fromOffset(w, 26) or UDim2.new(1, 0, 0, 26), ClipsDescendants = true, LayoutOrder = order,
+		TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false, BackgroundColor3 = T.White, BackgroundTransparency = 0.94, BorderSizePixel = 0,
+		Size = w and UDim2.fromOffset(w, 32) or UDim2.new(1, 0, 0, 32), ClipsDescendants = true, LayoutOrder = order,
 	})
-	U.Corner(4).Parent = b
-	U.Pad(0, 8, 0, 8).Parent = b
-	local st = U.Stroke(0.88)
+	U.Corner(ROUND).Parent = b
+	U.Pad(0, 14, 0, 14).Parent = b
+	local st = U.Stroke(1, T.Accent, 1.5)
 	st.Parent = b
-	b.Focused:Connect(function() st.Color = T.Accent st.Transparency = 0.3 end)
-	b.FocusLost:Connect(function() st.Color = T.White st.Transparency = 0.88 end)
+	b.Focused:Connect(function() st.Color = T.Accent st.Transparency = 0.2 end)
+	b.FocusLost:Connect(function() st.Transparency = 1 end)
 	return b
 end
--- a text box with a button next to it; cb(box) runs on the button and on Enter
+-- a text box with a button at its end; cb(box) runs on the button (and on Enter, unless noEnter)
 function K.FieldBtn(parent, placeholder, label, cb, order, kind, noEnter)
-	local r = U.Frame({ Parent = parent, Size = UDim2.new(1, 0, 0, 26), LayoutOrder = order })
+	local r = U.Frame({ Parent = parent, Size = UDim2.new(1, 0, 0, 32), LayoutOrder = order })
 	local f = K.Field(r, placeholder)
-	local bw = math.max(64, math.ceil(U.TextWidth(label, 12, T.Bold)) + 22)
-	f.Size = UDim2.new(1, -bw - 6, 0, 26)
+	local bw = math.max(70, math.ceil(U.TextWidth(label, 12, T.Bold)) + 28)
+	f.Size = UDim2.new(1, -bw - 6, 0, 32)
 	local b = K.Btn(r, label, kind or "solid", function() cb(f) end, bw)
+	b.Size = UDim2.fromOffset(bw, 32)
 	b.AnchorPoint = Vector2.new(1, 0)
 	b.Position = UDim2.fromScale(1, 0)
 	if not noEnter then f.FocusLost:Connect(function(enter) if enter then U.Safe(label, cb, f) end end) end
 	return f, b, r
 end
--- a thin bar. Returns set(fraction, colour) and the track
+-- a thin capsule bar. Returns set(fraction, colour) and the track
 function K.Bar(parent, props)
 	props = props or {}
 	props.Parent = parent
@@ -6128,40 +6179,40 @@ function K.Bar(parent, props)
 	props.BackgroundTransparency = 0.9
 	props.Size = props.Size or UDim2.new(1, 0, 0, 4)
 	local track = U.Frame(props)
-	U.Corner(2).Parent = track
+	U.Corner(ROUND).Parent = track
 	local fill = U.Frame({ Parent = track, BackgroundColor3 = T.Accent, BackgroundTransparency = 0, Size = UDim2.fromScale(0, 1) })
-	U.Corner(2).Parent = fill
+	U.Corner(ROUND).Parent = fill
 	return function(f, col)
 		fill.Size = UDim2.fromScale(math.clamp(tonumber(f) or 0, 0, 1), 1)
 		fill.BackgroundColor3 = col or T.Accent
 	end, track
 end
 function K.KV(parent, key, value, order, col)
-	local r = U.Frame({ Parent = parent, Size = UDim2.new(1, 0, 0, 18), LayoutOrder = order })
-	U.Text({ Parent = r, Text = key, Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, Size = UDim2.new(0.42, 0, 1, 0) })
-	return U.Text({ Parent = r, Text = value or "", RichText = true, Font = T.Font, TextSize = 12, TextColor3 = col or T.Text, TextXAlignment = TX_RIGHT, Position = UDim2.fromScale(0.42, 0), Size = UDim2.new(0.58, 0, 1, 0) })
+	local r = U.Frame({ Parent = parent, Size = UDim2.new(1, 0, 0, 20), LayoutOrder = order })
+	U.Text({ Parent = r, Text = key, Font = T.Regular, TextSize = 12, TextColor3 = T.Sub, Size = UDim2.new(0.45, 0, 1, 0) })
+	return U.Text({ Parent = r, Text = value or "", RichText = true, Font = T.Font, TextSize = 12, TextColor3 = col or T.Text, TextXAlignment = TX_RIGHT, Position = UDim2.fromScale(0.45, 0), Size = UDim2.new(0.55, 0, 1, 0) })
 end
--- a big number with a small caps label over it
+-- a big number on a soft rounded tile
 function K.Stat(parent, label, order)
-	local f = U.Frame({ Parent = parent, BackgroundColor3 = T.Ink, BackgroundTransparency = 0.45, LayoutOrder = order })
-	U.Corner(4).Parent = f
-	U.Text({ Parent = f, Text = string.upper(label), Font = T.Bold, TextSize = 10, TextColor3 = T.Muted, Position = UDim2.fromOffset(10, 7), Size = UDim2.new(1, -20, 0, 12) })
-	local v = U.Text({ Parent = f, Text = "–", Font = T.Mono, TextSize = 19, TextColor3 = T.Text, Position = UDim2.fromOffset(10, 20), Size = UDim2.new(1, -20, 0, 23) })
-	local s = U.Text({ Parent = f, Text = "", Font = T.Regular, TextSize = 10, TextColor3 = T.Muted, Position = UDim2.fromOffset(10, 42), Size = UDim2.new(1, -20, 0, 12) })
-	local set, bar = K.Bar(f, { AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 10, 1, -5), Size = UDim2.new(1, -20, 0, 2) })
+	local f = U.Frame({ Parent = parent, BackgroundColor3 = T.White, BackgroundTransparency = 0.955, LayoutOrder = order })
+	U.Corner(18).Parent = f
+	U.Text({ Parent = f, Text = label, Font = T.Font, TextSize = 11, TextColor3 = T.Sub, Position = UDim2.fromOffset(14, 11), Size = UDim2.new(1, -28, 0, 14) })
+	local v = U.Text({ Parent = f, Text = "–", Font = T.Black, TextSize = 24, TextColor3 = T.Text, Position = UDim2.fromOffset(14, 27), Size = UDim2.new(1, -28, 0, 28) })
+	local s = U.Text({ Parent = f, Text = "", Font = T.Regular, TextSize = 10, TextColor3 = T.Muted, Position = UDim2.fromOffset(14, 56), Size = UDim2.new(1, -28, 0, 13) })
+	local set, bar = K.Bar(f, { AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 14, 1, -8), Size = UDim2.new(1, -28, 0, 3) })
 	bar.Visible = false
 	return { Value = v, Sub = s, SetBar = set, Bar = bar }
 end
 function K.Empty(parent, text, order)
 	return U.Text({ Parent = parent, Text = text or "", Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, TextWrapped = true, TextXAlignment = TX_CENTER,
-		AutomaticSize = AUTO_Y, Size = UDim2.new(1, 0, 0, 34), LayoutOrder = order })
+		AutomaticSize = AUTO_Y, Size = UDim2.new(1, 0, 0, 40), LayoutOrder = order })
 end
--- a small coloured label
+-- a small coloured capsule
 function K.Tag(parent, text, col, order)
-	local l = U.Text({ Parent = parent, Text = text or "", Font = T.Bold, TextSize = 10, TextColor3 = col or T.Sub, BackgroundColor3 = col or T.Sub, BackgroundTransparency = 0.85,
-		Size = UDim2.fromOffset(0, 18), AutomaticSize = AUTO_X, TextXAlignment = TX_CENTER, LayoutOrder = order, TextTruncate = NO_CUT })
-	U.Corner(3).Parent = l
-	U.Pad(0, 6, 0, 6).Parent = l
+	local l = U.Text({ Parent = parent, Text = text or "", Font = T.Bold, TextSize = 10, TextColor3 = col or T.Sub, BackgroundColor3 = col or T.Sub, BackgroundTransparency = 0.84,
+		Size = UDim2.fromOffset(0, 20), AutomaticSize = AUTO_X, TextXAlignment = TX_CENTER, LayoutOrder = order, TextTruncate = NO_CUT })
+	U.Corner(ROUND).Parent = l
+	U.Pad(0, 8, 0, 8).Parent = l
 	return l
 end
 function K.SetTag(l, text, col)
@@ -6169,26 +6220,26 @@ function K.SetTag(l, text, col)
 	l.TextColor3 = col or T.Sub
 	l.BackgroundColor3 = col or T.Sub
 end
--- one entry in a list: a faint box that grows with what's in it
+-- one entry in a list: a soft rounded tile that grows with what's in it
 function K.Item(parent, order, gap)
-	local r = U.Frame({ Parent = parent, BackgroundColor3 = T.White, BackgroundTransparency = 0.965, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AUTO_Y, LayoutOrder = order })
-	U.Corner(4).Parent = r
-	U.Pad(8, 10, 8, 10).Parent = r
-	U.List(DIR_V, gap or 6).Parent = r
+	local r = U.Frame({ Parent = parent, BackgroundColor3 = T.White, BackgroundTransparency = 0.955, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AUTO_Y, LayoutOrder = order })
+	U.Corner(16).Parent = r
+	U.Pad(10, 12, 12, 12).Parent = r
+	U.List(DIR_V, gap or 8).Parent = r
 	return r
 end
 -- the head of a list entry: a tower picture (or nothing), a title and a line under it, and a slot on the right
 function K.ItemHead(parent, icon, title, sub, order, slotW)
 	slotW = slotW or 0
-	local h = U.Frame({ Parent = parent, Size = UDim2.new(1, 0, 0, 32), LayoutOrder = order })
+	local h = U.Frame({ Parent = parent, Size = UDim2.new(1, 0, 0, 34), LayoutOrder = order })
 	local x = 0
 	if icon then
-		App.TowerIcon(h, icon, 30, { Position = UDim2.fromOffset(0, 1) })
-		x = 38
+		App.TowerIcon(h, icon, 34)
+		x = 44
 	end
-	local t = U.Text({ Parent = h, Text = title or "", Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(x, 0), Size = UDim2.new(1, -x - slotW - 6, 0, 17) })
-	local s = U.Text({ Parent = h, Text = sub or "", RichText = true, Font = T.Regular, TextSize = 11, TextColor3 = T.Sub, Position = UDim2.fromOffset(x, 17), Size = UDim2.new(1, -x - slotW - 6, 0, 14) })
-	local slot = U.Frame({ Parent = h, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(slotW, 26) })
+	local t = U.Text({ Parent = h, Text = title or "", Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(x, 1), Size = UDim2.new(1, -x - slotW - 6, 0, 17) })
+	local s = U.Text({ Parent = h, Text = sub or "", RichText = true, Font = T.Regular, TextSize = 11, TextColor3 = T.Sub, Position = UDim2.fromOffset(x, 18), Size = UDim2.new(1, -x - slotW - 6, 0, 14) })
+	local slot = U.Frame({ Parent = h, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(slotW, 30) })
 	U.List(DIR_H, 6, AL_RIGHT, VA_CENTER).Parent = slot
 	return h, t, s, slot
 end
@@ -6217,6 +6268,47 @@ function K.Armed(btn, label, again)
 	btn:SetAttribute("ArmedAt", nil)
 	return true
 end
+-- line icons drawn from frames, so they look the same on every client (16 x 16)
+App.ICONS = {}
+local function iconPart(box, x, y, w, h, r, ring)
+	local f = U.Frame({ Parent = box, BackgroundColor3 = T.Sub, BackgroundTransparency = ring and 1 or 0, Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h) })
+	if r then U.Corner(r).Parent = f end
+	local st
+	if ring then
+		st = U.Stroke(0, T.Sub, ring)
+		st.Parent = f
+	end
+	return { F = f, S = st }
+end
+function App.ICONS.home(b) return { iconPart(b, 0, 0, 7, 7, 2), iconPart(b, 9, 0, 7, 7, 2), iconPart(b, 0, 9, 7, 7, 2), iconPart(b, 9, 9, 7, 7, 2) } end
+function App.ICONS.towers(b) return { iconPart(b, 1, 8, 4, 8, 1), iconPart(b, 6, 2, 4, 14, 1), iconPart(b, 11, 5, 4, 11, 1) } end
+function App.ICONS.replace(b) return { iconPart(b, 1.5, 1.5, 13, 13, ROUND, 2), iconPart(b, 10, 0, 6, 6, ROUND) } end
+function App.ICONS.abilities(b) return { iconPart(b, 0.5, 0.5, 15, 15, ROUND, 1.5), iconPart(b, 4.5, 4.5, 7, 7, ROUND) } end
+function App.ICONS.queue(b) return { iconPart(b, 0.75, 0.75, 14.5, 14.5, 4, 1.5), iconPart(b, 7, 3.5, 2, 9, 1), iconPart(b, 3.5, 7, 9, 2, 1) } end
+function App.ICONS.macro(b) return { iconPart(b, 0, 0.5, 6, 6, ROUND), iconPart(b, 8.5, 2.5, 7.5, 2, 1), iconPart(b, 0, 9, 16, 2, 1), iconPart(b, 0, 13.5, 11, 2, 1) } end
+function App.ICONS.guides(b) return { iconPart(b, 1.5, 0.75, 13, 14.5, 3, 1.5), iconPart(b, 4.5, 4.5, 7, 1.5, 1), iconPart(b, 4.5, 7.5, 7, 1.5, 1), iconPart(b, 4.5, 10.5, 4, 1.5, 1) } end
+function App.ICONS.match(b) return { iconPart(b, 2, 1, 2, 14, 1), iconPart(b, 4, 1, 10, 7, 2) } end
+function App.ICONS.profiles(b) return { iconPart(b, 4.5, 0, 7, 7, ROUND), iconPart(b, 1.5, 9, 13, 7, 4) } end
+function App.ICONS.settings(b)
+	return { iconPart(b, 0, 2.5, 16, 2, 1), iconPart(b, 0, 7, 16, 2, 1), iconPart(b, 0, 11.5, 16, 2, 1),
+		iconPart(b, 2, 1, 5, 5, ROUND), iconPart(b, 9, 5.5, 5, 5, ROUND), iconPart(b, 5, 10, 5, 5, ROUND) }
+end
+function App.ICONS.skip(b) return { iconPart(b, 1, 3, 2.5, 10, 1), iconPart(b, 5, 3, 2.5, 10, 1), iconPart(b, 9.5, 2, 6, 12, 2) } end
+-- an icon, and set(colour) to recolour it
+function App.Icon(kind, parent, props)
+	props = props or {}
+	props.Parent = parent
+	props.Size = UDim2.fromOffset(16, 16)
+	local box = U.Frame(props)
+	local parts = App.ICONS[kind] and App.ICONS[kind](box) or {}
+	local function set(c)
+		for _, p in ipairs(parts) do
+			if p.S then p.S.Color = c else p.F.BackgroundColor3 = c end
+		end
+	end
+	return box, set
+end
+
 --// ----------------------------------------------------------
 --// TOWER PICTURES  (towers/<name>.png on GitHub, downloaded once into the executor's workspace)
 --// ----------------------------------------------------------
@@ -6334,28 +6426,29 @@ function App.TowerIcon(parent, name, size, props, dim)
 end
 
 --// ==========================================================
---// PANEL  (a rail docked to one side of the screen, and a drawer that slides out of it)
---// The rail is always there (unless you hide Eleven): the sections, the match in numbers and your automation
---// switches. Opening a section slides the drawer out next to it; the middle of the screen stays the game's.
+--// PANEL  (a capsule rail docked to one side of the screen, a drawer that floats out of it, and a bookmark)
+--// The rail holds the sections as round icon buttons, the match in numbers and your automation. The drawer
+--// shows the section you pick. The bookmark sticks out of the panel's edge: press it to tuck everything away
+--// (only the bookmark stays, at the screen edge) and again to bring it back.
 --// ==========================================================
 local P = { Btns = {}, Scales = {}, Floats = {} }
 App.P = P
 App.SECTIONS = Live.Lobby and {
-	{ "Guides", "GUIDE" }, { "Macro", "MACRO" }, { "Profiles", "PROFILE" }, { "Settings", "SET" },
+	{ "Guides", "guides" }, { "Macro", "macro" }, { "Profiles", "profiles" }, { "Settings", "settings" },
 } or {
-	{ "Home", "HOME" }, { "Towers", "TOWER" }, { "Replace", "REPLACE" }, { "Abilities", "ABILITY" }, { "Queue", "QUEUE" },
-	{ "Guides", "GUIDE" }, { "Macro", "MACRO" }, { "Match", "MATCH" }, { "Profiles", "PROFILE" }, { "Settings", "SET" },
+	{ "Home", "home" }, { "Towers", "towers" }, { "Replace", "replace" }, { "Abilities", "abilities" }, { "Queue", "queue" },
+	{ "Guides", "guides" }, { "Macro", "macro" }, { "Match", "match" }, { "Profiles", "profiles" }, { "Settings", "settings" },
 }
+App.Tucked = Cfg.Tucked and true or false
 function P.Right() return Cfg.Dock ~= "Left" end
 function P.Top()
 	local ok, v = pcall(function() return S.GuiService:GetGuiInset() end)
-	return (ok and v.Y or 36) + 8
+	return (ok and v.Y or 36) + 10
 end
 function P.View()
 	local cam = workspace.CurrentCamera
 	return cam and cam.ViewportSize or Vector2.new(1280, 720)
 end
--- the size you picked, made smaller on short screens so the rail always fits
 function P.Scale()
 	local h = P.View().Y
 	return (tonumber(Cfg.UIScale) or 1) * math.clamp(h / 900, 0.78, 1)
@@ -6365,94 +6458,138 @@ function P.Scaled(f)
 	table.insert(P.Scales, s)
 	return f
 end
+-- a soft panel surface: dark glass with a little light at the top
+function P.Surface(f, radius)
+	f.BackgroundColor3 = T.White
+	f.BackgroundTransparency = 0.06
+	U.Corner(radius).Parent = f
+	U.Stroke(0.9).Parent = f
+	U.New("UIGradient", { Parent = f, Rotation = 90, Color = ColorSequence.new(T.Card, T.Bg) })
+	return f
+end
 
-P.Rail = P.Scaled(U.Frame({ Name = "Rail", Parent = App.Root, BackgroundColor3 = T.Bg, BackgroundTransparency = 0.04, ZIndex = 5 }))
-U.Corner(6).Parent = P.Rail
-U.Stroke(0.9).Parent = P.Rail
-P.Drawer = P.Scaled(U.Frame({ Name = "Drawer", Parent = App.Root, BackgroundColor3 = T.Bg, BackgroundTransparency = 0.05, ZIndex = 4, Visible = false, ClipsDescendants = true }))
-U.Corner(6).Parent = P.Drawer
-U.Stroke(0.9).Parent = P.Drawer
+-- the tooltip next to the rail
+App.Tip = U.Text({ Parent = App.Root, Text = "", Font = T.Bold, TextSize = 11, TextColor3 = T.Text, BackgroundColor3 = T.Ink, BackgroundTransparency = 0.08,
+	AutomaticSize = AUTO_X, Size = UDim2.fromOffset(0, 26), Visible = false, ZIndex = 30, TextTruncate = NO_CUT })
+U.Corner(ROUND).Parent = App.Tip
+U.Pad(0, 11, 0, 11).Parent = App.Tip
+function App.ShowTip(g, text)
+	if not text then App.Tip.Visible = false return end
+	App.Tip.Text = text
+	local p, sz = g.AbsolutePosition, g.AbsoluteSize
+	local right = P.Right()
+	App.Tip.AnchorPoint = Vector2.new(right and 1 or 0, 0.5)
+	App.Tip.Position = UDim2.fromOffset(right and (p.X - 10) or (p.X + sz.X + 10), p.Y + sz.Y / 2)
+	App.Tip.Visible = true
+end
+function P.Tipped(g, text)
+	g.MouseEnter:Connect(function() App.ShowTip(g, type(text) == "function" and text() or text) end)
+	g.MouseLeave:Connect(function() App.ShowTip(g, nil) end)
+end
+
+-- the bookmark: under the panel, sticking out of its inner edge
+P.Mark = P.Scaled(U.Text({ Class = "TextButton", Name = "Bookmark", Parent = App.Root, Text = "", BackgroundColor3 = T.Accent, BackgroundTransparency = 0, Size = UDim2.fromOffset(38, 64), ZIndex = 3 }))
+U.Corner(12).Parent = P.Mark
+Theme.Bind(P.Mark, "BackgroundColor3", function() return T.Accent end)
+P.MarkLogo = U.Text({ Parent = P.Mark, Text = "11", Font = T.Black, TextSize = 13, TextColor3 = T.White, TextXAlignment = TX_CENTER, Position = UDim2.fromOffset(0, 12), Size = UDim2.new(0, 26, 0, 16), ZIndex = 3, TextTruncate = NO_CUT })
+P.MarkArrow = U.Text({ Parent = P.Mark, Text = "›", Font = T.Black, TextSize = 18, TextColor3 = T.White, TextXAlignment = TX_CENTER, Position = UDim2.fromOffset(0, 30), Size = UDim2.new(0, 26, 0, 20), ZIndex = 3, TextTruncate = NO_CUT })
+P.Mark.MouseButton1Click:Connect(function() App.SetTucked(not App.Tucked) end)
+P.Tipped(P.Mark, function() return App.Tucked and "Show Eleven" or "Tuck Eleven away" end)
+
+P.Rail = P.Scaled(U.Frame({ Name = "Rail", Parent = App.Root, ZIndex = 5 }))
+P.Surface(P.Rail, ROUND)
+P.Drawer = P.Scaled(U.Frame({ Name = "Drawer", Parent = App.Root, ZIndex = 4, Visible = false, ClipsDescendants = true }))
+P.Surface(P.Drawer, 22)
 
 -- the logo opens and closes the drawer
-P.Logo = U.Text({ Class = "TextButton", Parent = P.Rail, Text = "11", Font = T.Black, TextSize = 17, TextColor3 = T.White, TextXAlignment = TX_CENTER,
+P.Logo = U.Text({ Class = "TextButton", Parent = P.Rail, Text = "11", Font = T.Black, TextSize = 16, TextColor3 = T.White, TextXAlignment = TX_CENTER,
 	BackgroundColor3 = T.Accent, BackgroundTransparency = 0, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 8), Size = UDim2.fromOffset(40, 40), TextTruncate = NO_CUT })
-U.Corner(5).Parent = P.Logo
+U.Corner(ROUND).Parent = P.Logo
 Theme.Bind(P.Logo, "BackgroundColor3", function() return T.Accent end)
 P.Logo.MouseButton1Click:Connect(function() App.SetOpen(not App.Open) end)
+P.Tipped(P.Logo, function() return App.Open and "Close the drawer" or "Open the drawer" end)
 
-P.Nav = U.New("ScrollingFrame", { Parent = P.Rail, BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 56), Size = UDim2.new(1, 0, 1, -56),
+P.Nav = U.New("ScrollingFrame", { Parent = P.Rail, BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 58), Size = UDim2.new(1, 0, 1, -58),
 	CanvasSize = UDim2.new(), AutomaticCanvasSize = AUTO_Y, ScrollBarThickness = 0, ScrollingDirection = Enum.ScrollingDirection.Y })
-U.List(DIR_V, 2, AL_CENTER).Parent = P.Nav
+U.List(DIR_V, 4, AL_CENTER).Parent = P.Nav
 function P.NavBtn(sec, i)
-	local b = U.Text({ Class = "TextButton", Parent = P.Nav, Text = "", BackgroundColor3 = T.Accent, BackgroundTransparency = 1, Size = UDim2.fromOffset(App.RAIL - 10, 40), LayoutOrder = i })
-	U.Corner(4).Parent = b
-	local mark = U.Text({ Parent = b, Text = "·", Font = T.Mono, TextSize = 12, TextColor3 = T.Muted, TextXAlignment = TX_CENTER, Position = UDim2.fromOffset(0, 5), Size = UDim2.new(1, 0, 0, 14), TextTruncate = NO_CUT })
-	local lbl = U.Text({ Parent = b, Text = sec[2], Font = T.Bold, TextSize = 9, TextColor3 = T.Sub, TextXAlignment = TX_CENTER, Position = UDim2.fromOffset(0, 21), Size = UDim2.new(1, 0, 0, 12), TextTruncate = NO_CUT })
-	local bar = U.Frame({ Parent = b, BackgroundColor3 = T.Accent, BackgroundTransparency = 0, AnchorPoint = Vector2.new(0, 0.5), Size = UDim2.fromOffset(2, 18), Visible = false })
-	Theme.Bind(bar, "BackgroundColor3", function() return T.Accent end)
-	b.MouseEnter:Connect(function() if Cfg.Page ~= sec[1] or not App.Open then b.BackgroundTransparency = 0.94 b.BackgroundColor3 = T.White end end)
-	b.MouseLeave:Connect(function() App.PaintNav() end)
+	local b = U.Text({ Class = "TextButton", Parent = P.Nav, Text = "", BackgroundColor3 = T.White, BackgroundTransparency = 1, Size = UDim2.fromOffset(40, 40), LayoutOrder = i })
+	U.Corner(ROUND).Parent = b
+	local _, paint = App.Icon(sec[2], b, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5) })
+	local badge = U.Text({ Parent = b, Text = "", Font = T.Bold, TextSize = 9, TextColor3 = T.White, TextXAlignment = TX_CENTER, BackgroundColor3 = T.Accent, BackgroundTransparency = 0,
+		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 2, 0, -1), Size = UDim2.fromOffset(16, 16), AutomaticSize = AUTO_X, Visible = false, ZIndex = 6, TextTruncate = NO_CUT })
+	U.Corner(ROUND).Parent = badge
+	U.Pad(0, 4, 0, 4).Parent = badge
+	local x = { B = b, Paint = paint, Badge = badge, Hover = false }
+	b.MouseEnter:Connect(function() x.Hover = true App.PaintNav() App.ShowTip(b, sec[1]) end)
+	b.MouseLeave:Connect(function() x.Hover = false App.PaintNav() App.ShowTip(b, nil) end)
 	b.MouseButton1Click:Connect(function() App.Go(sec[1], true) end)
-	P.Btns[sec[1]] = { B = b, L = lbl, M = mark, Bar = bar }
+	P.Btns[sec[1]] = x
 end
 for i, sec in ipairs(App.SECTIONS) do P.NavBtn(sec, i) end
 function App.PaintNav()
 	for name, x in pairs(P.Btns) do
 		local on = Cfg.Page == name and App.Open
-		x.B.BackgroundColor3 = T.Accent
-		x.B.BackgroundTransparency = on and 0.84 or 1
-		x.L.TextColor3 = on and T.Text or T.Sub
-		x.Bar.Visible = on
-		x.Bar.Position = P.Right() and UDim2.new(0, 0, 0.5, 0) or UDim2.new(1, -2, 0.5, 0)
+		x.B.BackgroundColor3 = on and T.Accent or T.White
+		x.B.BackgroundTransparency = on and 0 or (x.Hover and 0.92 or 1)
+		x.Paint(on and T.White or (x.Hover and T.Text or T.Sub))
 	end
 end
 Theme.Paint(P.Rail, function() pcall(App.PaintNav) end)
--- the little mark over a section's name: a count, a dot, a number
+-- the badge on a section's button: nil hides it, "●" is a dot, anything else is a count
 function App.NavMark(name, text, col)
 	local x = P.Btns[name]
 	if not x then return end
-	text = text or "·"
-	if x.M.Text ~= text then x.M.Text = text end
-	x.M.TextColor3 = col or T.Muted
+	if text == nil then x.Badge.Visible = false return end
+	local dot = text == "●"
+	x.Badge.Text = dot and "" or text
+	x.Badge.Size = dot and UDim2.fromOffset(8, 8) or UDim2.fromOffset(16, 16)
+	x.Badge.AutomaticSize = dot and AUTO_NONE or AUTO_X
+	x.Badge.Position = dot and UDim2.new(1, -4, 0, 4) or UDim2.new(1, 2, 0, -1)
+	x.Badge.BackgroundColor3 = col or T.Accent
+	x.Badge.Visible = true
 end
 
--- the bottom of the rail in a match: wave, cash, base, and your automation as switches
-P.Foot = U.Frame({ Parent = P.Rail, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, -6), Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AUTO_Y })
-U.List(DIR_V, 3, AL_CENTER).Parent = P.Foot
+-- the bottom of the rail in a match: wave, cash, base, and your automation as round switches
+P.Foot = U.Frame({ Parent = P.Rail, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, -10), Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AUTO_Y })
+U.List(DIR_V, 4, AL_CENTER).Parent = P.Foot
 P.Read = {}
 function P.Readout(key, label, order)
-	local f = U.Frame({ Parent = P.Foot, Size = UDim2.fromOffset(App.RAIL - 8, 30), LayoutOrder = order })
-	U.Text({ Parent = f, Text = label, Font = T.Bold, TextSize = 8, TextColor3 = T.Muted, TextXAlignment = TX_CENTER, Size = UDim2.new(1, 0, 0, 10), TextTruncate = NO_CUT })
-	local v = U.Text({ Parent = f, Text = "–", Font = T.Mono, TextSize = 12, TextColor3 = T.Text, TextXAlignment = TX_CENTER, Position = UDim2.fromOffset(0, 11), Size = UDim2.new(1, 0, 0, 15), TextTruncate = NO_CUT })
+	local f = U.Frame({ Parent = P.Foot, Size = UDim2.fromOffset(App.RAIL - 6, 30), LayoutOrder = order })
+	U.Text({ Parent = f, Text = label, Font = T.Font, TextSize = 9, TextColor3 = T.Muted, TextXAlignment = TX_CENTER, Size = UDim2.new(1, 0, 0, 11), TextTruncate = NO_CUT })
+	local v = U.Text({ Parent = f, Text = "–", Font = T.Bold, TextSize = 12, TextColor3 = T.Text, TextXAlignment = TX_CENTER, Position = UDim2.fromOffset(0, 12), Size = UDim2.new(1, 0, 0, 15), TextTruncate = NO_CUT })
 	P.Read[key] = v
 	return f
 end
 P.Leds = {}
-function P.Led(key, label, order, page)
-	local b = U.Text({ Class = "TextButton", Parent = P.Foot, Text = "", BackgroundColor3 = T.White, BackgroundTransparency = 0.95, Size = UDim2.fromOffset(App.RAIL - 10, 20), LayoutOrder = order })
-	U.Corner(3).Parent = b
-	local dot = U.Frame({ Parent = b, BackgroundColor3 = T.Muted, BackgroundTransparency = 0, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 6, 0.5, 0), Size = UDim2.fromOffset(6, 6) })
-	U.Corner(UDim.new(1, 0)).Parent = dot
-	U.Text({ Parent = b, Text = label, Font = T.Bold, TextSize = 9, TextColor3 = T.Sub, Position = UDim2.fromOffset(16, 0), Size = UDim2.new(1, -18, 1, 0), TextTruncate = NO_CUT })
-	b.MouseButton1Click:Connect(function() App.SetOption(key, not Cfg[key]) end)
+function P.Led(key, icon, name, order, page)
+	local b = U.Text({ Class = "TextButton", Parent = P.Foot, Text = "", BackgroundColor3 = T.White, BackgroundTransparency = 0.94, Size = UDim2.fromOffset(36, 36), LayoutOrder = order })
+	U.Corner(ROUND).Parent = b
+	local ring = U.Stroke(1, T.Good, 1.5)
+	ring.Parent = b
+	local _, paint = App.Icon(icon, b, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5) })
+	b.MouseButton1Click:Connect(function()
+		App.SetOption(key, not Cfg[key])
+		App.ShowTip(b, name .. (Cfg[key] and ": on" or ": off"))
+	end)
 	b.MouseButton2Click:Connect(function() App.Go(page) end)
-	P.Leds[key] = dot
+	P.Tipped(b, function() return name .. (Cfg[key] and ": on" or ": off") .. "  ·  right-click for more" end)
+	P.Leds[key] = { B = b, Ring = ring, Paint = paint }
 end
 if not Live.Lobby then
-	local sep = U.Frame({ Parent = P.Foot, BackgroundColor3 = T.White, BackgroundTransparency = 0.9, Size = UDim2.fromOffset(App.RAIL - 20, 1), LayoutOrder = 0 })
+	U.Frame({ Parent = P.Foot, BackgroundColor3 = T.White, BackgroundTransparency = 0.9, Size = UDim2.fromOffset(24, 1), LayoutOrder = 0 })
 	P.Readout("Wave", "WAVE", 1)
 	P.Readout("Cash", "CASH", 2)
 	local base = P.Readout("Base", "BASE", 3)
-	P.SetBase, P.BaseBar = K.Bar(base, { AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, 0), Size = UDim2.new(1, -12, 0, 2) })
-	P.Led("AutoReplace", "RPL", 4, "Replace")
-	P.Led("AutoAbility", "ABL", 5, "Abilities")
-	P.Led("AutoSkip", "SKP", 6, "Match")
-	U.Frame({ Parent = P.Foot, Size = UDim2.fromOffset(1, 2), LayoutOrder = 7 })
-	sep.Name = "Sep"
+	P.SetBase, P.BaseBar = K.Bar(base, { AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, 2), Size = UDim2.new(1, -20, 0, 3) })
+	U.Frame({ Parent = P.Foot, Size = UDim2.fromOffset(1, 2), LayoutOrder = 4 })
+	P.Led("AutoReplace", "replace", "Auto-replace", 5, "Replace")
+	P.Led("AutoAbility", "abilities", "Auto-ability", 6, "Abilities")
+	P.Led("AutoSkip", "skip", "Auto skip", 7, "Match")
 end
--- 1 + 3 readouts of 30 + 3 switches of 20 + 2, with 3 between each, and a little air
+-- 1 + 3 readouts of 30 + 2 + 3 switches of 36, with 4 between each, and a little air
 function P.FootHeight()
-	return Live.Lobby and 0 or 190
+	return Live.Lobby and 0 or 248
 end
 function App.UpdateRail()
 	if Live.Lobby then return end
@@ -6468,35 +6605,46 @@ function App.UpdateRail()
 		P.Read.Base.Text = d.Hp and U.Short(d.Hp) or "–"
 		P.BaseBar.Visible = false
 	end
-	local busy = Cfg.AutoReplace and #AR.Queue > 0
-	P.Leds.AutoReplace.BackgroundColor3 = Cfg.AutoReplace and (busy and T.Warn or T.Good) or T.Muted
-	P.Leds.AutoAbility.BackgroundColor3 = Cfg.AutoAbility and T.Good or T.Muted
-	P.Leds.AutoSkip.BackgroundColor3 = Cfg.AutoSkip and T.Good or T.Muted
+	for key, x in pairs(P.Leds) do
+		local on = Cfg[key]
+		local col = (key == "AutoReplace" and on and #AR.Queue > 0) and T.Warn or T.Good
+		x.B.BackgroundColor3 = on and col or T.White
+		x.B.BackgroundTransparency = on and 0.82 or 0.94
+		x.Ring.Color = col
+		x.Ring.Transparency = on and 0.2 or 1
+		x.Paint(on and col or T.Muted)
+	end
 end
 
--- the drawer: a title, a line under it, and the section's page
-P.Head = U.Frame({ Parent = P.Drawer, Size = UDim2.new(1, 0, 0, 56) })
-P.Title = U.Text({ Parent = P.Head, Text = "", Font = T.Black, TextSize = 18, TextColor3 = T.Text, Position = UDim2.fromOffset(14, 10), Size = UDim2.new(1, -60, 0, 22) })
-P.Sub = U.Text({ Parent = P.Head, Text = "", Font = T.Regular, TextSize = 11, TextColor3 = T.Muted, Position = UDim2.fromOffset(14, 32), Size = UDim2.new(1, -60, 0, 14) })
+-- the drawer: a big title, a line under it, the section, and a hint strip at the bottom
+P.Head = U.Frame({ Parent = P.Drawer, Size = UDim2.new(1, 0, 0, 70) })
+P.Title = U.Text({ Parent = P.Head, Text = "", Font = T.Black, TextSize = 22, TextColor3 = T.Text, Position = UDim2.fromOffset(20, 16), Size = UDim2.new(1, -70, 0, 26) })
+P.Sub = U.Text({ Parent = P.Head, Text = "", Font = T.Regular, TextSize = 12, TextColor3 = T.Muted, Position = UDim2.fromOffset(20, 43), Size = UDim2.new(1, -70, 0, 15) })
 P.Close = U.Text({ Class = "TextButton", Parent = P.Head, Text = "×", Font = T.Bold, TextSize = 18, TextColor3 = T.Sub, TextXAlignment = TX_CENTER, BackgroundColor3 = T.White,
-	BackgroundTransparency = 0.95, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 12), Size = UDim2.fromOffset(28, 28), TextTruncate = NO_CUT })
-U.Corner(4).Parent = P.Close
+	BackgroundTransparency = 0.93, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, 18), Size = UDim2.fromOffset(32, 32), TextTruncate = NO_CUT })
+U.Corner(ROUND).Parent = P.Close
 P.Close.MouseButton1Click:Connect(function() App.SetOpen(false) end)
-U.Frame({ Parent = P.Drawer, BackgroundColor3 = T.White, BackgroundTransparency = 0.92, Position = UDim2.fromOffset(0, 56), Size = UDim2.new(1, 0, 0, 1) })
-P.Body = U.Frame({ Parent = P.Drawer, Position = UDim2.fromOffset(0, 57), Size = UDim2.new(1, 0, 1, -57) })
+P.Body = U.Frame({ Parent = P.Drawer, Position = UDim2.fromOffset(0, 70), Size = UDim2.new(1, 0, 1, -108) })
+P.HintBar = U.Frame({ Parent = P.Drawer, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0), Size = UDim2.new(1, 0, 0, 38) })
+U.Frame({ Parent = P.HintBar, BackgroundColor3 = T.White, BackgroundTransparency = 0.93, Position = UDim2.fromOffset(20, 0), Size = UDim2.new(1, -40, 0, 1) })
+P.Hint = U.Text({ Parent = P.HintBar, Text = "", Font = T.Regular, TextSize = 11, TextColor3 = T.Muted, TextWrapped = true, Position = UDim2.fromOffset(20, 1), Size = UDim2.new(1, -40, 1, -1) })
+function App.SetHint(text)
+	P.Hint.Text = text or (Cfg.ToggleKey .. " hides Eleven  ·  the bookmark tucks it away  ·  Esc closes this")
+	P.Hint.TextColor3 = text and T.Sub or T.Muted
+end
+App.SetHint(nil)
 
 function App.NewPage(name, title, sub)
 	local p = { Name = name, Title = title, SubText = sub or "" }
 	p.Scroll = U.New("ScrollingFrame", {
 		Parent = P.Body, BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), CanvasSize = UDim2.new(), AutomaticCanvasSize = AUTO_Y,
-		ScrollBarThickness = 3, ScrollBarImageColor3 = T.White, ScrollBarImageTransparency = 0.75, Visible = false, ScrollingDirection = Enum.ScrollingDirection.Y,
+		ScrollBarThickness = 3, ScrollBarImageColor3 = T.White, ScrollBarImageTransparency = 0.8, Visible = false, ScrollingDirection = Enum.ScrollingDirection.Y,
 	})
-	U.Pad(10, 12, 16, 10).Parent = p.Scroll
-	U.List(DIR_V, 8).Parent = p.Scroll
+	U.Pad(6, 18, 20, 18).Parent = p.Scroll
+	U.List(DIR_V, 24).Parent = p.Scroll
 	App.Pages[name] = p
 	return p
 end
--- the line under the title
 function App.SetSub(name, text)
 	local p = App.Pages[name]
 	if not p then return end
@@ -6504,54 +6652,67 @@ function App.SetSub(name, text)
 	if Cfg.Page == name and P.Sub.Text ~= p.SubText then P.Sub.Text = p.SubText end
 end
 
--- where everything goes: the rail on its edge, the drawer next to it, the floating cards next to that
+-- where everything goes. P.Edge: how far from the screen edge the panel's inner side is
 function P.Edge()
-	if not App.Visible then return 8 end
+	if not App.Visible or App.Tucked then return 0 end
 	local s = P.Scale()
-	local x = 8 + (App.RAIL + 6) * s
-	if App.Open then x += (App.DRAWER + 6) * s end
+	local x = 10 + App.RAIL * s
+	if App.Open then x += (10 + App.DRAWER) * s end
 	return x
 end
 function P.Place(anim)
 	local s = P.Scale()
 	for _, sc in ipairs(P.Scales) do sc.Scale = s end
 	local top, right = P.Top(), P.Right()
-	local h = math.max(200, (P.View().Y - top - 8) / s)
+	local h = math.max(220, (P.View().Y - top - 10) / s)
 	local ax = right and 1 or 0
 	local sign = right and -1 or 1
+	local function move(g, pos)
+		if anim then U.Tween(g, 0.32, { Position = pos }) else g.Position = pos end
+	end
+	-- the rail, or off the screen while tucked away
 	P.Rail.AnchorPoint = Vector2.new(ax, 0)
-	P.Rail.Position = UDim2.new(ax, sign * 8, 0, top)
 	P.Rail.Size = UDim2.fromOffset(App.RAIL, h)
-	P.Nav.Size = UDim2.new(1, 0, 1, -56 - P.FootHeight())
+	P.Nav.Size = UDim2.new(1, 0, 1, -58 - P.FootHeight())
+	move(P.Rail, App.Tucked and UDim2.new(ax, -sign * (App.RAIL * s + 20), 0, top) or UDim2.new(ax, sign * 10, 0, top))
+	-- the drawer floats next to the rail
 	P.Drawer.AnchorPoint = Vector2.new(ax, 0)
 	P.Drawer.Size = UDim2.fromOffset(App.DRAWER, h)
-	local open = UDim2.new(ax, sign * (8 + (App.RAIL + 6) * s), 0, top)
+	local open = UDim2.new(ax, sign * (20 + App.RAIL * s), 0, top)
 	local shut = UDim2.new(ax, -sign * (App.DRAWER * s + 20), 0, top)
 	P.Tok = (P.Tok or 0) + 1
 	if App.Open then
 		if anim and not P.Drawer.Visible then P.Drawer.Position = shut end
 		P.Drawer.Visible = true
-		if anim then U.Tween(P.Drawer, 0.26, { Position = open }) else P.Drawer.Position = open end
+		move(P.Drawer, open)
 	elseif anim and P.Drawer.Visible then
 		local tok = P.Tok
-		U.Tween(P.Drawer, 0.22, { Position = shut })
-		task.delay(0.23, function() if P.Tok == tok and not App.Open then P.Drawer.Visible = false end end)
+		U.Tween(P.Drawer, 0.26, { Position = shut })
+		task.delay(0.27, function() if P.Tok == tok and not App.Open then P.Drawer.Visible = false end end)
 	else
 		P.Drawer.Visible = false
 		P.Drawer.Position = shut
 	end
+	-- the bookmark sticks out of the panel's inner side (12 px of it tucked under the panel)
+	P.Mark.AnchorPoint = Vector2.new(ax, 0)
+	P.MarkArrow.Text = (App.Tucked == right) and "‹" or "›"
+	local inner = P.Edge()
+	local markX = (App.Tucked and -12 * s or inner - 12 * s)
+	P.MarkLogo.Position = UDim2.fromOffset(right and 0 or 12, 12)
+	P.MarkArrow.Position = UDim2.fromOffset(right and 0 or 12, 30)
+	move(P.Mark, UDim2.new(ax, sign * markX, 0, top + 24))
 	pcall(App.PaintNav)
 	P.PlaceFloats(anim)
 end
--- the guide, the teaching prompt and notifications float next to the panel
+-- the guide, the teaching prompt and notifications float next to the panel and its bookmark
 function P.PlaceFloats(anim)
 	local right, top = P.Right(), P.Top()
 	local ax = right and 1 or 0
-	local x = P.Edge() * (right and -1 or 1)
+	local x = (P.Edge() + (App.Visible and 36 or 10) * P.Scale()) * (right and -1 or 1)
 	for _, fl in ipairs(P.Floats) do
 		fl.F.AnchorPoint = Vector2.new(ax, fl.Bottom and 1 or 0)
-		local pos = fl.Bottom and UDim2.new(ax, x, 1, -8) or UDim2.new(ax, x, 0, top + (fl.Y and fl.Y() or 0))
-		if anim then U.Tween(fl.F, 0.26, { Position = pos }) else fl.F.Position = pos end
+		local pos = fl.Bottom and UDim2.new(ax, x, 1, -10) or UDim2.new(ax, x, 0, top + (fl.Y and fl.Y() or 0))
+		if anim then U.Tween(fl.F, 0.32, { Position = pos }) else fl.F.Position = pos end
 	end
 end
 function P.Float(f, bottom, y)
@@ -6568,7 +6729,6 @@ end
 P.WatchView()
 On(workspace:GetPropertyChangedSignal("CurrentCamera"), function() pcall(P.WatchView) pcall(P.Place, false) end)
 
--- show a section in the drawer (opening it). From the rail, the section that's open closes the drawer
 -- sections older versions had, and where they went
 App.RENAMED = { Strategy = "Macro", Overview = "Home", ["Auto-replace"] = "Replace", Loadout = "Replace", Upgrades = "Queue",
 	Players = "Match", About = "Settings", ["Auto join"] = "Guides" }
@@ -6584,6 +6744,7 @@ function App.Show(name)
 	local p = App.Pages[name]
 	P.Title.Text = p.Title
 	P.Sub.Text = p.SubText
+	App.SetHint(nil)
 	pcall(App.PaintNav)
 	if App.Open and App.PageUpdate[name] then U.Safe("page " .. name, App.PageUpdate[name]) end
 	if App.Open and name == "Towers" then pcall(App.Sync) end
@@ -6596,18 +6757,39 @@ function App.Go(name, fromRail)
 end
 function App.SetOpen(v)
 	v = v and true or false
-	if App.Open == v then return end
-	App.Open = v
-	if Cfg.PanelOpen ~= v then
-		Cfg.PanelOpen = v
-		Store.Save()
+	if v and App.Tucked then
+		App.Tucked = false
+		Cfg.Tucked = false
 	end
+	if App.Open == v then P.Place(true) return end
+	App.Open = v
+	Cfg.PanelOpen = v
+	Store.Save()
 	P.Place(true)
 	pcall(App.WorldRefresh)
 	if v then
 		if App.PageUpdate[Cfg.Page] then U.Safe("page " .. Cfg.Page, App.PageUpdate[Cfg.Page]) end
 		if Cfg.Page == "Towers" then pcall(App.Sync) end
 	end
+end
+-- tuck the whole panel away behind its bookmark, or bring it back (with the drawer as you left it)
+function App.SetTucked(v)
+	v = v and true or false
+	if App.Tucked == v then return end
+	App.Tucked = v
+	Cfg.Tucked = v
+	if v then
+		App.WasOpen = App.Open
+		App.Open = false
+	else
+		App.Open = App.WasOpen or false
+		App.WasOpen = nil
+	end
+	Cfg.PanelOpen = App.Open
+	Store.Save()
+	App.ShowTip(P.Mark, nil)
+	P.Place(true)
+	pcall(App.WorldRefresh)
 end
 -- is this point over Eleven? (input positions may or may not count the top bar)
 function App.OverEleven(pos)
@@ -6622,7 +6804,7 @@ function App.OverEleven(pos)
 		end
 		return false
 	end
-	if inside(P.Rail) or inside(P.Drawer) then return true end
+	if inside(P.Rail) or inside(P.Drawer) or inside(P.Mark) then return true end
 	for _, fl in ipairs(P.Floats) do if inside(fl.F) then return true end end
 	for _, t in ipairs(App.ToastList or {}) do if inside(t.F) then return true end end
 	return false
@@ -6714,7 +6896,7 @@ end
 if not Live.Lobby then
 	local p = App.NewPage("Home", "Home", "Your match at a glance")
 	local live = K.Card(p.Scroll, "Live", 1)
-	local g = K.Grid(live, 2, 60, 1)
+	local g = K.Grid(live, 2, 76, 1)
 	App.HWave, App.HCash, App.HBase, App.HTowers = K.Stat(g, "Wave", 1), K.Stat(g, "Cash", 2), K.Stat(g, "Base", 3), K.Stat(g, "Your towers", 4)
 	local auto = K.Card(p.Scroll, "Automation", 2)
 	App.HAuto = {}
@@ -6803,29 +6985,34 @@ if not Live.Lobby then
 		Reg.Dirty = true
 	end)
 	App.SetSort = K.Choice(App.TTools, { "Hash", "Name", "Level", "Stats" }, Cfg.Sort, function(v) Cfg.Sort = v Store.Save() Reg.Dirty = true end, 2)
-	App.Rows.List = K.Stack(p.Scroll, 2, 3)
+	App.Rows.List = K.Stack(p.Scroll, 2, 6)
 	App.TEmpty = K.Empty(p.Scroll, "", 3)
 	App.TDetail = K.Stack(p.Scroll, 4, 8)
 	App.TDetail.Visible = false
 end
 function App.NewRow()
 	local r = {}
-	r.Btn = U.Text({ Class = "TextButton", Text = "", BackgroundColor3 = T.White, BackgroundTransparency = 0.965, Size = UDim2.new(1, 0, 0, 44) })
-	U.Corner(4).Parent = r.Btn
-	r.Edge = U.Frame({ Parent = r.Btn, BackgroundColor3 = T.Muted, BackgroundTransparency = 0, Position = UDim2.fromOffset(0, 8), Size = UDim2.new(0, 2, 1, -16) })
-	r.Icon = U.Frame({ Parent = r.Btn, Position = UDim2.fromOffset(10, 7), Size = UDim2.fromOffset(30, 30) })
-	r.Name = U.Text({ Parent = r.Btn, Text = "", Font = T.Font, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(48, 6), Size = UDim2.new(1, -140, 0, 17) })
-	r.Sub = U.Text({ Parent = r.Btn, Text = "", Font = T.Mono, TextSize = 10, TextColor3 = T.Muted, Position = UDim2.fromOffset(48, 24), Size = UDim2.new(1, -140, 0, 14) })
-	r.Lv = U.Text({ Parent = r.Btn, Text = "", Font = T.Mono, TextSize = 12, TextColor3 = T.Text, TextXAlignment = TX_RIGHT, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 6), Size = UDim2.fromOffset(84, 17) })
-	r.SetHp, r.Hp = K.Bar(r.Btn, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 30), Size = UDim2.fromOffset(56, 3) })
+	r.Btn = U.Text({ Class = "TextButton", Text = "", BackgroundColor3 = T.White, BackgroundTransparency = 0.955, Size = UDim2.new(1, 0, 0, 54) })
+	U.Corner(18).Parent = r.Btn
+	-- a ring in the tower's hash colour around its picture
+	r.Edge = U.Frame({ Parent = r.Btn, BackgroundColor3 = T.Muted, BackgroundTransparency = 0.55, Position = UDim2.fromOffset(8, 8), Size = UDim2.fromOffset(38, 38) })
+	U.Corner(13).Parent = r.Edge
+	r.Icon = U.Frame({ Parent = r.Btn, Position = UDim2.fromOffset(10, 10), Size = UDim2.fromOffset(34, 34) })
+	r.Name = U.Text({ Parent = r.Btn, Text = "", Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(56, 10), Size = UDim2.new(1, -150, 0, 17) })
+	r.Sub = U.Text({ Parent = r.Btn, Text = "", Font = T.Regular, TextSize = 11, TextColor3 = T.Muted, Position = UDim2.fromOffset(56, 28), Size = UDim2.new(1, -150, 0, 14) })
+	r.Lv = U.Text({ Parent = r.Btn, Text = "", Font = T.Bold, TextSize = 11, TextColor3 = T.Text, TextXAlignment = TX_CENTER, BackgroundColor3 = T.White, BackgroundTransparency = 0.92,
+		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 9), Size = UDim2.fromOffset(0, 20), AutomaticSize = AUTO_X, TextTruncate = NO_CUT })
+	U.Corner(ROUND).Parent = r.Lv
+	U.Pad(0, 9, 0, 9).Parent = r.Lv
+	r.SetHp, r.Hp = K.Bar(r.Btn, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 36), Size = UDim2.fromOffset(60, 4) })
 	r.Btn.MouseEnter:Connect(function()
 		App.Hover = r.Model
-		r.Btn.BackgroundTransparency = 0.93
+		r.Btn.BackgroundTransparency = 0.91
 		Reg.Dirty = true
 	end)
 	r.Btn.MouseLeave:Connect(function()
 		if App.Hover == r.Model then App.Hover = nil end
-		r.Btn.BackgroundTransparency = 0.965
+		r.Btn.BackgroundTransparency = 0.955
 		Reg.Dirty = true
 	end)
 	r.Btn.MouseButton1Click:Connect(function() if r.Model then App.Inspect(r.Model) end end)
@@ -6838,7 +7025,7 @@ function App.FillRow(r, e, i)
 	if r.IconName ~= e.Name then
 		r.IconName = e.Name
 		K.Clear(r.Icon)
-		App.TowerIcon(r.Icon, e.Name, 30)
+		App.TowerIcon(r.Icon, e.Name, 34)
 	end
 	r.Name.Text = e.Name
 	r.Sub.Text = (e.Hash ~= nil and ("#" .. tostring(e.Hash)) or "no hash") .. "  ·  " .. AB.StatText(e.Obj)
@@ -7141,13 +7328,13 @@ if not Live.Lobby then
 	K.Option(hero, "Replace towers that die", "Same tower, same spot, the moment the game allows it.", "AutoReplace", 1)
 	K.Option(hero, "Re-upgrade to its old level", "Follows the path you took. Waits for cash as long as it takes.", "ReUpgrade", 2)
 	K.Option(hero, "Replace towers I sell", "Off: a tower you sell stays gone.", "ReplaceSold", 3)
-	local g = K.Grid(hero, 4, 46, 4)
+	local g = K.Grid(hero, 4, 54, 4)
 	App.ARStat = {}
 	for i, k in ipairs({ "Replaced", "Upgrades", "Died", "Sold" }) do
-		local c = U.Frame({ Parent = g, BackgroundColor3 = T.Ink, BackgroundTransparency = 0.45, LayoutOrder = i })
-		U.Corner(4).Parent = c
-		App.ARStat[k] = U.Text({ Parent = c, Text = "0", Font = T.Mono, TextSize = 16, TextColor3 = T.Text, TextXAlignment = TX_CENTER, Position = UDim2.fromOffset(0, 6), Size = UDim2.new(1, 0, 0, 20) })
-		U.Text({ Parent = c, Text = string.upper(k == "Upgrades" and "re-ups" or k), Font = T.Bold, TextSize = 8, TextColor3 = T.Muted, TextXAlignment = TX_CENTER, Position = UDim2.fromOffset(0, 28), Size = UDim2.new(1, 0, 0, 10), TextTruncate = NO_CUT })
+		local c = U.Frame({ Parent = g, BackgroundColor3 = T.White, BackgroundTransparency = 0.955, LayoutOrder = i })
+		U.Corner(16).Parent = c
+		App.ARStat[k] = U.Text({ Parent = c, Text = "0", Font = T.Black, TextSize = 18, TextColor3 = T.Text, TextXAlignment = TX_CENTER, Position = UDim2.fromOffset(0, 9), Size = UDim2.new(1, 0, 0, 22) })
+		U.Text({ Parent = c, Text = k == "Upgrades" and "Re-ups" or k, Font = T.Font, TextSize = 10, TextColor3 = T.Muted, TextXAlignment = TX_CENTER, Position = UDim2.fromOffset(0, 32), Size = UDim2.new(1, 0, 0, 12), TextTruncate = NO_CUT })
 	end
 	local wait, wslot = K.Card(p.Scroll, "Waiting", 2)
 	K.Btn(wslot, "Retry", nil, function()
@@ -8137,7 +8324,7 @@ function App.RenderPlayers(list)
 		local head = U.Frame({ Parent = it, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 1 })
 		local av = U.New("ImageLabel", { Parent = head, BackgroundColor3 = T.Raised, BackgroundTransparency = 0, BorderSizePixel = 0, Size = UDim2.fromOffset(30, 30),
 			Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(p.UserId) .. "&w=150&h=150" })
-		U.Corner(4).Parent = av
+		U.Corner(ROUND).Parent = av
 		U.Text({ Parent = head, Text = U.Esc(p.DisplayName) .. (p == LP and '  <font color="' .. T.Hex(T.AccentHi) .. '">YOU</font>' or ""), RichText = true, Font = T.Bold, TextSize = 13, TextColor3 = T.Text, Position = UDim2.fromOffset(38, 0), Size = UDim2.new(1, -38, 0, 16) })
 		local pl = x.Placed
 		local sub = x.Loadout and (pl.N > 0 and (U.Plural(pl.N, "tower") .. " on the map") or "No towers on the map")
@@ -8154,7 +8341,7 @@ function App.RenderPlayers(list)
 				if cnt > 0 then
 					local badge = U.Text({ Parent = t, Text = tostring(cnt), Font = T.Bold, TextSize = 9, TextColor3 = T.White, TextXAlignment = TX_CENTER, BackgroundColor3 = T.Accent, BackgroundTransparency = 0,
 						AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, 2, 1, 2), Size = UDim2.fromOffset(14, 14), ZIndex = 4, TextTruncate = NO_CUT })
-					U.Corner(3).Parent = badge
+					U.Corner(ROUND).Parent = badge
 				end
 			end
 		end
@@ -8300,7 +8487,7 @@ do
 	local top = U.Frame({ Parent = acct, Size = UDim2.new(1, 0, 0, 36), LayoutOrder = 1 })
 	local pic = U.New("ImageLabel", { Parent = top, BackgroundColor3 = T.Raised, BackgroundTransparency = 0, Size = UDim2.fromOffset(36, 36),
 		Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(LP.UserId) .. "&w=150&h=150" })
-	U.Corner(5).Parent = pic
+	U.Corner(ROUND).Parent = pic
 	U.Text({ Parent = top, Text = LP.DisplayName ~= "" and LP.DisplayName or LP.Name, Font = T.Bold, TextSize = 14, TextColor3 = T.Text, Position = UDim2.fromOffset(46, 1), Size = UDim2.new(1, -46, 0, 18) })
 	App.ProfAcct = U.Text({ Parent = top, Text = "", Font = T.Regular, TextSize = 11, TextColor3 = T.Sub, RichText = true, Position = UDim2.fromOffset(46, 19), Size = UDim2.new(1, -46, 0, 14) })
 	local _, lslot = K.Row(acct, "Always open this profile here", "Other accounts keep the profile you pick on them. Handy for alts.", 2)
@@ -8332,7 +8519,7 @@ function App.ProfCard(e, order, idx)
 		Parent = head, Text = e.Name, PlaceholderText = "Name", PlaceholderColor3 = T.Muted, Font = T.Bold, TextSize = 13, TextColor3 = T.Text,
 		TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false, BackgroundColor3 = T.Ink, BackgroundTransparency = 1, BorderSizePixel = 0,
 		Position = UDim2.fromOffset(38, -1), Size = UDim2.new(1, -110, 0, 20), ClipsDescendants = true,
-	}, { U.Corner(3), U.Pad(0, 4, 0, 4) })
+	}, { U.Corner(8), U.Pad(0, 6, 0, 6) })
 	App.ProfNames[e.Id] = nameBox
 	local gen = App.ProfGen
 	nameBox.Focused:Connect(function() nameBox.BackgroundTransparency = 0.3 end)
@@ -8379,9 +8566,9 @@ function App.ProfCard(e, order, idx)
 	local notes = U.New("TextBox", {
 		Parent = it, Text = e.Notes or "", PlaceholderText = "Notes: what it's for, which account...", PlaceholderColor3 = T.Muted,
 		Font = T.Regular, TextSize = 11, TextColor3 = T.Text, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		TextWrapped = true, MultiLine = true, ClearTextOnFocus = false, BackgroundColor3 = T.Ink, BackgroundTransparency = 0.35, BorderSizePixel = 0,
-		Size = UDim2.new(1, 0, 0, 38), ClipsDescendants = true, LayoutOrder = 3,
-	}, { U.Corner(4), U.Pad(5, 8, 5, 8) })
+		TextWrapped = true, MultiLine = true, ClearTextOnFocus = false, BackgroundColor3 = T.White, BackgroundTransparency = 0.95, BorderSizePixel = 0,
+		Size = UDim2.new(1, 0, 0, 42), ClipsDescendants = true, LayoutOrder = 3,
+	}, { U.Corner(12), U.Pad(7, 12, 7, 12) })
 	notes.FocusLost:Connect(function()
 		if gen ~= App.ProfGen or not notes.Parent then return end
 		if notes.Text == (e.Notes or "") then return end
@@ -8493,14 +8680,14 @@ do
 
 	-- the panel
 	local look = K.Card(sc, "Panel", 2)
-	K.Text(look, "SIDE OF THE SCREEN", 10, T.Muted, T.Bold, 1)
+	K.Text(look, "Side of the screen", 12, T.Sub, T.Font, 1)
 	K.Choice(look, { "Left", "Right" }, Cfg.Dock == "Left" and "Left" or "Right", function(v)
 		Cfg.Dock = v
 		Store.Save()
 		P.Place(false)
 		App.Flash("The panel is on the " .. string.lower(v) .. " now", T.Sub)
 	end, 2)
-	K.Text(look, "SIZE", 10, T.Muted, T.Bold, 3)
+	K.Text(look, "Size", 12, T.Sub, T.Font, 3)
 	local SIZES = { ["90%"] = 0.9, ["100%"] = 1, ["110%"] = 1.1, ["125%"] = 1.25 }
 	local cur = "100%"
 	for k, v in pairs(SIZES) do if math.abs(v - (tonumber(Cfg.UIScale) or 1)) < 0.01 then cur = k end end
@@ -8509,13 +8696,13 @@ do
 		Store.Save()
 		P.Place(false)
 	end, 4)
-	K.Text(look, "ACCENT", 10, T.Muted, T.Bold, 5)
-	local sw = K.Flow(look, 6, 6)
+	K.Text(look, "Accent colour", 12, T.Sub, T.Font, 5)
+	local sw = K.Flow(look, 6, 10)
 	App.Swatches = {}
 	for i, a in ipairs(T.ACCENTS) do
-		local b = U.Text({ Class = "TextButton", Parent = sw, Text = "", BackgroundColor3 = a[2], BackgroundTransparency = 0, Size = UDim2.fromOffset(22, 22), LayoutOrder = i })
-		U.Corner(4).Parent = b
-		local ring = U.Stroke(1, T.White, 2)
+		local b = U.Text({ Class = "TextButton", Parent = sw, Text = "", BackgroundColor3 = a[2], BackgroundTransparency = 0, Size = UDim2.fromOffset(28, 28), LayoutOrder = i })
+		U.Corner(ROUND).Parent = b
+		local ring = U.Stroke(1, T.White, 2.5)
 		ring.Parent = b
 		App.Swatches[a[1]] = ring
 		b.MouseButton1Click:Connect(function()
@@ -8540,10 +8727,10 @@ do
 
 	-- tags and glow on your towers
 	local world = K.Card(sc, "On your towers", 3)
-	K.Option(world, "Name tags", "A tag over each tower: name, hash, level and health.", "Tags", 1, function() pcall(App.WorldRefresh) end)
-	K.Option(world, "Show tags with the panel closed", "Off: tags only show while the panel is open.", "TagsAlways", 2, function() pcall(App.WorldRefresh) end)
-	K.Option(world, "Outline", "Traces each tower in its hash colour.", "Glow", 3, function() pcall(App.WorldRefresh) end)
-	K.Option(world, "Show outlines with the panel closed", "Off: outlines only show while the panel is open.", "GlowAlways", 4, function() pcall(App.WorldRefresh) end)
+	K.Option(world, "Name tags", "A tag over each tower: its name, level, hash, and a ring that shows its health.", "Tags", 1, function() pcall(App.WorldRefresh) end)
+	K.Option(world, "Outlines", "Traces each tower in its hash colour.", "Glow", 2, function() pcall(App.WorldRefresh) end)
+	K.Option(world, "Tags always", "Keep the tags up with the panel closed or tucked away. Off: only while the panel is open.", "TagsAlways", 3, function() pcall(App.WorldRefresh) end)
+	K.Option(world, "Outlines always", "Keep the outlines up with the panel closed or tucked away. Off: only while the panel is open.", "GlowAlways", 4, function() pcall(App.WorldRefresh) end)
 	K.Para(world, "The tower you pick or point at in the panel always lights up. Roblox draws at most 31 outlines at once; the nearest get them.", T.Muted, 5)
 
 	-- keys
@@ -8551,7 +8738,9 @@ do
 	App.KeyRow(keys, "Show / hide Eleven", "ToggleKey", 1)
 	App.KeyRow(keys, "Quit Eleven", "UnloadKey", 2)
 	local _, eslot = K.Row(keys, "Close the drawer, a pick or the camera", nil, 3, 60)
-	K.Tag(eslot, "ESC", T.Sub)
+	local _, bslot = K.Row(keys, "Tuck Eleven away", "Or press the bookmark on the panel's edge.", 4, 60)
+	K.Tag(bslot, "Bookmark", T.Sub)
+	K.Tag(eslot, "Esc", T.Sub)
 
 	-- troubleshooting
 	local det = K.Card(sc, "Troubleshooting", 5)
@@ -8569,7 +8758,7 @@ do
 	-- this executor and performance
 	local about = K.Card(sc, "Eleven " .. VERSION, 6)
 	local caps = K.Flow(about, 1, 4)
-	local function cap(name, ok, order) K.Tag(caps, string.upper(name) .. (ok and "" or " · MISSING"), ok and T.Good or T.Bad, order) end
+	local function cap(name, ok, order) K.Tag(caps, name .. (ok and "" or " · missing"), ok and T.Good or T.Bad, order) end
 	cap("Remote hook", typeof(hookmetamethod) == "function", 1)
 	cap("Memory scan", typeof(getgc) == "function", 2)
 	cap("Clipboard", typeof(setclipboard) == "function" or typeof(toclipboard) == "function", 3)
@@ -8653,13 +8842,18 @@ function App.Flash(text, col)
 		return
 	end
 	App.ToastOrder = (App.ToastOrder or 0) - 1
-	local f = U.Frame({ Parent = App.ToastHolder, BackgroundColor3 = T.Bg, BackgroundTransparency = 0.04, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AUTO_Y, LayoutOrder = App.ToastOrder, ClipsDescendants = true })
-	U.Corner(5).Parent = f
-	U.Stroke(0.88).Parent = f
-	U.Pad(9, 12, 11, 14).Parent = f
-	U.Frame({ Parent = f, BackgroundColor3 = col, BackgroundTransparency = 0, Position = UDim2.new(0, -14, 0, -9), Size = UDim2.new(0, 3, 1, 20) })
+	local f = U.Frame({ Parent = App.ToastHolder, BackgroundColor3 = T.Ink, BackgroundTransparency = 0.08, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AUTO_Y, LayoutOrder = App.ToastOrder })
+	U.Corner(18).Parent = f
+	U.Stroke(0.9).Parent = f
+	U.Pad(11, 16, 13, 36).Parent = f
+	-- a glowing dot in the notification's colour
+	local dot = U.Frame({ Parent = f, BackgroundColor3 = col, BackgroundTransparency = 0.75, Position = UDim2.fromOffset(-26, -1), Size = UDim2.fromOffset(16, 16) })
+	U.Corner(ROUND).Parent = dot
+	local core = U.Frame({ Parent = dot, BackgroundColor3 = col, BackgroundTransparency = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(7, 7) })
+	U.Corner(ROUND).Parent = core
 	U.Text({ Parent = f, Text = text, Font = T.Font, TextSize = 12, TextColor3 = T.Text, TextWrapped = true, AutomaticSize = AUTO_Y, Size = UDim2.new(1, 0, 0, 14) })
-	local bar = U.Frame({ Parent = f, BackgroundColor3 = col, BackgroundTransparency = 0.5, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, -14, 1, 11), Size = UDim2.new(1, 26, 0, 2) })
+	local bar = U.Frame({ Parent = f, BackgroundColor3 = col, BackgroundTransparency = 0.4, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 7), Size = UDim2.new(1, 0, 0, 2) })
+	U.Corner(ROUND).Parent = bar
 	local t = { F = f, Text = text, Bar = bar, Token = 1 }
 	table.insert(App.ToastList, 1, t)
 	while #App.ToastList > App.TOAST_MAX do App.DropToast(App.ToastList[#App.ToastList]) end
@@ -8671,14 +8865,14 @@ end
 --// PROMPT  (a strip over the notifications while you teach an aimed ability or pick a tower)
 --// ----------------------------------------------------------
 App.Prompt = P.Scaled(U.Frame({ Name = "Prompt", Parent = App.Root, BackgroundColor3 = T.Accent, BackgroundTransparency = 0.1, Size = UDim2.fromOffset(App.FLOAT, 0), AutomaticSize = AUTO_Y, Visible = false, ZIndex = 8 }))
-U.Corner(5).Parent = App.Prompt
-U.Pad(10, 12, 10, 12).Parent = App.Prompt
+U.Corner(18).Parent = App.Prompt
+U.Pad(12, 14, 12, 16).Parent = App.Prompt
 Theme.Bind(App.Prompt, "BackgroundColor3", function() return T.Accent end)
 P.Float(App.Prompt, false, nil)
 App.PromptText = U.Text({ Parent = App.Prompt, Text = "", Font = T.Bold, TextSize = 12, TextColor3 = T.White, TextWrapped = true, AutomaticSize = AUTO_Y, Size = UDim2.new(1, -76, 0, 14), ZIndex = 9 })
 App.PromptBtn = U.Text({ Class = "TextButton", Parent = App.Prompt, Text = "Cancel", Font = T.Bold, TextSize = 11, TextColor3 = T.White, TextXAlignment = TX_CENTER, BackgroundColor3 = Color3.new(0, 0, 0),
-	BackgroundTransparency = 0.75, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(64, 24), ZIndex = 9, TextTruncate = NO_CUT })
-U.Corner(4).Parent = App.PromptBtn
+	BackgroundTransparency = 0.75, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(68, 28), ZIndex = 9, TextTruncate = NO_CUT })
+U.Corner(ROUND).Parent = App.PromptBtn
 App.PromptBtn.MouseButton1Click:Connect(function()
 	if App.Mode == "pick" then App.EndPick() end
 	if AA.Teaching then
@@ -8704,10 +8898,9 @@ end
 --// ----------------------------------------------------------
 --// GUIDE CARD  (while you follow a guide: the step to do now, and what's next; at the bottom, next to the panel)
 --// ----------------------------------------------------------
-App.GuideCard = P.Scaled(U.Frame({ Name = "Guide", Parent = App.Root, BackgroundColor3 = T.Bg, BackgroundTransparency = 0.04, Size = UDim2.fromOffset(App.FLOAT, 0), AutomaticSize = AUTO_Y, Visible = false, ZIndex = 6 }))
-U.Corner(6).Parent = App.GuideCard
-U.Stroke(0.88).Parent = App.GuideCard
-U.Pad(10, 12, 12, 12).Parent = App.GuideCard
+App.GuideCard = P.Scaled(U.Frame({ Name = "Guide", Parent = App.Root, Size = UDim2.fromOffset(App.FLOAT, 0), AutomaticSize = AUTO_Y, Visible = false, ZIndex = 6 }))
+P.Surface(App.GuideCard, 22)
+U.Pad(14, 14, 14, 14).Parent = App.GuideCard
 U.List(DIR_V, 8).Parent = App.GuideCard
 P.Float(App.GuideCard, true)
 do
@@ -8717,12 +8910,12 @@ do
 	App.GWCount = U.Text({ Parent = head, Text = "", Font = T.Mono, TextSize = 10, TextColor3 = T.Muted, Position = UDim2.fromOffset(0, 16), Size = UDim2.new(1, -64, 0, 13) })
 	local function hbtn(text, x, cb)
 		local b = U.Text({ Class = "TextButton", Parent = head, Text = text, Font = T.Bold, TextSize = 14, TextColor3 = T.Sub, TextXAlignment = TX_CENTER, BackgroundColor3 = T.White,
-			BackgroundTransparency = 0.95, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, x, 0, 2), Size = UDim2.fromOffset(26, 26), TextTruncate = NO_CUT })
-		U.Corner(4).Parent = b
+			BackgroundTransparency = 0.93, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, x, 0, 1), Size = UDim2.fromOffset(28, 28), TextTruncate = NO_CUT })
+		U.Corner(ROUND).Parent = b
 		b.MouseButton1Click:Connect(cb)
 		return b
 	end
-	App.GWFold = hbtn("–", -30, function()
+	App.GWFold = hbtn("–", -32, function()
 		App.GuideFolded = not App.GuideFolded
 		App.GWDrawn = nil
 		pcall(App.UpdateGuide)
@@ -8734,7 +8927,7 @@ do
 		App.Flash(g and ("Stopped following " .. g.Name) or "Guide closed", T.Sub)
 		pcall(App.UpdateGuide)
 	end)
-	App.SetGWProgress = K.Bar(c, { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 2) })
+	App.SetGWProgress = K.Bar(c, { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 4) })
 	App.GWLoad = K.Stack(c, 2, 4)
 	App.GWIcons = K.Flow(App.GWLoad, 1, 4)
 	App.GWLoadText = K.Para(App.GWLoad, "", T.Sub, 2)
@@ -8742,10 +8935,8 @@ do
 	-- now: a block with a stripe in your accent colour
 	App.GWNow = U.Frame({ Parent = c, BackgroundColor3 = T.Accent, BackgroundTransparency = 0.88, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AUTO_Y, LayoutOrder = 4 })
 	Theme.Bind(App.GWNow, "BackgroundColor3", function() return T.Accent end)
-	U.Corner(4).Parent = App.GWNow
-	U.Pad(10, 10, 10, 12).Parent = App.GWNow
-	local stripe = U.Frame({ Parent = App.GWNow, BackgroundColor3 = T.Accent, BackgroundTransparency = 0, Position = UDim2.new(0, -12, 0, -10), Size = UDim2.new(0, 3, 1, 20) })
-	Theme.Bind(stripe, "BackgroundColor3", function() return T.Accent end)
+	U.Corner(16).Parent = App.GWNow
+	U.Pad(12, 12, 12, 12).Parent = App.GWNow
 	App.GWNowIcon = U.Frame({ Parent = App.GWNow, Size = UDim2.fromOffset(40, 40) })
 	local txt = U.Frame({ Parent = App.GWNow, Position = UDim2.fromOffset(50, 0), Size = UDim2.new(1, -50, 0, 0), AutomaticSize = AUTO_Y })
 	U.List(DIR_V, 2).Parent = txt
@@ -8753,7 +8944,7 @@ do
 	App.GWNowText = U.Text({ Parent = txt, Text = "", Font = T.Bold, TextSize = 14, TextColor3 = T.Text, TextWrapped = true, AutomaticSize = AUTO_Y, Size = UDim2.new(1, 0, 0, 17), LayoutOrder = 2 })
 	App.GWNowTip = U.Text({ Parent = txt, Text = "", Font = T.Regular, TextSize = 11, TextColor3 = T.Text, TextWrapped = true, AutomaticSize = AUTO_Y, Size = UDim2.new(1, 0, 0, 14), LayoutOrder = 3 })
 	App.GWNowState = U.Text({ Parent = txt, Text = "", Font = T.Regular, TextSize = 11, TextColor3 = T.Sub, TextWrapped = true, AutomaticSize = AUTO_Y, Size = UDim2.new(1, 0, 0, 14), LayoutOrder = 4 })
-	local btns = U.Frame({ Parent = c, Size = UDim2.new(1, 0, 0, 26), LayoutOrder = 5 })
+	local btns = U.Frame({ Parent = c, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 5 })
 	U.List(DIR_H, 6, AL_RIGHT, VA_CENTER).Parent = btns
 	App.GWBack = K.Btn(btns, "Back", nil, function() GD.Back() pcall(App.UpdateGuide) end, 64, 1)
 	App.GWNext = K.Btn(btns, "Next", "solid", function()
@@ -8767,7 +8958,7 @@ do
 		end
 		pcall(App.UpdateGuide)
 	end, 80, 2)
-	App.GWNextL = K.Text(c, "UP NEXT", 9, T.Muted, T.Bold, 6, { Size = UDim2.new(1, 0, 0, 11) })
+	App.GWNextL = K.Text(c, "Up next", 11, T.Muted, T.Font, 6, { Size = UDim2.new(1, 0, 0, 13) })
 	App.GWList = K.Stack(c, 7, 3)
 end
 function App.GuideState(s)
@@ -8903,10 +9094,11 @@ end
 
 --// ==========================================================
 --// ON YOUR TOWERS: name tags + outlines
---// A tag is a small plate over the tower: a stripe in its hash colour, its name and level, its hash and a health
---// line, on a thin stem down to the tower. The outline traces the tower in the same colour, without filling it in;
---// the tower you pick or point at in the panel gets a soft fill and a white edge.
---// They show while the panel is open, or all the time with the "with the panel closed" settings.
+--// A tag is a round pill over the tower with a point down to it, like a speech bubble. On its left a disc in the
+--// tower's hash colour with its initials; the ring around the disc is its health (green, amber, red). Then its name
+--// and level, and its hash under them. The outline traces the tower in its hash colour; the tower you pick or
+--// point at in the panel gets a soft fill and a white edge, and its tag gets a ring in its colour.
+--// They show while the panel is open, or all the time with the "always" settings.
 --// ==========================================================
 function App.Adornee(m)
 	if m:IsA("BasePart") then return m end
@@ -8925,33 +9117,33 @@ function App.Tag(e)
 			if e.M:IsA("Model") then return e.M:GetBoundingBox() end
 			return e.M.CFrame, e.M.Size
 		end)
-		if ok and cf and size then top = (cf.Position.Y + size.Y / 2) - part.Position.Y + 0.6 end
+		if ok and cf and size then top = (cf.Position.Y + size.Y / 2) - part.Position.Y + 0.4 end
 		t = {}
 		t.Gui = U.New("BillboardGui", {
 			Name = "ElevenTag", Adornee = part, AlwaysOnTop = true, LightInfluence = 0, MaxDistance = 220, ClipsDescendants = false,
-			Size = UDim2.fromOffset(200, 62), SizeOffset = Vector2.new(0, 0.5), StudsOffsetWorldSpace = Vector3.new(0, top, 0), ResetOnSpawn = false,
+			Size = UDim2.fromOffset(240, 50), SizeOffset = Vector2.new(0, 0.5), StudsOffsetWorldSpace = Vector3.new(0, top, 0), ResetOnSpawn = false,
 		})
-		-- the stem, from the plate down to the tower
-		t.Stem = U.Frame({ Parent = t.Gui, BackgroundTransparency = 0.2, AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -3), Size = UDim2.fromOffset(1, 14) })
-		t.Foot = U.Frame({ Parent = t.Gui, BackgroundTransparency = 0, AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, 0), Size = UDim2.fromOffset(5, 5), Rotation = 45 })
-		-- the plate
-		t.Plate = U.Frame({ Parent = t.Gui, AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -17), Size = UDim2.fromOffset(0, 38), AutomaticSize = Enum.AutomaticSize.X,
-			BackgroundColor3 = T.Ink, BackgroundTransparency = 0.18 })
-		U.Corner(3).Parent = t.Plate
-		U.Pad(0, 10, 0, 12).Parent = t.Plate
-		t.Stroke = U.Stroke(0.88)
-		t.Stroke.Parent = t.Plate
-		t.Stripe = U.Frame({ Parent = t.Plate, BackgroundTransparency = 0, Position = UDim2.new(0, -12, 0, 0), Size = UDim2.new(0, 3, 1, 0) })
-		local rows = U.Frame({ Parent = t.Plate, Size = UDim2.fromOffset(0, 38), AutomaticSize = Enum.AutomaticSize.X })
-		U.List(Enum.FillDirection.Vertical, 1, nil, Enum.VerticalAlignment.Center).Parent = rows
+		-- the point under the pill
+		t.Tail = U.Frame({ Parent = t.Gui, BackgroundColor3 = T.Ink, BackgroundTransparency = 0.12, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 1, -8), Size = UDim2.fromOffset(10, 10), Rotation = 45 })
+		U.Corner(2).Parent = t.Tail
+		-- the pill
+		t.Pill = U.Frame({ Parent = t.Gui, AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -8), Size = UDim2.fromOffset(0, 36), AutomaticSize = Enum.AutomaticSize.X,
+			BackgroundColor3 = T.Ink, BackgroundTransparency = 0.12 })
+		U.Corner(UDim.new(1, 0)).Parent = t.Pill
+		U.Pad(0, 14, 0, 5).Parent = t.Pill
+		U.List(Enum.FillDirection.Horizontal, 8, nil, Enum.VerticalAlignment.Center).Parent = t.Pill
+		t.Stroke = U.Stroke(1, T.White, 1.5)
+		t.Stroke.Parent = t.Pill
+		-- the disc: initials on the hash colour, health as the ring around it
+		t.Disc = U.Frame({ Parent = t.Pill, BackgroundTransparency = 0, Size = UDim2.fromOffset(26, 26), LayoutOrder = 1 })
+		U.Corner(UDim.new(1, 0)).Parent = t.Disc
+		t.Ring = U.Stroke(0, T.Good, 2.5)
+		t.Ring.Parent = t.Disc
+		t.Init = U.Text({ Parent = t.Disc, Font = T.Black, TextSize = 10, TextColor3 = T.White, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.fromScale(1, 1), TextTruncate = Enum.TextTruncate.None })
+		local rows = U.Frame({ Parent = t.Pill, Size = UDim2.fromOffset(0, 30), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 2 })
+		U.List(Enum.FillDirection.Vertical, 0, nil, Enum.VerticalAlignment.Center).Parent = rows
 		t.Top = U.Text({ Parent = rows, RichText = true, Font = T.Bold, TextSize = 13, TextColor3 = T.Text, AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 16), LayoutOrder = 1, TextTruncate = Enum.TextTruncate.None })
-		local low = U.Frame({ Parent = rows, Size = UDim2.fromOffset(0, 13), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 2 })
-		U.List(Enum.FillDirection.Horizontal, 7, nil, Enum.VerticalAlignment.Center).Parent = low
-		t.Hash = U.Text({ Parent = low, Font = T.Mono, TextSize = 10, TextColor3 = T.Sub, AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 13), LayoutOrder = 1, TextTruncate = Enum.TextTruncate.None })
-		t.Track = U.Frame({ Parent = low, BackgroundColor3 = T.White, BackgroundTransparency = 0.85, Size = UDim2.fromOffset(44, 3), LayoutOrder = 2 })
-		U.Corner(2).Parent = t.Track
-		t.Fill = U.Frame({ Parent = t.Track, BackgroundTransparency = 0, Size = UDim2.fromScale(1, 1) })
-		U.Corner(2).Parent = t.Fill
+		t.Hash = U.Text({ Parent = rows, Font = T.Font, TextSize = 10, TextColor3 = T.Sub, AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 12), LayoutOrder = 2, TextTruncate = Enum.TextTruncate.None })
 		t.Gui.Parent = App.Host
 		App.Tags[e.M] = t
 	end
@@ -8959,29 +9151,29 @@ function App.Tag(e)
 	local hot = App.Hot(e.M)
 	local col = e.Color or T.Muted
 	t.Gui.Enabled = true
-	t.Stripe.BackgroundColor3 = col
-	t.Stem.BackgroundColor3 = col
-	t.Foot.BackgroundColor3 = col
+	t.Disc.BackgroundColor3 = col
+	local init = U.Initials(e.Name)
+	if t.Init.Text ~= init then t.Init.Text = init end
 	local txt = U.Esc(e.Name)
-	if e.Level then txt ..= '  <font face="RobotoMono" size="11" color="' .. T.Hex(T.Sub) .. '">' .. U.Esc(App.LevelText(e.Level)) .. "</font>" end
+	if e.Level then txt ..= '  <font size="11" color="' .. T.Hex(T.Sub) .. '">' .. U.Esc(App.LevelText(e.Level)) .. "</font>" end
 	if t.Top.Text ~= txt then t.Top.Text = txt end
 	local h = e.Hash ~= nil and ("#" .. tostring(e.Hash)) or "no hash"
 	if t.Hash.Text ~= h then t.Hash.Text = h end
-	t.Hash.TextColor3 = e.Hash ~= nil and col or T.Muted
+	t.Hash.TextColor3 = e.Hash ~= nil and col:Lerp(T.White, 0.35) or T.Muted
 	local okH, hp, max = pcall(Hash.Health, e.Obj, e.M)
 	if okH and hp and max and max > 0 then
 		local f = math.clamp(hp / max, 0, 1)
-		t.Track.Visible = true
-		t.Fill.Size = UDim2.fromScale(f, 1)
-		t.Fill.BackgroundColor3 = U.HealthColor(f)
+		t.Ring.Color = U.HealthColor(f)
+		t.Ring.Transparency = 0
 	else
-		t.Track.Visible = false
+		t.Ring.Color = T.White
+		t.Ring.Transparency = 0.75
 	end
-	t.Plate.BackgroundTransparency = hot and 0.05 or 0.18
-	t.Stroke.Color = hot and col or T.White
-	t.Stroke.Transparency = hot and 0.05 or 0.88
-	t.Stroke.Thickness = hot and 1.5 or 1
-	t.Gui.Size = hot and UDim2.fromOffset(220, 66) or UDim2.fromOffset(200, 62)
+	t.Pill.BackgroundTransparency = hot and 0.02 or 0.12
+	t.Tail.BackgroundTransparency = hot and 0.02 or 0.12
+	t.Stroke.Color = col
+	t.Stroke.Transparency = hot and 0 or 1
+	t.Gui.Size = hot and UDim2.fromOffset(264, 55) or UDim2.fromOffset(240, 50)
 end
 function App.Light(e, rank)
 	local h = App.Lights[e.M]
@@ -9589,7 +9781,7 @@ App.ToastGui.Parent = App.Host
 App.World.Parent = App.Host
 pcall(App.RenderProfiles)
 App.Show(Cfg.Page)
-App.Open = Cfg.PanelOpen and true or false
+App.Open = (Cfg.PanelOpen and not App.Tucked) and true or false
 P.Place(false)
 pcall(App.UpdateRail)
 
@@ -9645,7 +9837,7 @@ else
 	pcall(App.Tick)
 end
 -- the rail slides in from its edge
-do
+if not App.Tucked then
 	local final = P.Rail.Position
 	local right = P.Right()
 	P.Rail.Position = final + UDim2.fromOffset(right and 90 or -90, 0)

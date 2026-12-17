@@ -14,11 +14,12 @@ Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in a
 
 ## The panel
 
-Eleven is a slim **rail** pinned to the right edge of the screen (or the left, in Settings → Panel). It never covers the middle of the screen.
+Eleven is a slim, rounded **rail** floating by the right edge of the screen (or the left, in Settings → Panel). It never covers the middle of the screen.
 
 - **11** at the top opens and closes the **drawer**, which slides out next to the rail with the section you pick.
-- **The sections**, one button each: Home, Towers, Replace, Abilities, Queue, Guides, Macro, Match, Profiles and Settings. Click the one that's open to close the drawer. A small mark over a section shows what's going on in it: your tower count, the towers waiting to be replaced, a green dot while something runs, **REC** while you record.
-- **At the bottom of the rail**, in a match: wave, cash and base health, and a switch each for auto-replace (**RPL**), auto-ability (**ABL**) and auto skip (**SKP**). Green is on, amber is busy, grey is off. Click one to switch it; right-click it to open its section.
+- **The bookmark**, the coloured tab sticking out of the panel's side, tucks the whole panel away. Only the bookmark stays, at the edge of the screen; press it again to bring Eleven back as you left it.
+- **The sections**, a round icon each (point at one for its name): Home, Towers, Replace, Abilities, Queue, Guides, Macro, Match, Profiles and Settings. Click the one that's open to close the drawer. A badge on a section shows what's going on in it: your tower count, the towers waiting to be replaced, a green dot while something runs, **REC** while you record.
+- **At the bottom of the rail**, in a match: wave, cash and base health, and a round switch each for auto-replace, auto-ability and auto skip. Green is on, amber is busy, grey is off. Click one to switch it; right-click it to open its section.
 - **Next to the rail**: notifications at the top, and the guide you're following at the bottom. While you teach an aimed ability or pick a tower, a strip at the top says what to do and has **Cancel**; the drawer moves out of the way and comes back when you're done.
 - **Esc** closes a pick, then the camera, then an open tower, then the drawer.
 
@@ -33,15 +34,15 @@ The sections:
 - **Macro** (beta): record a match (every place, upgrade and sell, with its wave and cash), or switch on **Record every match**. **Stop** turns the recording into a guide. Eleven never plays a macro back for you. Share macros as a code. The map is found by itself, or you name it once.
 - **Match**: auto skip, cash goals, everyone in your server with their loadout, where wave and base health are read from, and **Go to lobby**.
 - **Profiles**: each profile keeps its own settings and notes.
-- **Settings**: the panel's side and size, accent colour, tower pictures, notifications, tags and outlines, keys, troubleshooting (with **Copy report**), what your executor supports, and reset.
+- **Settings**: on / off settings are tiles you click (filled in your accent colour when on; point at one and the strip at the bottom of the drawer says what it does). The panel's side and size, accent colour, tower pictures, notifications, tags and outlines, keys, troubleshooting (with **Copy report**), what your executor supports, and reset.
 
 In the lobby the rail has Guides, Macro, Profiles and Settings.
 
 ## On your towers
 
-Each of your towers gets a **name tag**: a small plate on a stem over the tower, with a stripe in the tower's hash colour, its name and level, its hash, and a health line. Each one also gets an **outline** in the same colour that traces the tower without filling it in. The tower you open or point at in the panel gets a soft fill and a white edge, and its tag stands out.
+Each of your towers gets a **name tag**: a round pill over the tower that points down at it. On its left is a disc in the tower's hash colour with its initials, and the ring around the disc is its health (green, amber, red). Next to it are the tower's name and level, with its hash under them. Each one also gets an **outline** in the same colour that traces the tower without filling it in. The tower you open or point at in the panel gets a soft fill and a white edge, and its tag gets a ring in the tower's colour.
 
-Both show while the drawer is open. Switch on **Show tags with the panel closed** and **Show outlines with the panel closed** in Settings → On your towers to keep them up all the time. Roblox draws 31 outlines at most, so with more towers than that the nearest ones get them.
+Both show while the drawer is open. Switch on **Tags always** and **Outlines always** in Settings → On your towers to keep them up all the time, even with the panel closed or tucked away. Roblox draws 31 outlines at most, so with more towers than that the nearest ones get them.
 
 ## Changelog
 
@@ -50,6 +51,21 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.17.0
+A full polish of the panel's look, new name tags, and a bookmark to tuck Eleven away. Not tested in a live match yet.
+
+**New**
+- **The bookmark**: a coloured tab on the panel's side. Press it to tuck the whole panel off the screen (only the bookmark stays at the edge) and again to bring it back with the drawer as you left it.
+- **New name tags**: a round pill pointing down at the tower, with a disc in its hash colour showing its initials. The ring around the disc is the tower's health.
+- Point at a setting and the strip at the bottom of the drawer says what it does.
+
+**Changed**
+- No more boxes around every group: sections are a title and what's under them, on a soft rounded panel.
+- On / off settings are tiles in a grid; the whole tile is the switch and fills with your accent colour when on.
+- The rail is rounded, with an icon per section (its name shows when you point at it), badges for counts, and round switches for your automation.
+- Buttons, fields, choices and tags are rounded capsules; switches in lists are round. Tower rows, stats, notifications, the guide card and the teaching strip match.
+- Settings: **Show tags / outlines with the panel closed** are now **Tags always** and **Outlines always**. Labels are no longer in capitals.
 
 ### 1.16.0
 A new look: Eleven is now a panel docked to the side of the screen, and the window, the top bar and the overlay widgets are gone. Auto join is removed. Not tested in a live match yet.

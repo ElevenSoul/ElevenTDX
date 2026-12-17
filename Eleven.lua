@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.18.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.19.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 -- one copy at a time: auto-execute and the copy queued for a teleport can both start Eleven in the same server.
 -- The second one to arrive while the first is still starting leaves it alone
@@ -6277,17 +6277,52 @@ function App.ICONS.settings(b)
 		iconPart(b, 2, 1, 5, 5, ROUND), iconPart(b, 9, 5.5, 5, 5, ROUND), iconPart(b, 5, 10, 5, 5, ROUND) }
 end
 function App.ICONS.skip(b) return { iconPart(b, 1, 3, 2.5, 10, 1), iconPart(b, 5, 3, 2.5, 10, 1), iconPart(b, 9.5, 2, 6, 12, 2) } end
--- an icon, and set(colour) to recolour it
+-- Eleven's own icons: icons/sheet.png on GitHub, 4 x 4 white icons of 64 px (drawn from icons/src/*.svg),
+-- downloaded once and recoloured here. Until the sheet is there, or if the executor can't show downloaded pictures,
+-- the icons above (drawn from frames) stand in
+App.ICON_INDEX = {
+	home = 0, towers = 1, replace = 2, abilities = 3, queue = 4, guides = 5, macro = 6, match = 7,
+	profiles = 8, settings = 9, skip = 10, close = 11, check = 12, alert = 13, info = 14, search = 15,
+}
+App.ICON_CELL, App.ICON_COLS = 64, 4
+App.IconWaits = {}
+-- cb(sheet) once the sheet is there (now, if it already is)
+function App.OnIcons(cb)
+	if App.IconSheet then pcall(cb, App.IconSheet) return end
+	if App.IconsCan and App.IconsCan() then table.insert(App.IconWaits, cb) end
+end
+-- an icon (16 x 16 unless props.Size says otherwise), and set(colour) to recolour it
 function App.Icon(kind, parent, props)
 	props = props or {}
 	props.Parent = parent
-	props.Size = UDim2.fromOffset(16, 16)
+	props.Size = props.Size or UDim2.fromOffset(16, 16)
 	local box = U.Frame(props)
-	local parts = App.ICONS[kind] and App.ICONS[kind](box) or {}
+	local color = T.Sub
+	local idx = App.ICON_INDEX[kind]
+	local img
+	if idx then
+		local cell = App.ICON_CELL
+		img = U.New("ImageLabel", {
+			Parent = box, Name = "Icon", BackgroundTransparency = 1, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromScale(1.25, 1.25), Image = App.IconSheet or "", ImageColor3 = color, ZIndex = box.ZIndex, ScaleType = Enum.ScaleType.Stretch,
+			ImageRectOffset = Vector2.new((idx % App.ICON_COLS) * cell, math.floor(idx / App.ICON_COLS) * cell), ImageRectSize = Vector2.new(cell, cell),
+		})
+	end
+	local parts = (not (img and App.IconSheet)) and App.ICONS[kind] and App.ICONS[kind](box) or {}
 	local function set(c)
+		color = c
+		if img then img.ImageColor3 = c end
 		for _, p in ipairs(parts) do
 			if p.S then p.S.Color = c else p.F.BackgroundColor3 = c end
 		end
+	end
+	if img and not App.IconSheet then
+		App.OnIcons(function(id)
+			if not img.Parent then return end
+			img.Image = id
+			for _, p in ipairs(parts) do pcall(function() p.F:Destroy() end) end
+			parts = {}
+		end)
 	end
 	return box, set
 end
@@ -6339,6 +6374,40 @@ function App.AssetFn()
 	local f = G.getsynasset
 	return typeof(f) == "function" and f or nil
 end
+App.ICON_URL = "https://raw.githubusercontent.com/ElevenSoul/ElevenTDX/main/icons/sheet.png"
+App.ICON_FILE = "Eleven/ui/icons1.png"   -- bump the number when the sheet changes, so everyone downloads it again
+function App.IconsCan()
+	return not App.IconFailed and App.AssetFn() ~= nil and typeof(writefile) == "function" and typeof(isfile) == "function"
+end
+function App.LoadIcons()
+	if App.IconSheet or App.IconLoading or not App.IconsCan() then return end
+	App.IconLoading = true
+	task.spawn(function()
+		local ok, id = pcall(function()
+			if not isfile(App.ICON_FILE) then
+				if typeof(makefolder) == "function" then
+					pcall(makefolder, "Eleven")
+					pcall(makefolder, "Eleven/ui")
+				end
+				local data = game:HttpGet(App.ICON_URL)
+				if type(data) ~= "string" or #data < 64 or string.sub(data, 2, 4) ~= "PNG" then error("the download wasn't a picture") end
+				writefile(App.ICON_FILE, data)
+			end
+			return App.AssetFn()(App.ICON_FILE)
+		end)
+		App.IconLoading = false
+		local waits = App.IconWaits
+		App.IconWaits = {}
+		if ok and type(id) == "string" and id ~= "" then
+			App.IconSheet = id
+			for _, cb in ipairs(waits) do pcall(cb, id) end
+		else
+			App.IconFailed = true
+			Con.Log("INFO", "icons: " .. tostring(id) .. " (drawn icons instead)")
+		end
+	end)
+end
+App.LoadIcons()
 function App.ImgCan()
 	if not Cfg.TowerPics then return false end
 	return App.AssetFn() ~= nil and typeof(writefile) == "function" and typeof(isfile) == "function"
@@ -6516,8 +6585,11 @@ P.Sub = U.Text({ Parent = P.Head, Text = "", Font = T.Regular, TextSize = 12, Te
 P.Close = U.Text({ Class = "TextButton", Parent = P.Head, Text = "×", Font = T.Bold, TextSize = 17, TextColor3 = T.Sub, TextXAlignment = TX_CENTER, BackgroundColor3 = T.White,
 	BackgroundTransparency = 0.93, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, 22), Size = UDim2.fromOffset(30, 30), TextTruncate = NO_CUT })
 U.Corner(ROUND).Parent = P.Close
-P.Close.MouseEnter:Connect(function() P.Close.BackgroundTransparency = 0.86 P.Close.TextColor3 = T.Text end)
-P.Close.MouseLeave:Connect(function() P.Close.BackgroundTransparency = 0.93 P.Close.TextColor3 = T.Sub end)
+local _, paintClose = App.Icon("close", P.Close, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(13, 13) })
+paintClose(T.Sub)
+App.OnIcons(function() P.Close.Text = "" end)
+P.Close.MouseEnter:Connect(function() P.Close.BackgroundTransparency = 0.86 P.Close.TextColor3 = T.Text paintClose(T.Text) end)
+P.Close.MouseLeave:Connect(function() P.Close.BackgroundTransparency = 0.93 P.Close.TextColor3 = T.Sub paintClose(T.Sub) end)
 P.Close.MouseButton1Click:Connect(function() App.SetOpen(false) end)
 
 -- the strip under the header, in a match: wave, cash, base, and switches for your automation
@@ -6682,7 +6754,7 @@ function P.Paint(name)
 	K.Clear(P.Badge)
 	local kind = "home"
 	for _, sec in ipairs(App.SECTIONS) do if sec[1] == name then kind = sec[2] end end
-	local _, paint = App.Icon(kind, P.Badge, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5) })
+	local _, paint = App.Icon(kind, P.Badge, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(19, 19) })
 	paint(col:Lerp(T.White, 0.25))
 end
 
@@ -7084,6 +7156,14 @@ if not Live.Lobby then
 	App.PT = p
 	App.TTools = K.Stack(p.Scroll, 1, 6)
 	App.Search = K.Field(App.TTools, "Search name or #hash", 1)
+	do
+		local _, paint = App.Icon("search", App.Search, { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, -21, 0.5, 0), Size = UDim2.fromOffset(13, 13) })
+		paint(T.Muted)
+		App.OnIcons(function()
+			local pad = App.Search:FindFirstChildOfClass("UIPadding")
+			if pad then pad.PaddingLeft = UDim.new(0, 33) end
+		end)
+	end
 	App.Search:GetPropertyChangedSignal("Text"):Connect(function()
 		App.Query = string.lower(App.Search.Text)
 		Reg.Dirty = true
@@ -8956,6 +9036,12 @@ function App.Flash(text, col)
 	U.Corner(10).Parent = sq
 	local core = U.Frame({ Parent = sq, BackgroundColor3 = col, BackgroundTransparency = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(9, 9) })
 	U.Corner(ROUND).Parent = core
+	if App.IconSheet then
+		core.Visible = false
+		local kind = (col == T.Good and "check") or (col == T.Warn and "alert") or (col == T.Bad and "close") or "info"
+		local _, paint = App.Icon(kind, sq, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(14, 14) })
+		paint(col)
+	end
 	U.Text({ Parent = f, Text = text, Font = T.Bold, TextSize = 12, TextColor3 = T.Text, TextWrapped = true, AutomaticSize = AUTO_Y, Size = UDim2.new(1, 0, 0, 15) })
 	local bar = U.Frame({ Parent = f, BackgroundColor3 = col, BackgroundTransparency = 0.35, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, -40, 1, 12), Size = UDim2.new(1, 40, 0, 2) })
 	local t = { F = f, Text = text, Bar = bar, Token = 1 }
@@ -9614,6 +9700,8 @@ function App.Report()
 		table.insert(out, string.format("GUIDES  saved=%d  following=%s", #GD.List, R and (R.G.Name .. " step " .. R.I .. " of " .. #R.G.Steps) or "-"))
 		table.insert(out, string.format("PANEL  dock=%s  open=%s  shown=%s  page=%s  size=%s  tags=%s%s  outline=%s%s", tostring(Cfg.Dock), tostring(App.Open), tostring(App.Visible),
 			tostring(Cfg.Page), tostring(Cfg.UIScale), tostring(Cfg.Tags), Cfg.TagsAlways and " (always)" or "", tostring(Cfg.Glow), Cfg.GlowAlways and " (always)" or ""))
+		table.insert(out, "ICONS  " .. (App.IconSheet and "loaded" or (App.IconLoading and "loading") or (App.IconFailed and "failed, drawn instead") or "drawn (this executor can't show downloaded pictures)")
+			.. "  tucked=" .. tostring(App.Tucked))
 	end
 	if not Live.Lobby then
 		local okM, lines = pcall(SR.MapReport)

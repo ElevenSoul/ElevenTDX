@@ -37,6 +37,12 @@ The sections:
 
 In the lobby the tabs are Guides, Macro, Profiles and Settings.
 
+## Icons
+
+The icons in the panel (the tabs, the switches, notifications, close and search) are Eleven's own, drawn as SVGs in [`icons/src`](icons/src) and packed into one picture, [`icons/sheet.png`](icons/sheet.png): 4 rows of 4 white icons of 64 px, recoloured in the game. Eleven downloads the sheet once into `Eleven/ui/` in your executor's workspace. If your executor can't show downloaded pictures, simpler icons drawn from shapes stand in.
+
+To change an icon, edit its SVG, render the sheet again in the same order (home, towers, replace, abilities, queue, guides, macro, match, profiles, settings, skip, close, check, alert, info, search), and bump `App.ICON_FILE` in `Eleven.lua` so everyone downloads the new one.
+
 ## On your towers
 
 Each of your towers gets a **name tag**: a round pill over the tower that points down at it. On its left is a disc in the tower's hash colour with its initials, and the ring around the disc is its health (green, amber, red). Next to it are the tower's name and level, with its hash under them. Tags keep their size next to the tower: zoom out and they get smaller with it. Each one also gets an **outline** in the same colour that traces the tower without filling it in. The tower you open or point at in the panel gets a soft fill and a white edge, and its tag gets a ring in the tower's colour.
@@ -50,6 +56,17 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.19.0
+Eleven's own icons. Not tested in a live match yet.
+
+**New**
+- **Custom icons** for the tabs, the sheet's header, the automation switches, notifications, the close button and the tower search: drawn as SVGs (in `icons/src`) and packed into `icons/sheet.png`, which Eleven downloads once. A castle turret for Towers, a lightning bolt for Abilities, a flag for Match, a gear for Settings, and more.
+- Notifications show a check, a warning sign, a cross or an i, by what they're about.
+- **Copy report** says whether the icons loaded.
+
+**Changed**
+- If your executor can't show downloaded pictures, the simpler icons from before stand in.
 
 ### 1.18.0
 A new design: Eleven is a notebook on the edge of the screen. Not tested in a live match yet.

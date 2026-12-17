@@ -14,14 +14,13 @@ Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in a
 
 ## The panel
 
-Eleven is a slim, rounded **rail** floating by the right edge of the screen (or the left, in Settings → Panel). It never covers the middle of the screen.
+Eleven works like a notebook on the right edge of the screen (or the left, in Settings → Panel). It never covers the middle of the screen.
 
-- **11** at the top opens and closes the **drawer**, which slides out next to the rail with the section you pick.
-- **The bookmark**, the coloured tab sticking out of the panel's side, tucks the whole panel away. Only the bookmark stays, at the edge of the screen; press it again to bring Eleven back as you left it.
-- **The sections**, a round icon each (point at one for its name): Home, Towers, Replace, Abilities, Queue, Guides, Macro, Match, Profiles and Settings. Click the one that's open to close the drawer. A badge on a section shows what's going on in it: your tower count, the towers waiting to be replaced, a green dot while something runs, **REC** while you record.
-- **At the bottom of the rail**, in a match: wave, cash and base health, and a round switch each for auto-replace, auto-ability and auto skip. Green is on, amber is busy, grey is off. Click one to switch it; right-click it to open its section.
-- **Next to the rail**: notifications at the top, and the guide you're following at the bottom. While you teach an aimed ability or pick a tower, a strip at the top says what to do and has **Cancel**; the drawer moves out of the way and comes back when you're done.
-- **Esc** closes a pick, then the camera, then an open tower, then the drawer.
+- **The tabs**: each section is a tab sticking out of the screen edge, with its own colour on its side: Home, Towers, Replace, Abilities, Queue, Guides, Macro, Match, Profiles and Settings. Point at one for its name. Click one and the **sheet** slides out with that section; the tabs ride along on its edge, and the open one joins the sheet like a divider. Click the open tab again to put the sheet away. A badge on a tab shows what's going on in it: your tower count, the towers waiting to be replaced, a green dot while something runs, **REC** while you record.
+- **The sheet** is only as tall as what's in it. At its top, in a match: wave, cash and base health, and a switch each for auto-replace, auto-ability and auto skip. Green is on, amber is busy, grey is off. Click one to switch it; right-click it to open its section.
+- **The bookmark** above the tabs shows **11**, the wave and a line for your base health. Press it to tuck everything away, tabs and sheet included: only the bookmark stays at the screen edge. Press it again and Eleven comes back as you left it.
+- **Next to the tabs**: notifications at the top, and the guide you're following at the bottom. While you teach an aimed ability or pick a tower, a strip at the top says what to do and has **Cancel**; the sheet moves out of the way and comes back when you're done.
+- **Esc** closes a pick, then the camera, then an open tower, then the sheet.
 
 The sections:
 
@@ -34,15 +33,15 @@ The sections:
 - **Macro** (beta): record a match (every place, upgrade and sell, with its wave and cash), or switch on **Record every match**. **Stop** turns the recording into a guide. Eleven never plays a macro back for you. Share macros as a code. The map is found by itself, or you name it once.
 - **Match**: auto skip, cash goals, everyone in your server with their loadout, where wave and base health are read from, and **Go to lobby**.
 - **Profiles**: each profile keeps its own settings and notes.
-- **Settings**: on / off settings are tiles you click (filled in your accent colour when on; point at one and the strip at the bottom of the drawer says what it does). The panel's side and size, accent colour, tower pictures, notifications, tags and outlines, keys, troubleshooting (with **Copy report**), what your executor supports, and reset.
+- **Settings**: the panel's side and size, accent colour, tower pictures, notifications, tags and outlines, keys, troubleshooting (with **Copy report**), what your executor supports, and reset.
 
-In the lobby the rail has Guides, Macro, Profiles and Settings.
+In the lobby the tabs are Guides, Macro, Profiles and Settings.
 
 ## On your towers
 
-Each of your towers gets a **name tag**: a round pill over the tower that points down at it. On its left is a disc in the tower's hash colour with its initials, and the ring around the disc is its health (green, amber, red). Next to it are the tower's name and level, with its hash under them. Each one also gets an **outline** in the same colour that traces the tower without filling it in. The tower you open or point at in the panel gets a soft fill and a white edge, and its tag gets a ring in the tower's colour.
+Each of your towers gets a **name tag**: a round pill over the tower that points down at it. On its left is a disc in the tower's hash colour with its initials, and the ring around the disc is its health (green, amber, red). Next to it are the tower's name and level, with its hash under them. Tags keep their size next to the tower: zoom out and they get smaller with it. Each one also gets an **outline** in the same colour that traces the tower without filling it in. The tower you open or point at in the panel gets a soft fill and a white edge, and its tag gets a ring in the tower's colour.
 
-Both show while the drawer is open. Switch on **Tags always** and **Outlines always** in Settings → On your towers to keep them up all the time, even with the panel closed or tucked away. Roblox draws 31 outlines at most, so with more towers than that the nearest ones get them.
+Both show while the sheet is open. Switch on **Tags always** and **Outlines always** in Settings → On your towers to keep them up all the time, even with the panel closed or tucked away. Roblox draws 31 outlines at most, so with more towers than that the nearest ones get them.
 
 ## Changelog
 
@@ -51,6 +50,24 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 1.18.0
+A new design: Eleven is a notebook on the edge of the screen. Not tested in a live match yet.
+
+**New**
+- **Notebook tabs.** Each section is a tab on the screen edge with its own colour. The sheet slides out with the tab you pick, and the open tab joins it like a divider.
+- **The sheet fits what's in it**, instead of running the full height of the screen. Its header has the section's colour, its icon and name, and in a match the wave, cash and base health with your automation switches.
+- **The bookmark tucks everything away**, tabs and sheet included, leaving only the bookmark at the screen edge. It also shows the wave and your base health.
+- **Name tags keep their size next to the tower**: zoom out and they shrink with it, instead of staying the same size on screen.
+
+**Changed**
+- Settings are rows in rounded cards again, each with a description and a sliding switch, split by hairlines. Titles over the cards are small and grey.
+- Choices are segmented controls with a marker that slides to your pick. Buttons and text boxes are soft rounded rectangles; your accent colour is kept for the main button and switches that are on.
+- Tower rows, stats, notifications and the guide card match the new look. The sheet and bookmark cast a soft shadow.
+- Labels like NAME and MAP are no longer in capitals.
+
+**Removed**
+- The rail and the drawer from 1.16 and 1.17.
 
 ### 1.17.0
 A full polish of the panel's look, new name tags, and a bookmark to tuck Eleven away. Not tested in a live match yet.

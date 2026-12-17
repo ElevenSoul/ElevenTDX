@@ -19,7 +19,7 @@
 	           yellow = minimise    green = zoom    drag the title area to move    Esc = cancel / unfocus
 ]]
 
-local VERSION = "1.15.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "1.15.1"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 -- one copy at a time: auto-execute and the copy queued for a teleport can both start Eleven in the same server.
 -- The second one to arrive while the first is still starting leaves it alone
@@ -6271,6 +6271,7 @@ AA.RADIUS_KEYS = { "Radius", "AoeRadius", "AOERadius", "BlastRadius", "AreaRadiu
 AA.NOISE = { "chat", "mouse", "camera", "input", "ping", "emote", "sound", "effect", "log", "replicat" }
 AA.Fails, AA.Broken, AA.Why, AA.Shots = {}, {}, {}, 0
 AA.SeenAt = setmetatable({}, { __mode = "k" })
+AA.NextAt = setmetatable({}, { __mode = "k" })
 -- what an ability needs to be aimed at, or nil if it needs no aiming ("manual": moving / turning a tower, never automatic)
 function AA.KindOf(ab)
 	for _, k in ipairs(AB.AIM_KEYS) do
@@ -6692,6 +6693,11 @@ function AA.FinishTeach()
 			}
 			local spot = bestInfo.Pos and AA.PosOf(AA.GetAt(best.Args, bestInfo.Pos))
 			if spot then tpl.Spot = { spot.X, spot.Y, spot.Z } end
+			if t.Cd and t.Cd > 0 and t.Cd < 900 then tpl.Cd = t.Cd end
+			-- how far from the tower you aimed: a safe range when the game doesn't say what the real one is
+			local own = t.Owners[t.UsedIdx or 1]
+			local here = own and own.M and AA.PosOf(own.M)
+			if spot and here then tpl.Dist = AA.Flat(spot - here) end
 			AA.Save(t.Key, tpl)
 			Con.Log("INFO", "aimed ability learned: " .. t.Key .. " via " .. best.Remote.Name)
 			return true, "Learned " .. t.Name .. " (" .. best.Remote.Name .. ")."
@@ -6711,7 +6717,7 @@ function AA.TeachStep()
 	if not t then return nil end
 	for i, ab in ipairs(t.Items) do
 		local cd = AB.Cooldown(ab)
-		if cd > (t.Prev[i] or 0) + 0.5 and not t.Used then t.Used = os.clock() end
+		if cd > (t.Prev[i] or 0) + 0.5 and not t.Used then t.Used, t.UsedIdx, t.Cd = os.clock(), i, cd end
 		t.Prev[i] = cd
 	end
 	-- or a call that's clearly it (some abilities show no cooldown)
@@ -6730,6 +6736,35 @@ function AA.TeachStep()
 	return nil
 end
 
+-- the ground under a point, like a real click would hit. An enemy's position is its model's centre, in the air:
+-- the game checks an aimed spot (on the path, in range) and refuses one that isn't on the ground
+function AA.Ground(p)
+	if typeof(p) ~= "Vector3" then return p end
+	local skip = {}
+	for _, d in ipairs(AA.EnemyDirs()) do table.insert(skip, d) end
+	for c in pairs(D.Containers or {}) do if typeof(c) == "Instance" then table.insert(skip, c) end end
+	for _, pl in ipairs(S.Players:GetPlayers()) do if pl.Character then table.insert(skip, pl.Character) end end
+	if workspace.CurrentCamera then table.insert(skip, workspace.CurrentCamera) end
+	local ok, hit = pcall(function()
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = skip
+		return workspace:Raycast(p + Vector3.new(0, 30, 0), Vector3.new(0, -150, 0), params)
+	end)
+	return (ok and hit) and hit.Position or p
+end
+-- the tower's range: from the ability, the tower object or the model, else a bit past where you aimed when teaching
+function AA.RangeOf(tpl, owner, ab)
+	local r = AA.NumIn(ab, AA.RANGE_KEYS) or (owner and AA.NumIn(owner.Obj, AA.RANGE_KEYS))
+	if not r and owner and owner.M then
+		for _, k in ipairs(AA.RANGE_KEYS) do
+			local ok, v = pcall(function() return owner.M:GetAttribute(k) end)
+			if ok and type(v) == "number" and v > 0 and v < 2000 then r = v break end
+		end
+	end
+	if not r and type(tpl.Dist) == "number" then r = math.max(tpl.Dist * 1.25, 20) end
+	return r
+end
 -- where to aim this tower's ability: a position (and the enemy, for abilities aimed at one), or nil + why not
 function AA.Pick(g, tpl, owner, ab)
 	local list = AA.Enemies()
@@ -6743,7 +6778,7 @@ function AA.Pick(g, tpl, owner, ab)
 	if mode == "tower" then return true end   -- the call keeps the tower you aimed it at
 	-- only enemies in this tower's range, when the game says what it is
 	local here = owner and owner.M and AA.PosOf(owner.M)
-	local range = AA.NumIn(ab, AA.RANGE_KEYS) or (owner and AA.NumIn(owner.Obj, AA.RANGE_KEYS))
+	local range = AA.RangeOf(tpl, owner, ab)
 	local cands = {}
 	for _, en in ipairs(list) do
 		if not (range and here) or AA.Flat(en.Pos - here) <= range then table.insert(cands, en) end
@@ -6775,10 +6810,14 @@ function AA.Pick(g, tpl, owner, ab)
 					n += 1
 				end
 			end
-			return AA.OnPath(g.Aim, sum / n), best
+			local centre = sum / n
+			-- the middle of a group can be just outside the range even when its enemies aren't
+			if range and here and AA.Flat(centre - here) > range then centre = best.Pos end
+			return AA.Ground(AA.OnPath(g.Aim, centre)), best
 		end
 	end
-	return AA.OnPath(g.Aim, best.Pos), best
+	if g.Aim == "enemy" then return best.Pos, best end
+	return AA.Ground(AA.OnPath(g.Aim, best.Pos)), best
 end
 -- the backup: press the ability (the game starts aiming), then click the spot on the screen
 function AA.Click(ab, pos)
@@ -6808,7 +6847,15 @@ function AA.Fire(tpl, owner, ab, pos, enemy)
 	local remote = AJ.FindRemote(tpl.Remote)
 	if not remote then return false, "the game's " .. tostring(tpl.Remote) .. " isn't there" end
 	local args = AJ.ArgsOf(tpl)
-	if tpl.Hash then AA.SetAt(args, tpl.Hash, tpl.HashType == "model" and owner.M or owner.Hash) end
+	-- Eleven keeps hashes as text: send it as the type the game itself sent when you taught it (a number,
+	-- usually). "123" where the game wants 123 is a different tower to the server, so it refused every shot
+	local function sameType(path, v)
+		local old = AA.GetAt(args, path)
+		if type(old) == "number" then return tonumber(v) or v end
+		if type(old) == "string" and v ~= nil then return tostring(v) end
+		return v
+	end
+	if tpl.Hash then AA.SetAt(args, tpl.Hash, tpl.HashType == "model" and owner.M or sameType(tpl.Hash, owner.Hash)) end
 	if tpl.Pos and typeof(pos) == "Vector3" then
 		local val = pos
 		if tpl.PosType == "CFrame" then
@@ -6818,7 +6865,7 @@ function AA.Fire(tpl, owner, ab, pos, enemy)
 		end
 		AA.SetAt(args, tpl.Pos, val)
 	end
-	if tpl.Enemy and type(enemy) == "table" then AA.SetAt(args, tpl.Enemy, tpl.EnemyType == "model" and enemy.Model or enemy.Id) end
+	if tpl.Enemy and type(enemy) == "table" then AA.SetAt(args, tpl.Enemy, tpl.EnemyType == "model" and enemy.Model or sameType(tpl.Enemy, enemy.Id)) end
 	if tpl.Time and AA.CLOCKS[tpl.Clock] then
 		local okC, now = pcall(AA.CLOCKS[tpl.Clock])
 		if okC then AA.SetAt(args, tpl.Time, now) end
@@ -6829,8 +6876,13 @@ function AA.Fire(tpl, owner, ab, pos, enemy)
 	local res = table.pack(pcall(fn, remote, table.unpack(args, 1, args.n)))
 	AR.Own = nil
 	if not res[1] then return false, tostring(res[2]) end
-	if tpl.Method == "InvokeServer" and res[2] == false then return false, "the game said no" end
 	AA.LastArgs = args
+	if tpl.Method == "InvokeServer" then
+		local r1, r2 = res[2], res[3]
+		AA.LastReply = tostring(r1) .. (res.n > 2 and (", " .. tostring(r2)) or "")
+		if r1 == false then return false, "the game said no" .. (r2 ~= nil and (" (" .. tostring(r2) .. ")") or "") end
+		return true, nil, r1 == true or type(r1) == "table"
+	end
 	return true
 end
 -- one refresh of one aimed ability: fire it at the best spot when it's ready
@@ -6843,7 +6895,7 @@ function AA.StepGroup(g)
 	if gap and last and os.clock() - last < gap then return end
 	for i, ab in ipairs(g.Items) do
 		local owner = g.Owners[i]
-		if owner and not AB.Busy[ab] and AB.Ready(ab) then
+		if owner and not AB.Busy[ab] and AB.Ready(ab) and os.clock() >= (AA.NextAt[ab] or 0) then
 			local okA, afford = pcall(function() return ab:CanAfford() end)
 			if okA and afford then
 				local pos, extra = AA.Pick(g, tpl, owner, ab)
@@ -6855,9 +6907,13 @@ function AA.StepGroup(g)
 				AB.Busy[ab] = true
 				AB.ChainLast[g.Key] = os.clock()
 				task.spawn(function()
-					local ok, why = AA.Fire(tpl, owner, ab, pos, extra)
+					local ok, why, sure = AA.Fire(tpl, owner, ab, pos, extra)
 					task.wait(1.5)
-					if ok and (AB.Cooldown(ab) > 0 or not AB.Ready(ab)) then
+					if ok and (sure or AB.Cooldown(ab) > 0 or not AB.Ready(ab)) then
+						-- a call Eleven sends itself doesn't always start the cooldown the game shows you: wait it out
+						-- anyway, or the next shot goes out while the server still has it cooling down and is refused
+						local cd = math.max(AB.Cooldown(ab), tpl.Cd or 0, AB.FullCooldown(g))
+						AA.NextAt[ab] = os.clock() + math.max(cd - 1.5, 1)
 						AA.Fails[g.Key] = 0
 						AA.Shots += 1
 						AB.Used += 1
@@ -12439,6 +12495,9 @@ function App.Report()
 						AA.ModeOf(k, tpl.Kind) or "-", AA.Broken[k] and ("  stopped: " .. AA.Broken[k]) or ""))
 				end
 			end
+		end
+		if AA.LastErr or AA.LastReply then
+			table.insert(out, "  last: " .. tostring(AA.LastErr or "ok") .. "  game replied: " .. tostring(AA.LastReply or "-"))
 		end
 	end
 	table.insert(out, string.format("AUTO SKIP  on=%s  mode=%s  waves=%s  votes=%d  vote=%s  (%s)", tostring(Cfg.AutoSkip), tostring(Cfg.SkipMode), Cfg.SkipWaves ~= "" and Cfg.SkipWaves or "-", VS.Votes, vsFrom, tostring(VS.Why)))

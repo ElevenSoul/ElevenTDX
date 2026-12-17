@@ -59,6 +59,19 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
 
+### 1.15.1
+Fixes aimed abilities (Goo Gunner, airstrikes) that the game refused after you taught them. Not tested in a live match yet.
+
+**Fixed**
+- The tower's hash is sent the way the game sent it when you taught the ability. Eleven sent it as text (`"123"` instead of `123`), so the server didn't recognise the tower and refused every shot.
+- Abilities aimed at the path or the ground now aim at the ground under the enemies, like a real click. Before, they aimed at the middle of an enemy's model, in the air.
+- When the game doesn't say a tower's range, Eleven keeps to enemies a little further away than where you aimed when you taught it. Before, it could aim at enemies anywhere on the map. The middle of a group is never aimed outside the range.
+- After a shot goes through, Eleven waits for the whole cooldown before the next one, even when the game doesn't show the cooldown. Before, a second shot could be sent while the ability was still cooling down, the game refused it, and Eleven stopped aiming.
+- When the game answers yes to a shot, the shot counts as done, even if no cooldown shows up.
+- When the game refuses a shot, the message says why if the game gave a reason. Copy report shows the game's last answer on the AIMED line.
+
+Teach your aimed abilities again after updating, so Eleven also saves their cooldown and how far you aimed.
+
 ### 1.15.0
 Recordings become guides, and automatic replay is gone. TDX looks for macros, so Eleven no longer plays your matches back for you. What you record becomes a guide you follow yourself. Tested in a test copy of TDX, not in a live match yet.
 

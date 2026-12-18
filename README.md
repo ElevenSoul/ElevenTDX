@@ -1,6 +1,6 @@
 # Eleven
 
-A HUD for Tower Defense X: your towers with live stats, auto-replace for towers that die, automatic abilities, auto skip, an upgrade queue, a macro recorder that turns your matches into guides, and guides that walk you through a strat, all in a slim panel docked to the side of your screen.
+A HUD for Tower Defense X: your towers with live stats, auto-replace for towers that die, automatic abilities, auto skip, an upgrade queue, a macro recorder that turns your matches into guides, and guides that walk you through a strat, all in one window, with an overlay on the game screen you can arrange yourself.
 
 ## Load it
 
@@ -10,44 +10,51 @@ Run this in your executor while in TDX:
 loadstring(game:HttpGet("https://raw.githubusercontent.com/ElevenSoul/ElevenTDX/main/Eleven.lua"))()
 ```
 
-Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in any other game it doesn't load and only shows a notification saying why. In the lobby it shows the panel with your guides, macros, profiles and settings. It starts by itself when you join a match, and again in every match after that, even if your executor's auto-execute doesn't run after a teleport. If you'd rather it waits for a match, switch off **Run in the lobby** in Settings → Panel and it only shows a notice there. It always loads the newest version. Right after an update, GitHub can serve the old copy for a few minutes. Press **RightShift** to show or hide Eleven and **End** to unload it. Your settings are saved in `Eleven.json` in your executor's workspace folder, so updates don't reset them. Extra profiles are saved in `Eleven/profiles.json` and `Eleven/profiles/`.
+Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in any other game it doesn't load and only shows a notification saying why. In the lobby it shows the window with your guides, macros, profiles and settings. It starts by itself when you join a match, and again in every match after that, even if your executor's auto-execute doesn't run after a teleport. If you'd rather it waits for a match, switch off **Run in the lobby** in Settings → General and it only shows a notice there. It always loads the newest version. Right after an update, GitHub can serve the old copy for a few minutes. Press **RightShift** to show or hide the window and **End** to quit Eleven (both keys can be changed in Settings → General). Your settings are saved in `Eleven.json` in your executor's workspace folder, so updates don't reset them. Extra profiles are saved in `Eleven/profiles.json` and `Eleven/profiles/`.
 
-## The panel
+## The window
 
-Eleven works like a notebook on the right edge of the screen (or the left, in Settings → Panel). It never covers the middle of the screen.
+A short loading screen shows what Eleven is doing while it starts, then the window opens. Drag its top edge to move it, and use the buttons on the right to hide it, make it bigger or quit. The search box finds any page or setting. Press your name at the bottom left for your profiles.
 
-- **The tabs**: each section is a tab sticking out of the screen edge, with its own colour on its side: Home, Towers, Replace, Abilities, Queue, Guides, Macro, Match, Profiles and Settings. Point at one for its name. Click one and the **sheet** slides out with that section; the tabs ride along on its edge, and the open one joins the sheet like a divider. Click the open tab again to put the sheet away. A badge on a tab shows what's going on in it: your tower count, the towers waiting to be replaced, a green dot while something runs, **REC** while you record.
-- **The sheet** is only as tall as what's in it. At its top, in a match: wave, cash and base health, and a switch each for auto-replace, auto-ability and auto skip. Green is on, amber is busy, grey is off. Click one to switch it; right-click it to open its section.
-- **The bookmark** above the tabs shows **11**, the wave and a line for your base health. Press it to tuck everything away, tabs and sheet included: only the bookmark stays at the screen edge. Press it again and Eleven comes back as you left it.
-- **Next to the tabs**: notifications at the top, and the guide you're following at the bottom. While you teach an aimed ability or pick a tower, a strip at the top says what to do and has **Cancel**; the sheet moves out of the way and comes back when you're done.
-- **Esc** closes a pick, then the camera, then an open tower, then the sheet.
+- **Home**: wave, cash, base health and your towers at a glance, a switch for each automation with what it's doing, recent activity, and shortcuts.
+- **Towers**: your towers as cards with level, health and stats. Sort by hash, name, level or stats, and search by name or `#hash`. Click one to open it on the right: buy its next level on each path with the game's own price, use its abilities, queue the levels you want, switch auto-replace for that kind of tower, put the camera on it, copy its hash, and see its details. There's no sell button, on purpose.
+- **Automation**
+  - **Replace**: auto-replace, re-upgrading, replacing sold towers, this match's numbers, what's waiting and why, and your loadout with which towers it may place.
+  - **Abilities**: auto-ability, chaining, and every ability your towers have. Abilities you aim (Goo Gunner, airstrikes) are taught once here, then aimed for you.
+  - **Upgrades**: the upgrade queue. Eleven buys the levels you queued as soon as you can afford them.
+  - **Skip**: votes to skip waves for you, on every wave or only the ones you list.
+- **Strategy**
+  - **Guides**: strats you play yourself. Each guide has the loadout it needs and its steps, and **Begin** shows the step to do now in a small card on your screen.
+  - **Macro** (beta): record a match (every place, upgrade and sell, with its wave and cash), or switch on **Record every match**. **Stop** turns the recording into a guide. Eleven never plays a macro back for you. Share macros as a code. The map is found by itself, or you name it once.
+- **Match**: cash goals, where wave and base health are read from, **Go to lobby**, and everyone in your server with their loadout.
+- **Settings**: accent colour, sizes, animated background, **Reduce motion**, keys, what happens when Eleven starts, troubleshooting, the overlay, profiles (each keeps its own settings and notes), and what your executor supports with **Copy report**.
 
-The sections:
+In the lobby there's only Strategy and Settings. **Esc** closes one thing at a time: a pick, then the camera, then an open tower, then the window.
 
-- **Home**: wave, cash, base health and your towers at a glance, your automation with what it's doing, recent activity, and whether Eleven found the game's tower list and remotes.
-- **Towers**: your towers with level, health and stats. Sort by hash, name, level or stats, and search by name or `#hash`. Click one to open it: buy its next level on each path with the game's own price, use its abilities, queue the levels you want, switch auto-replace for that kind of tower, put the camera on it, copy its hash, and see its details. There's no sell button, on purpose.
-- **Replace**: auto-replace, re-upgrading, replacing sold towers, this match's numbers, what's waiting and why, and your loadout with which towers it may place.
-- **Abilities**: auto-ability, chaining, and every ability your towers have. Abilities you aim (Goo Gunner, airstrikes) are taught once here, then aimed for you.
-- **Queue**: the upgrade queue. Eleven buys the levels you queued as soon as you can afford them.
-- **Guides**: strats you play yourself. Each guide has the loadout it needs and its steps, and **Begin** shows the step to do now next to the panel.
-- **Macro** (beta): record a match (every place, upgrade and sell, with its wave and cash), or switch on **Record every match**. **Stop** turns the recording into a guide. Eleven never plays a macro back for you. Share macros as a code. The map is found by itself, or you name it once.
-- **Match**: auto skip, cash goals, everyone in your server with their loadout, where wave and base health are read from, and **Go to lobby**.
-- **Profiles**: each profile keeps its own settings and notes.
-- **Settings**: the panel's side and size, accent colour, tower pictures, notifications, tags and outlines, keys, troubleshooting (with **Copy report**), what your executor supports, and reset.
+## The overlay
 
-In the lobby the tabs are Guides, Macro, Profiles and Settings.
+These stay on your screen while you play, with the window open or closed:
+
+- **Top bar**: wave, cash, base health and tower count, with a switch each for auto-replace, auto-ability and auto skip. The mark on the left opens the window, the gear opens **Edit layout**.
+- **Tower rail**: your towers with their level and whether their ability is ready.
+- **Next upgrade**: what the upgrade queue buys next.
+- **Cash goal**: how close you are to the next one.
+- **Guide**: the step to do now, and what comes after it.
+- **Notifications**, and a **floating button** that opens the window while it's hidden (drag it anywhere).
+
+**Edit layout** (the gear, Home, or Settings → Overlay) puts a box around each one. Drag a box to move it, drag its corner dot to resize it, or hide it. Boxes line up with the screen edges and each other. **Minimal**, **Standard** and **Everything** put them all back in place.
 
 ## Icons
 
-The icons in the panel (the tabs, the switches, notifications, close and search) are Eleven's own, drawn as SVGs in [`icons/src`](icons/src) and packed into one picture, [`icons/sheet.png`](icons/sheet.png): 4 rows of 4 white icons of 64 px, recoloured in the game. The sheet travels inside `Eleven.lua` (as base64), so nothing is downloaded: Eleven writes it into `Eleven/ui/` in your executor's workspace and shows it from there. If your executor can't show pictures from its workspace, simpler icons drawn from shapes stand in, and **Copy report** says why on its `ICONS` line.
+The icons in the window and the overlay are Eleven's own, drawn as SVGs in [`icons/src`](icons/src) and packed into one picture, [`icons/sheet.png`](icons/sheet.png): 4 rows of 4 white icons of 64 px, recoloured in the game. The sheet travels inside `Eleven.lua` (as base64), so nothing is downloaded: Eleven writes it into `Eleven/ui/` in your executor's workspace and shows it from there. If your executor can't show pictures from its workspace, simpler icons drawn from shapes stand in, and **Copy report** says why on its `ICONS` line.
 
 To change an icon, edit its SVG, render the sheet again in the same order (home, towers, replace, abilities, queue, guides, macro, match, profiles, settings, skip, close, check, alert, info, search), run `python icons/embed.py` to put it into `Eleven.lua`, and bump `App.ICON_FILE`.
 
 ## On your towers
 
-Each of your towers gets a **name tag**: a round pill over the tower that points down at it. On its left is a disc in the tower's hash colour with its initials, and the ring around the disc is its health (green, amber, red). Next to it are the tower's name and level, with its hash under them. Tags keep their size next to the tower: zoom out and they get smaller with it. Each one also gets an **outline** in the same colour that traces the tower without filling it in. The tower you open or point at in the panel gets a soft fill and a white edge, and its tag gets a ring in the tower's colour.
+Each of your towers gets a **name tag**: a round pill over the tower that points down at it. On its left is a disc in the tower's hash colour with its initials, and the ring around the disc is its health (green, amber, red). Next to it are the tower's name and level, with its hash under them. Tags keep their size next to the tower: zoom out and they get smaller with it. Each one also gets an **outline** in the same colour that traces the tower without filling it in. The tower you open or point at in the window gets a soft fill and a white edge, and its tag gets a ring in the tower's colour.
 
-Both show while the sheet is open. Switch on **Tags always** and **Outlines always** in Settings → On your towers to keep them up all the time, even with the panel closed or tucked away. Roblox draws 31 outlines at most, so with more towers than that the nearest ones get them.
+Both show while the window is open. Switch on **Tags always** and **Outlines always** in Settings → Overlay to keep them up all the time. Roblox draws 31 outlines at most, so with more towers than that the nearest ones get them.
 
 ## Changelog
 
@@ -56,6 +63,30 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 2.0.0
+A new look for all of Eleven. The features underneath are the same ones as before.
+
+**New**
+- **A window** in place of the side panel: a sidebar with six pages (Home, Towers, Automation, Strategy, Match, Settings), tabs inside them, a search box, tooltips and an animated background (stars, snow, bubbles or off). Drag it anywhere, make it bigger, or pick a size.
+- **The overlay is back**: top bar, tower rail, next upgrade, cash goal, guide and notifications on the game screen. **Edit layout** lets you move, resize and hide each one, with three presets.
+- **A floating button** opens the window while it's hidden.
+- **A loading screen** that shows each step of starting up and how long it really took.
+- **Six accent colours**: Lavender, Neon, Cyan, Mint, Rose, and RGB, which cycles through every colour.
+- **Reduce motion** in Settings → General: no sliding, spinning or shining, and no loading screen.
+- **Open the window** in Settings → General: switch it off and only the overlay shows when Eleven starts.
+
+**Changed**
+- Replace, Abilities, Queue and auto skip are tabs on **Automation**. Guides and Macro are tabs on **Strategy**. Profiles are in **Settings**.
+- Your settings, profiles, guides and macros carry over. The old Iris, Ocean and Sunset accents become Lavender, Cyan and Rose.
+
+**Removed**
+- The side panel with its notebook tabs and bookmark, and the settings for its side.
+
+**Fixed**
+- **Auto-replace**: a tower that died within a moment of an upgrade came back one level short.
+
+Tested against a stand-in for the game (every page and button, auto-replace, abilities, the queue, skip, macros, guides, picking towers, Edit layout, the lobby, small and large screens, and executors with few features). Not tested in a live match yet.
 
 ### 1.19.1
 **Fixed**

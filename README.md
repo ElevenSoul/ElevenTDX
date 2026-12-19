@@ -10,39 +10,43 @@ Run this in your executor while in TDX:
 loadstring(game:HttpGet("https://raw.githubusercontent.com/ElevenSoul/ElevenTDX/main/Eleven.lua"))()
 ```
 
-Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in any other game it doesn't load and only shows a notification saying why. In the lobby it shows the window with your guides, macros, profiles and settings. It starts by itself when you join a match, and again in every match after that, even if your executor's auto-execute doesn't run after a teleport. If you'd rather it waits for a match, switch off **Run in the lobby** in Settings → General and it only shows a notice there. It always loads the newest version. Right after an update, GitHub can serve the old copy for a few minutes. Press **RightShift** to show or hide the window and **End** to quit Eleven (both keys can be changed in Settings → General). Your settings are saved in `Eleven.json` in your executor's workspace folder, so updates don't reset them. Extra profiles are saved in `Eleven/profiles.json` and `Eleven/profiles/`.
+Run it in the TDX lobby or in a match. Eleven only runs in Tower Defense X: in any other game it doesn't load and only shows a notification saying why. In the lobby it shows the window with your guides, macros, profiles and settings. It starts by itself when you join a match, and again in every match after that, even if your executor's auto-execute doesn't run after a teleport. If you'd rather it waits for a match, switch off **Run in the lobby** in Settings → General and it only shows a notice there. It always loads the newest version. Right after an update, GitHub can serve the old copy for a few minutes. Press **RightShift** to show or hide the window and **End** to quit Eleven. Both can be changed in Settings → General, where you can also give auto-replace, auto-ability, auto skip, the upgrade queue and the whole overlay a key of their own. Your settings are saved in `Eleven.json` in your executor's workspace folder, so updates don't reset them. Extra profiles are saved in `Eleven/profiles.json` and `Eleven/profiles/`.
 
 ## The window
 
-A short loading screen shows what Eleven is doing while it starts, then the window opens. Drag its top edge to move it, and use the buttons on the right to hide it, make it bigger or quit. The search box finds any page or setting. Press your name at the bottom left for your profiles.
+A short loading screen shows what Eleven is doing while it starts (**Skip** goes straight to the window), then the window opens. Drag its top edge to move it, double-click there to make it bigger or smaller, and use the buttons on the right to hide it, make it bigger or quit. Press your name at the bottom left for your profiles.
+
+**Ctrl+F** or the search box finds any page, setting or tower. Pick a result with **↑** **↓** and **Enter** or click it, and Eleven scrolls to that setting and lights it up.
+
+Clearing the upgrade queue, a cash goal or the activity list shows a notification with **Undo** for a few seconds.
 
 - **Home**: wave, cash, base health and your towers at a glance, a switch for each automation with what it's doing, recent activity, and shortcuts.
-- **Towers**: your towers as cards with level, health and stats. Sort by hash, name, level or stats, and search by name or `#hash`. Click one to open it on the right: buy its next level on each path with the game's own price, use its abilities, queue the levels you want, switch auto-replace for that kind of tower, put the camera on it, copy its hash, and see its details. There's no sell button, on purpose.
+- **Towers**: your towers as cards with level, health and stats. Sort by hash, name, level or stats, and search by name or `#hash`. Click one to open it on the right: buy its next level on each path with the game's own price, use its abilities, queue the levels you want, switch auto-replace for that kind of tower, put the camera on it, copy its hash, and see its details. Right-click a card to put the camera on that tower, and again to go back. There's no sell button, on purpose.
 - **Automation**
   - **Replace**: auto-replace, re-upgrading, replacing sold towers, this match's numbers, what's waiting and why, and your loadout with which towers it may place.
   - **Abilities**: auto-ability, chaining, and every ability your towers have. Abilities you aim (Goo Gunner, airstrikes) are taught once here, then aimed for you.
   - **Upgrades**: the upgrade queue. Eleven buys the levels you queued as soon as you can afford them.
   - **Skip**: votes to skip waves for you, on every wave or only the ones you list.
 - **Strategy**
-  - **Guides**: strats you play yourself. Each guide has the loadout it needs and its steps, and **Begin** shows the step to do now in a small card on your screen.
+  - **Guides**: strats you play yourself. Each guide has the loadout it needs and its steps, and **Begin** shows the step to do now in a small card on your screen. Switch on **Buy a guide's upgrades for me** and Eleven buys the upgrade steps itself while you place the towers.
   - **Macro** (beta): record a match (every place, upgrade and sell, with its wave and cash), or switch on **Record every match**. **Stop** turns the recording into a guide. Eleven never plays a macro back for you. Share macros as a code. The map is found by itself, or you name it once.
 - **Match**: cash goals, where wave and base health are read from, **Go to lobby**, and everyone in your server with their loadout.
 - **Settings**: accent colour, sizes, animated background, **Reduce motion**, keys, what happens when Eleven starts, troubleshooting, the overlay, profiles (each keeps its own settings and notes), and what your executor supports with **Copy report**.
 
-In the lobby there's only Strategy and Settings. **Esc** closes one thing at a time: a pick, then the camera, then an open tower, then the window.
+In the lobby there's only Strategy and Settings. **Esc** closes one thing at a time: a pick, then the camera, then an open tower, then the window. While you're typing it only leaves the text box.
 
 ## The overlay
 
 These stay on your screen while you play, with the window open or closed:
 
 - **Top bar**: wave, cash, base health and tower count, with a switch each for auto-replace, auto-ability and auto skip. The mark on the left opens the window, the gear opens **Edit layout**.
-- **Tower rail**: your towers with their level and whether their ability is ready.
+- **Tower rail**: your towers with their level and whether their ability is ready. Point at one to light it up on the map, right-click it to put the camera on it.
 - **Next upgrade**: what the upgrade queue buys next.
 - **Cash goal**: how close you are to the next one.
-- **Guide**: the step to do now, and what comes after it.
+- **Guide**: the step to do now, and what comes after it, with the switch that buys its upgrades for you.
 - **Notifications**, and a **floating button** that opens the window while it's hidden (drag it anywhere).
 
-**Edit layout** (the gear, Home, or Settings → Overlay) puts a box around each one. Drag a box to move it, drag its corner dot to resize it, or hide it. Boxes line up with the screen edges and each other. **Minimal**, **Standard** and **Everything** put them all back in place.
+**Edit layout** (the gear, Home, or Settings → Overlay) puts a box around each one. Drag a box to move it, drag its corner dot to resize it, or hide it. Boxes line up with the screen edges and each other. **Undo** or **Ctrl+Z** takes back the last change. **Minimal**, **Standard** and **Everything** put them all back in place.
 
 ## Icons
 
@@ -63,6 +67,46 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 2.1.0
+Polish, less clicking around, guides that buy their own upgrades, and auto-replace that brings back every level.
+
+**New**
+- **Guides can buy their own upgrades.** Switch on **Buy the upgrades for me** on the guide card (or on Strategy → Guides) and Eleven buys steps like `upgrade 4 3-x oil derrick`, and the level in `place 4 2-x oil derrick` once all four stand. It's off until you switch it on.
+  - You still place, sell, use abilities and press Next on notes yourself. Only the step you're on is bought, one level at a time, and never above the level it asks for.
+  - It waits for the step's wave if the step has one, and for cash. Auto-replace and your own upgrade queue go first. The card says what it's waiting for.
+  - If the game keeps refusing a tower's upgrade, it tries the next tower, then asks you to do that one yourself.
+- **Search takes you to the setting itself.** It scrolls there and lights it up, instead of only opening the page. The best matches come first, your towers are in it too, and **Ctrl+F**, **↑** **↓** and **Enter** do it all from the keyboard.
+- **Keys** for auto-replace, auto-ability, auto skip, the upgrade queue, and hiding the overlay, in Settings → General → Keyboard. They start out empty. Backspace takes a key off again, and a key that's already used is refused.
+- **Undo** after you clear the upgrade queue or take a tower off it, remove a cash goal, clear the activity list, or take a tower out of a guide's loadout. **Edit layout** has Undo as well (or **Ctrl+Z**).
+- **Point at a tower in the rail** to light it up on the map. **Right-click** a tower in the rail or on the Towers page to put the camera on it, and again to go back.
+- **To top** in the upgrade queue, and a mark on the cards of towers that are in it.
+- **Skip** on the loading screen, and double-click the window's top edge to make it bigger or smaller.
+- **New in this version** on Home after an update, until you press **Got it**. It stays in Settings → About.
+
+**Changed**
+- Every card has its own icon instead of repeating its page's.
+- The activity list on Home scrolls through everything it has kept, and pointing at a line that's cut off shows all of it.
+- The same notification twice counts up (×2) instead of stacking, and pointing at one keeps it on screen.
+- An upgrade you can't afford yet says how much you're short.
+- Tooltips wrap long text and stay on the screen. The tower rail's title sits on its own plate, so it's readable on bright maps.
+- **Clear** on auto-replace's waiting list asks for a second press. Lists with nothing in them no longer show Clear.
+- A tower in the upgrade queue that dies keeps its place, and the queue carries on with its replacement. Before, it was taken off the queue.
+- Copy report lists every tower auto-replace put back, with the level it has and the level it should have.
+
+**Fixed**
+- **Auto-replace missed upgrades:**
+  - When two towers of the same kind died close together, or one died right after an upgrade, both re-upgrades could go to the same replacement and the other one stayed at its base level.
+  - A tower that died within a few seconds of its last upgrade could be counted as dead twice, which placed an extra tower.
+  - A re-upgrade gave up for good if the new tower was off the game's list for a moment, if the game refused a few times in a row, or if you switched auto-replace off and on. It now carries on, and looks again every so often until the tower is back at its level.
+  - If the game refuses one path, the other path is bought first instead of nothing.
+- **Wave:** pointing at a tower upgrade that says "more cash per wave: 800" could make Eleven think it was wave 800. Guides made from recordings with such a wave in them leave that number out.
+- A guide with `upgrade 2 3-x farm` and later `upgrade 4 3-x farm` waited for six farms and never moved on.
+- Buying one path said "Buying…" on both.
+- Esc while typing could close the tower you had open. It now only leaves the text box.
+- The search results let the page behind them show through.
+
+Tested against a stand-in for the game (every page and button, and everything listed here). Not tested in a live match yet.
 
 ### 2.0.0
 A new look for all of Eleven. The features underneath are the same ones as before.

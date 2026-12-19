@@ -24,7 +24,7 @@
 	           Settings > General > Keyboard has more keys you can set
 ]]
 
-local VERSION = "2.1.0"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
+local VERSION = "2.1.1"   -- bump on every release (major.minor.patch[-alpha|-beta]) and note it in the README changelog
 local G = (typeof(getgenv) == "function" and getgenv()) or _G
 -- one copy at a time: auto-execute and the copy queued for a teleport can both start Eleven in the same server.
 -- The second one to arrive while the first is still starting leaves it alone
@@ -2053,7 +2053,7 @@ AR.Gone = setmetatable({}, { __mode = "k" })     -- [Model] = towers already jud
 AR.LastLv = {}    -- [tostring(hash)] = the level last seen: an upgrade swaps the model, and the old model's record can be the one judged dead
 AR.Targets = {}   -- [tostring(hash)] = what a replacement has to get back to ({ Target, THist, ... }): an upgrade swaps the model, the hash stays
 AR.Dead = {}      -- [tostring(hash)] = when it was judged gone: an upgrade leaves old models behind, and each one would count the same death again
-AR.Spots = {}     -- [tostring(hash)] = how and where you placed it, for the model an upgrade swaps in
+AR.Spots = {}     -- [tostring(hash)] = how, where and when (At) you placed it, for the model an upgrade swaps in
 AR.Judging = {}   -- [info] = towers that just left, not judged yet
 AR.Ours = setmetatable({}, { __mode = "k" })     -- [Model] = towers Eleven placed as replacements (claimed by exactly one dead tower)
 AR.Placing = nil                                 -- the queue entry being placed right now (one at a time)
@@ -2640,7 +2640,8 @@ function UQ.Loop()
 			end
 			wait = w or wait
 		else
-			GD.Auto.Why, GD.Auto.Warn = "your upgrade queue goes first", nil
+			local okD, due = pcall(GD.UpDue)
+			GD.Auto.Why, GD.Auto.Warn = okD and due and "your upgrade queue goes first" or nil, nil
 		end
 		task.wait(type(wait) == "number" and wait or 0.5)
 	end
@@ -3791,10 +3792,81 @@ function GD.Mine()
 	end
 	return out
 end
--- how far step i is, judging by your towers: done?, have, need (for the window: "2 of 4 placed")
-function GD.Status(g, i, mine)
+-- what the guide's towers of one kind should look like after step i. One entry per tower: the levels it can be at (more
+-- than one for "2-x/x-2"). A step you skipped with Next counts for nothing
+function GD.PlanAt(t, spec)
+	for _, lv in ipairs(t) do if not GD.Meets(lv, spec) then return false end end
+	return true
+end
+function GD.Plan(g, i, key)
+	local R, list, placed = GD.Run, {}, false
+	local skipped = R and R.G == g and R.Skipped or {}
+	local function lift(t, spec)
+		local out, seen = {}, {}
+		for _, lv in ipairs(t) do
+			for _, alt in ipairs(GD.Meets(lv, spec) and { lv } or spec) do
+				local new = { math.max(lv[1], alt[1] or 0), math.max(lv[2], alt[2] or 0) }
+				local id = new[1] .. "-" .. new[2]
+				if not seen[id] then
+					seen[id] = true
+					table.insert(out, new)
+				end
+			end
+		end
+		return out
+	end
+	-- the entry that's lowest by a score
+	local function lowest(score)
+		local best, low
+		for n, t in ipairs(list) do
+			local v = score(t)
+			if v and (not low or v < low) then best, low = n, v end
+		end
+		return best
+	end
+	for j = 1, i do
+		local x = g.Steps[j]
+		if x.Tower and GD.Key(x.Tower) == key then
+			local n, spec = x.Count or 1, not skipped[j] and x.Spec or nil
+			if x.K == "place" then
+				placed = true
+				for _ = 1, n do table.insert(list, spec and lift({ { 0, 0 } }, spec) or { { 0, 0 } }) end
+			elseif x.K == "sell" then
+				-- nobody says which one you sold: most likely the lowest
+				for _ = 1, x.All and #list or math.min(n, #list) do
+					table.remove(list, lowest(function(t) return t[1][1] + t[1][2] end))
+				end
+			elseif x.K == "upgrade" and spec then
+				local open = 0
+				for _, t in ipairs(list) do if not GD.PlanAt(t, spec) then open += 1 end end
+				if x.All then n = open end
+				-- a guide that upgrades towers it never placed means ones you already had
+				for _ = 1, n - (placed and #list or open) do table.insert(list, { { 0, 0 } }) end
+				for _ = 1, n do
+					local at = lowest(function(t)
+						if GD.PlanAt(t, spec) then return nil end
+						local low
+						for _, lv in ipairs(t) do
+							for _, alt in ipairs(spec) do
+								local miss, extra = GD.Missing(lv, alt, 3)
+								local v = miss and miss * 100 + extra or 1e6
+								if not low or v < low then low = v end
+							end
+						end
+						return low
+					end)
+					if not at then break end
+					list[at] = lift(list[at], spec)
+				end
+			end
+		end
+	end
+	return list
+end
+-- the numbers behind step i: how many of its tower you have and should have after it, and how many are at its level
+-- and should be (the last two only for a step with a level)
+function GD.Counts(g, i, mine)
 	local s = g.Steps[i]
-	if not s or not s.Tower or (s.K ~= "place" and s.K ~= "upgrade" and s.K ~= "sell") then return false end
 	local k = GD.Key(s.Tower)
 	local have = mine[k] or { Count = 0, Levels = {} }
 	-- how many of this tower you should have after this step
@@ -3806,24 +3878,27 @@ function GD.Status(g, i, mine)
 			elseif x.K == "sell" then want = x.All and 0 or math.max(0, want - (x.Count or 1)) end
 		end
 	end
-	if s.K == "sell" then return have.Count <= want, have.Count, want end
-	if s.K == "place" and have.Count < want then return false, have.Count, want, "placed" end
-	if not s.Spec then return s.K == "place", have.Count, want, "placed" end
-	-- at the level: as many as this step and the ones before it at the same level ask for
+	if not s.Spec then return have.Count, want end
+	-- at the level: every tower the guide has at that level or above it by then. After "place 2 3-x farm", the step
+	-- "place 2 1-x farm" wants four at 1-x, or the two new ones would never get theirs
 	local need = 0
 	if s.All then
 		need = math.max(1, have.Count)
 	else
-		local key = GD.SpecText(s.Spec)
-		for j = 1, i do
-			local x = g.Steps[j]
-			if (x.K == "place" or x.K == "upgrade") and x.Spec and x.Tower and GD.Key(x.Tower) == k and GD.SpecText(x.Spec) == key then need += x.Count or 1 end
-		end
+		for _, t in ipairs(GD.Plan(g, i, k)) do if GD.PlanAt(t, s.Spec) then need += 1 end end
 	end
-	-- (never more than the guide has placed by then)
-	if not s.All and want > 0 then need = math.min(need, math.max(want, s.Count or 1)) end
 	local n = 0
 	for _, lv in ipairs(have.Levels) do if GD.Meets(lv, s.Spec) then n += 1 end end
+	return have.Count, want, n, need
+end
+-- how far step i is, judging by your towers: done?, have, need (for the window: "2 of 4 placed")
+function GD.Status(g, i, mine)
+	local s = g.Steps[i]
+	if not s or not s.Tower or (s.K ~= "place" and s.K ~= "upgrade" and s.K ~= "sell") then return false end
+	local have, want, n, need = GD.Counts(g, i, mine)
+	if s.K == "sell" then return have <= want, have, want end
+	if s.K == "place" and have < want then return false, have, want, "placed" end
+	if not s.Spec then return s.K == "place", have, want, "placed" end
 	return n >= need, n, need, "at " .. GD.SpecText(s.Spec)
 end
 -- is step i done? (abilities and notes never are by themselves: you press Next)
@@ -3833,7 +3908,7 @@ end
 -- start following a guide. In the lobby it shows your loadout, and carries on in your next match
 function GD.Begin(g, at)
 	if not g or #g.Steps == 0 then return false, "this guide has no steps yet" end
-	GD.Run = { G = g, I = math.clamp(at or 1, 1, #g.Steps + 1), Manual = {}, Started = os.clock() }
+	GD.Run = { G = g, I = math.clamp(at or 1, 1, #g.Steps + 1), Manual = {}, Skipped = {}, Started = os.clock() }
 	GD.SaveRun()
 	Con.Log("INFO", "guide: " .. g.Name .. " (" .. #g.Steps .. " steps)")
 	return true
@@ -3864,7 +3939,11 @@ end
 function GD.Next()
 	local R = GD.Run
 	if not R then return end
-	if R.I <= #R.G.Steps then R.Manual[R.I] = true R.I += 1 end
+	if R.I <= #R.G.Steps then
+		local okD, done = pcall(GD.Done, R.G, R.I, GD.Mine())
+		R.Manual[R.I], R.Skipped[R.I] = true, okD and not done or nil
+		R.I += 1
+	end
 	R.Hold = nil
 	R.Rev = (R.Rev or 0) + 1
 	GD.SaveRun()
@@ -3873,7 +3952,7 @@ function GD.Back()
 	local R = GD.Run
 	if not R or R.I <= 1 then return end
 	R.I -= 1
-	R.Manual[R.I] = nil
+	R.Manual[R.I], R.Skipped[R.I] = nil, nil
 	R.Hold = R.I   -- stay on it even if it looks done, until Next
 	R.Rev = (R.Rev or 0) + 1
 	GD.SaveRun()
@@ -3898,8 +3977,9 @@ function GD.Step()
 end
 -- UPGRADES BOUGHT FOR YOU  (off until you switch it on)
 -- While you follow a guide, the step you're on can buy its own levels: "upgrade 4 3-x oil derrick", or the 2-x in
--- "place 4 2-x oil derrick" once all four stand. One level at a time, from UQ.Loop, so nothing else is ever bought in the
--- same moment. Auto-replace and your own upgrade queue go first. Placing, selling, abilities and notes stay yours.
+-- "place 4 2-x oil derrick", each tower as soon as you placed it. One level at a time, from UQ.Loop, so nothing else is
+-- ever bought in the same moment. Auto-replace and your own upgrade queue go first. Placing, selling, abilities and notes
+-- stay yours.
 GD.Auto = { Bought = 0, Tries = {}, Bad = {} }   -- Why: what it's waiting for, shown on the guide card
 -- how far a tower is from one way of meeting a level: levels missing, and levels it has that weren't asked for.
 -- nil when the game can't do it: only one path goes past the lock level
@@ -3914,9 +3994,21 @@ function GD.Missing(lv, alt, lock)
 	return miss, extra
 end
 -- the tower to upgrade next for a step, and the path: the one that's closest to the level, then the one with the
--- fewest levels on the other path (two 2-x Snipers stay 2-x when the step wants two x-2). Or nil + why not
-function GD.UpPick(s, bad)
-	local key, best, path, bm, bx = GD.Key(s.Tower), nil, nil, nil, nil
+-- fewest levels on the other path (two 2-x Snipers stay 2-x when the step wants two x-2). Or nil + why not.
+-- A place step means the towers you place for it: ones an earlier step already has at their level come last, and
+-- of two that are the same, the newest goes first
+function GD.UpPick(g, i, bad)
+	local s = g.Steps[i]
+	local key, best, path, bo = GD.Key(s.Tower), nil, nil, nil
+	local placing, earlier = s.K == "place", {}
+	for j = 1, i - 1 do
+		local x = g.Steps[j]
+		if placing and x.Spec and x.Tower and GD.Key(x.Tower) == key and (x.K == "place" or x.K == "upgrade") then table.insert(earlier, x.Spec) end
+	end
+	local function before(a, b)
+		for n = 1, #a do if a[n] ~= b[n] then return a[n] < b[n] end end
+		return false
+	end
 	local seen, unread, refused = false, false, false
 	for _, e in ipairs(Reg.List) do
 		if e.Mine and not e.Blocked and e.Hash ~= nil and GD.Key(e.Name) == key then
@@ -3925,6 +4017,9 @@ function GD.UpPick(s, bad)
 			elseif not GD.Meets(lv, s.Spec) then
 				seen = true
 				local okL, lock = pcall(function() return rawget(e.Obj.LevelHandler, "PathLockLevel") end)
+				local taken, at = 0, 0
+				for _, spec in ipairs(earlier) do if GD.Meets(lv, spec) then taken = 1 end end
+				if placing then at = (AR.Spots[tostring(e.Hash)] or {}).At or 0 end
 				for _, alt in ipairs(s.Spec) do
 					local miss, extra = GD.Missing(lv, alt, okL and tonumber(lock) or nil)
 					if miss then
@@ -3934,7 +4029,8 @@ function GD.UpPick(s, bad)
 								if bad[tostring(e.Hash) .. "/" .. p] then refused = true else go = p end
 							end
 						end
-						if go and (not best or miss < bm or (miss == bm and extra < bx)) then best, path, bm, bx = e, go, miss, extra end
+						local order = { taken, miss, extra, -at }
+						if go and (not best or before(order, bo)) then best, path, bo = e, go, order end
 					end
 				end
 			end
@@ -3945,23 +4041,30 @@ function GD.UpPick(s, bad)
 	if unread then return nil, "can't read its level" end
 	return nil, seen and "none of them can still get there" or ("place another " .. tostring(s.Tower) .. " first")
 end
+-- does the step you're on have a level to buy right now? While you're still placing, only for the towers that are there
+function GD.UpDue()
+	local R = GD.Run
+	if not (R and Cfg.GuideUpgrade) or Live.Lobby then return false end
+	local s = R.G.Steps[R.I]
+	if not s or not s.Spec or not s.Tower or (s.K ~= "upgrade" and s.K ~= "place") then return false end
+	local wave = App.Data and App.Data.Wave
+	if s.Wave and type(wave) == "number" and wave < s.Wave then return false end
+	local have, want, n, need = GD.Counts(R.G, R.I, GD.Mine())
+	if s.K == "place" then need -= math.max(0, want - have) end
+	return n < need
+end
 -- one step, when the upgrade queue has nothing to do. Returns how long to wait before the next one
 function GD.UpStep()
 	local R, A = GD.Run, GD.Auto
 	A.Why, A.Warn = nil, nil
-	if not (R and Cfg.GuideUpgrade) or Live.Lobby then return nil end
+	if not GD.UpDue() then return nil end
 	local i = R.I
 	local s = R.G.Steps[i]
 	local at = table.concat({ R.G.Id, i, tostring(R.G.Updated) }, ":")
 	if A.At ~= at then A.At, A.N, A.Told = at, 0, nil table.clear(A.Tries) table.clear(A.Bad) end
-	if not s or not s.Spec or not s.Tower or (s.K ~= "upgrade" and s.K ~= "place") then return nil end
-	local wave = App.Data and App.Data.Wave
-	if s.Wave and type(wave) == "number" and wave < s.Wave then return nil end
-	local done, _, _, what = GD.Status(R.G, i, GD.Mine())
-	if done or what == "placed" then return nil end   -- still placing: that's yours
 	-- a tower that just died is missing from the count: wait for it to be back instead of upgrading another one
 	if AR.Busy() then A.Why = "auto-replace goes first" return 0.5 end
-	local e, path = GD.UpPick(s, A.Bad)
+	local e, path = GD.UpPick(R.G, i, A.Bad)
 	if not e then
 		A.Why, A.Warn = path, true
 		if next(A.Bad) ~= nil and not A.Told then
@@ -4650,7 +4753,7 @@ function AR.Track()
 			k.PlacePos = k.PlacePos or AR.Ground(e.M)
 			k.PlaceName = k.PlaceName or e.Name
 			if k.Hash ~= nil and not AR.Spots[tostring(k.Hash)] then
-				AR.Spots[tostring(k.Hash)] = { PlaceName = k.PlaceName, Raw = k.Raw, PlacePos = k.PlacePos, Rot = k.Rot }
+				AR.Spots[tostring(k.Hash)] = { PlaceName = k.PlaceName, Raw = k.Raw, PlacePos = k.PlacePos, Rot = k.Rot, At = now }
 			end
 			if e.Level then
 				k.Level = e.Level
@@ -4861,7 +4964,8 @@ function AR.Adopt(q, e, how)
 		AR.Known[e.M] = k
 	end
 	k.PlaceName, k.Raw, k.PlacePos, k.Rot = q.PlaceName, q.Raw, q.Pos, q.Rot
-	local claim = { Name = q.Name, Old = q.OldHash, Spot = { PlaceName = q.PlaceName, Raw = q.Raw, PlacePos = q.Pos, Rot = q.Rot } }
+	local was = q.OldHash ~= nil and AR.Spots[tostring(q.OldHash)]
+	local claim = { Name = q.Name, Old = q.OldHash, Spot = { PlaceName = q.PlaceName, Raw = q.Raw, PlacePos = q.Pos, Rot = q.Rot, At = was and was.At } }
 	-- an entry you cleared from the waiting list while it was being placed keeps its tower, without spending more
 	if not q.Cancelled then claim.Target, claim.THist = q.Levels, q.Hist end
 	k.Target, k.THist = claim.Target, claim.THist
@@ -7975,7 +8079,7 @@ end
 --// PAGE: HOME
 --// ==========================================================
 App.NEWS = {
-	"Guides can buy their own upgrade steps while you place the towers: the switch is on the guide card and on Strategy › Guides",
+	"Guides can buy their own upgrades, each tower as soon as you place it: the switch is on the guide card and on Strategy › Guides",
 	"Auto-replace brings every tower back to its full level, also when several die at once or right after an upgrade",
 	"Search takes you to the setting itself and lights it up. Ctrl+F opens it, ↑ ↓ and Enter pick a result",
 	"Keys for auto-replace, auto-ability, auto skip, the upgrade queue and the overlay: Settings › General › Keyboard",
@@ -8820,7 +8924,7 @@ do
 		App.Refresh()
 	end)
 	Note(list, "Begin opens a small card that shows the step to do now and what's next. Begin in the lobby to check your loadout; the guide carries on in your match.", 3)
-	SwitchRow(list, "Buy a guide's upgrades for me", "Steps like \"upgrade 4 3-x oil derrick\". You still place the towers", "GuideUpgrade", 4, function(v)
+	SwitchRow(list, "Buy a guide's upgrades for me", "\"place 4 2-x oil derrick\" upgrades each one as soon as you place it", "GuideUpgrade", 4, function(v)
 		GD.Auto.At = nil   -- a tower it gave up on gets another chance
 		App.Flash(v and "Guides buy their own upgrades now. You place the towers." or "You buy a guide's upgrades yourself again", v and T.Good or T.Sub)
 	end)
@@ -9992,6 +10096,7 @@ function App.GuideState(s)
 		if have and what and what ~= "placed" then
 			return have .. " of " .. need .. " " .. what .. "  ·  " .. (auto and (auto.Why or "buying them for you") or "upgrade them"), auto and auto.Warn and T.Warn or T.Sub
 		end
+		if have and auto and auto.Why then return have .. " of " .. need .. " placed  ·  " .. auto.Why, auto.Warn and T.Warn or T.Sub end
 		local left = (have and need) and math.max(1, need - have) or (s.Count or 1)
 		local okC, cost = pcall(AR.TowerCost, s.Tower)
 		local cash = d.Cash

@@ -28,7 +28,7 @@ Clearing the upgrade queue, a cash goal or the activity list shows a notificatio
   - **Upgrades**: the upgrade queue. Eleven buys the levels you queued as soon as you can afford them.
   - **Skip**: votes to skip waves for you, on every wave or only the ones you list.
 - **Strategy**
-  - **Guides**: strats you play yourself. Each guide has the loadout it needs and its steps, and **Begin** shows the step to do now in a small card on your screen. Switch on **Buy a guide's upgrades for me** and Eleven buys the upgrade steps itself while you place the towers.
+  - **Guides**: strats you play yourself. Each guide has the loadout it needs and its steps, and **Begin** shows the step to do now in a small card on your screen. Switch on **Buy a guide's upgrades for me** and Eleven buys the upgrades itself, each tower's as soon as you place it.
   - **Macro** (beta): record a match (every place, upgrade and sell, with its wave and cash), or switch on **Record every match**. **Stop** turns the recording into a guide. Eleven never plays a macro back for you. Share macros as a code. The map is found by itself, or you name it once.
 - **Match**: cash goals, where wave and base health are read from, **Go to lobby**, and everyone in your server with their loadout.
 - **Settings**: accent colour, sizes, animated background, **Reduce motion**, keys, what happens when Eleven starts, troubleshooting, the overlay, profiles (each keeps its own settings and notes), and what your executor supports with **Copy report**.
@@ -67,6 +67,20 @@ Versions are `major.minor.patch`, with `-alpha` or `-beta` while Eleven isn't st
 - **alpha**: every feature is written, but it hasn't been proven in real matches. Expect things to be detected wrong.
 - **beta**: it has run in real matches and mostly works; only bug fixes left before 1.0.
 - **1.0**: stable.
+
+### 2.1.1
+Guides upgrade each tower the moment you place it.
+
+**Changed**
+- With **Buy the upgrades for me** on, a step like `place 10 2-x farm` upgrades every farm as soon as it's down, instead of waiting until all ten are placed. The card shows both: "3 of 10 placed · waiting for cash ($150 more)".
+- The order in your guide still counts: `place 10 farm` and then `upgrade 10 2-x farm` on its own line places all ten first. Write the level in the place step to upgrade as you go.
+- On a place step, the towers you place for it get its level. Ones an earlier step already took care of are left alone.
+
+**Fixed**
+- A step that asks for a lower level than towers you already have, like `place 2 3-x farm` and later `place 2 1-x farm`, counted the old ones and moved on before the new ones had theirs.
+- A step you skipped with Next no longer counts in the steps after it.
+
+Tested against a stand-in for the game. Not tested in a live match yet.
 
 ### 2.1.0
 Polish, less clicking around, guides that buy their own upgrades, and auto-replace that brings back every level.
